@@ -917,8 +917,13 @@ public actor AgentLoop {
     }
 
     private func waitForUser() async -> UserReply {
-        if stopRequested { return .stop }
-        return await withCheckedContinuation { userWait = $0 }
+        if stopRequested || Task.isCancelled { return .stop }
+        // A cancelled run (the caller went away) stops instead of waiting forever.
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { userWait = $0 }
+        } onCancel: {
+            Task { await self.resolveWait(.stop) }
+        }
     }
 
     private func resolveWait(_ reply: UserReply) {

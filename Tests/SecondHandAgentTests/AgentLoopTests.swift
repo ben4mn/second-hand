@@ -15,7 +15,15 @@ private func whileRunning(_ rig: Rig, task: String = "do it", _ body: @escaping 
     let loop = rig.loop
     async let outcome = loop.run(task: task)
     await body(loop)
-    return await outcome
+    // If the body's wait timed out, the run may still be waiting for the user.
+    let watchdog = Task {
+        try await Task.sleep(nanoseconds: 20_000_000_000)
+        Issue.record("run did not finish after the test's interaction; stopping it")
+        await loop.stop()
+    }
+    let result = await outcome
+    watchdog.cancel()
+    return result
 }
 
 private func waitForConfirmation(_ loop: AgentLoop) async -> String? {

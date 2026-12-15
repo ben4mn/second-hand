@@ -80,13 +80,13 @@ final class VirtualClock: AgentClock, @unchecked Sendable {
 
     /// Advances time whenever the system is quiet: the clock saw no activity for
     /// `stablePolls` polls of 1 ms real time and someone is sleeping.
-    func startAutoAdvance(stablePolls: Int = 4) {
+    func startAutoAdvance(stablePolls: Int = VirtualClock.defaultStablePolls) {
         guard driver == nil else { return }
         driver = Task.detached { [weak self] in
             var stable = 0
             var last: UInt64 = .max
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 1_000_000)
+                try? await Task.sleep(nanoseconds: VirtualClock.pollNanoseconds)
                 guard let self else { return }
                 let s = self.snapshot
                 if s.activity == last, s.sleepers > 0 { stable += 1 } else { stable = 0 }
@@ -98,6 +98,11 @@ final class VirtualClock: AgentClock, @unchecked Sendable {
             }
         }
     }
+
+    /// Quiet polls before time jumps. Slow CI machines need a longer quiet window, or
+    /// time can jump while a woken task is still waiting for a thread.
+    static let defaultStablePolls = Int(ProcessInfo.processInfo.environment["SH_VCLOCK_POLLS"] ?? "") ?? 5
+    static let pollNanoseconds: UInt64 = ProcessInfo.processInfo.environment["CI"] == nil ? 1_000_000 : 3_000_000
 
     func stopAutoAdvance() {
         driver?.cancel()
@@ -444,6 +449,12 @@ struct Rig {
                                                          roles: roleSessions, audit: audit),
                          settings: settings)
         clock.startAutoAdvance()
+        // Watchdog: a run that is still going after 40 s of real time is stopped, so a
+        // broken test fails instead of hanging the suite.
+        Task.detached { [weak loop] in
+            try? await Task.sleep(nanoseconds: 40_000_000_000)
+            await loop?.stop()
+        }
     }
 
     func role(_ r: ModelRole) -> VirtualModel? { loop.dependencies.roles[r] as? VirtualModel }

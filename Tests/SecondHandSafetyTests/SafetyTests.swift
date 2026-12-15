@@ -148,7 +148,7 @@ func ordinaryTextIsNotACredential(_ text: String) {
     #expect(AuditRecord.redactedLine(.key([KeyChord(.cmd, .character("s"))])) == "key cmd+s")
 }
 
-@Test func auditLogWritesPrivateJSONLines() async throws {
+@Test(.timeLimit(.minutes(1))) func auditLogWritesPrivateJSONLines() async throws {
     let dir = FileManager.default.temporaryDirectory.appending(path: "sh-audit-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: dir) }
     let log = AuditLog(directory: dir)
@@ -179,7 +179,7 @@ func ordinaryTextIsNotACredential(_ text: String) {
     #expect(AuditLog.defaultDirectory.path.hasSuffix("Application Support/SecondHand/Audit"))
 }
 
-@Test func auditLogCountsFailuresInsteadOfThrowing() async throws {
+@Test(.timeLimit(.minutes(1))) func auditLogCountsFailuresInsteadOfThrowing() async throws {
     let file = FileManager.default.temporaryDirectory.appending(path: "sh-audit-file-\(UUID().uuidString)")
     try Data("x".utf8).write(to: file)
     defer { try? FileManager.default.removeItem(at: file) }

@@ -78,7 +78,7 @@ func readinessProbeTimesOut() async {
     #expect(r.basicFailures == ["no streamed output"])
 }
 
-@Test func emptyProbeListMeansNoFailures() async {
+@Test(.timeLimit(.minutes(1))) func emptyProbeListMeansNoFailures() async {
     let r = await ReadinessCheckRunner().run(setup: setup, actor: VirtualModel(clock: VirtualClock(), turns: []), probes: [])
     #expect(r.basicFailures.isEmpty && r.groundingTargets == 0)
     #expect(StartDecision.go.mayStart && !StartDecision.blocked("x").mayStart)

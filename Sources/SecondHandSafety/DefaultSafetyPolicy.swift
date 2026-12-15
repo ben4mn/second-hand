@@ -8,7 +8,8 @@ import SecondHandCore
 ///   terminals) and into System Settings privacy panes.
 /// - Blocks typing into secure (password) text fields.
 /// - Asks for confirmation before clicking or pressing Return on a control whose
-///   title says send, delete, pay, buy, post, transfer and similar, and before
+///   title says send, delete, pay, buy, post, transfer and similar (a checkbox or
+///   radio button with a payment word, such as "Subscribe", is not held), and before
 ///   typing text that looks like a credential.
 /// - Everything else is allowed. `release` is always allowed (letting go is safe).
 public struct DefaultSafetyPolicy: SafetyPolicy {
@@ -79,11 +80,18 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
         }
     }
 
-    /// `.confirm` if the target's title names a risky action.
+    /// `.confirm` if the target's title names a risky action. Payment words on checkboxes
+    /// and radio buttons are exempt: the form's button does the paying, so "Subscribe to
+    /// the newsletter" is not a payment. Other risky words still need a confirmation
+    /// there, because some toggles act at once ("Delete messages automatically").
     func risky(_ context: ActionContext) -> SafetyVerdict? {
         guard let title = context.targetAXTitle, let m = riskyWords.match(title) else { return nil }
+        if m.category == .payment, let role = context.targetAXRole, Self.toggleRoles.contains(role) { return nil }
         return .confirm(reason: "\"\(title)\" looks like it will \(Self.verb(m.category))")
     }
+
+    /// AX roles of toggles.
+    static let toggleRoles: Set<String> = ["AXCheckBox", "AXRadioButton", "AXSwitch", "AXToggle"]
 
     static func verb(_ c: RiskCategory) -> String {
         switch c {

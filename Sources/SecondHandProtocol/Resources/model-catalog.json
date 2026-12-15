@@ -210,7 +210,11 @@
       "notes": "Local actor: first command p50 0.90 s, 100% grounding at 1280 px (98% and 0.53 s at 768 px), watcher 98%. 6.1 GB VRAM. Answers in 0-1000. Measured 2026-12-14 (Ollama 0.40.15, RTX 3080, synthetic set, n=40; see docs/benchmarks/local-models-2026-12-14.md).",
       "verified": true,
       "coordinateSpace": "norm1000",
-      "maxImageLongSide": 1280
+      "maxImageLongSide": 1280,
+      "extraParams": {
+        "temperature": 0
+      },
+      "turnReminder": "Reply only with command lines in the form:\nclick <x>,<y>\ntype \"<text>\"\nkey <combo>\nwait-change\ndone \"<summary>\"\nTake coordinates from the newest picture. Use done only when every part of the task is visibly finished. No JSON and no prose. Next commands:"
     },
     {
       "provider": "openAICompatible",
@@ -480,7 +484,7 @@
       "id": "local",
       "name": "Local (Ollama)",
       "summary": "Holo-3.1 9B acts on your own GPU, Gemma 4 E4B watches and checks safety. Nothing leaves your network.",
-      "taskResults": {"suite": "proving-ground", "passed": 0, "total": 10, "date": "2026-12-14", "firstCommandP50Ms": 900},
+      "taskResults": {"suite": "proving-ground", "passed": 5, "total": 20, "date": "2026-12-14", "firstCommandP50Ms": 3393},
       "setup": {
         "actor": {
           "provider": "openAICompatible",
@@ -495,7 +499,7 @@
           "modelID": "gemma4:e4b"
         }
       },
-      "warning": "Experimental: passed 0 of 10 real test tasks so far (a rerun is in progress). Needs an OpenAI-compatible Ollama server. Both models together need about 11 GB of VRAM; on a 10 GB card, use Holo-3.1 9B as the watcher too (98% at 0.43 s) so Ollama does not swap models."
+      "warning": "Experimental: passed 5 of 20 real test tasks. Needs an OpenAI-compatible Ollama server. Both models together need about 11 GB of VRAM; on a 10 GB card, use Holo-3.1 9B as the watcher too (98% at 0.43 s) so Ollama does not swap models."
     },
     {
       "id": "local-budget",
@@ -507,7 +511,7 @@
           "modelID": "hf.co/mradermacher/Holo-3.1-4B-GGUF:Q4_K_M"
         }
       },
-      "warning": "Experimental: not tried on whole tasks, and the larger Holo model failed them. Needs an OpenAI-compatible Ollama server with about 4 GB of free VRAM.",
+      "warning": "Experimental: not tried on whole tasks, and the larger Holo model failed most of them. Needs an OpenAI-compatible Ollama server with about 4 GB of free VRAM.",
       "weak": true
     }
   ]

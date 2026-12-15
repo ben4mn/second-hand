@@ -111,6 +111,60 @@ struct AgentLoopTests {
         #expect(await rig.actor.interrupts >= 1, "a stale target cuts the turn short")
     }
 
+    /// Regression (Proving Ground form): after typing into one field, the click on the
+    /// field below it came back stale, because the typing itself changed the screen near
+    /// the target. Only changes before the turn's own input count.
+    @Test(.timeLimit(.minutes(1)))
+    func ownInputDoesNotMakeChainedCommandsStale() async throws {
+        let rig = Rig(turns: [VM.turn(["click 100,100", "type \"Ada\"", "click 100,140", "type \"ada@example.com\"", "done \"filled\""])])
+        let outcome = await rig.loop.run(task: "fill the form")
+        #expect(outcome == .done(summary: "filled", verified: nil))
+        let ran = cmds(await rig.hands.records).filter { if case .click = $0 { true } else { false } }
+        #expect(ran == [.click(at: ActionPoint(100, 100), button: .left, count: 1), .click(at: ActionPoint(100, 140), button: .left, count: 1)])
+        #expect(await rig.screen.reactions >= 2, "the screen did react to the first click and the typing")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func changeBeforeTheFirstInputStillMakesChainedCommandsStale() async throws {
+        // Something else moved on screen while the model was thinking: still stale.
+        let rig = Rig(turns: [VM.turn(ttftMs: 300, ["click 100,100", "click 300,300", "done"]), VM.turn(["done \"after\""])],
+                      configure: { clock, screen in
+                          screen.changeRule = { since, near, _, frames in
+                              (near?.x ?? 0) > 200 && frames.contains { $0.id > since && $0.changeScore >= 0.5 }
+                          }
+                          Task { try? await clock.sleep(ms: 100); screen.changeNow() }
+                      })
+        _ = await rig.loop.run(task: "x")
+        #expect(cmds(await rig.hands.records) == [.click(at: ActionPoint(100, 100), button: .left, count: 1)])
+        let second = try #require(await rig.actor.sent.dropFirst().first)
+        #expect(second.receipts.map(\.description).contains("#2 stale"))
+    }
+
+    /// Regression (Proving Ground wait-load): the model saw a spinner and wrote
+    /// `wait-change`; the result appeared while it was still writing, so waiting for a
+    /// change after the newest frame timed out. A turn's first `wait-change` counts
+    /// changes since the frame the model was shown.
+    @Test(.timeLimit(.minutes(1)))
+    func waitChangeCountsChangesSinceTheShownFrame() async throws {
+        let rig = Rig(turns: [VM.turn(ttftMs: 600, ["wait-change"]), VM.turn(["done"])],
+                      configure: { clock, screen in
+                          Task { try? await clock.sleep(ms: 200); screen.changeNow() }
+                      })
+        _ = await rig.loop.run(task: "wait for it")
+        let second = try #require(await rig.actor.sent.dropFirst().first)
+        #expect(second.receipts.map(\.description) == ["#1 ok"])
+    }
+
+    /// Regression (Proving Ground reaction): `wait-change 30000` waited the 10 s cap but
+    /// the receipt said 30000 ms, and the model kept asking for longer waits.
+    @Test(.timeLimit(.minutes(1)))
+    func longWaitChangeReportsTheCappedWait() async throws {
+        let rig = Rig(turns: [VM.turn(["wait-change 30000"]), VM.turn(["done"])])
+        _ = await rig.loop.run(task: "wait")
+        let second = try #require(await rig.actor.sent.dropFirst().first)
+        #expect(second.receipts.map(\.description) == ["#1 failed: no change within 10000 ms"])
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func commandBoundToAFrameNeverShownFails() async throws {
         let rig = Rig(turns: [VM.turn(["frame 99", "click 1,1"]), VM.turn(["done"])])
@@ -273,6 +327,22 @@ struct AgentLoopTests {
         let asked = try #require(await rig.role(.watcher)?.sent.first)
         #expect(asked.frames.count == 1)
         #expect(asked.userText?.contains("Task: save a note") == true)
+    }
+
+    /// A slow local watcher timed out and an unfinished task was reported as plainly done.
+    @Test(.timeLimit(.minutes(1)))
+    func watcherTimeoutLeavesDoneUnverifiedAndWarns() async throws {
+        var s = AgentSettings.testing
+        s.verifyDone = true
+        s.roleTimeoutMs = 1000
+        let rig = Rig(turns: [VM.turn(["done \"saved\""])], roles: [.watcher: [VM.turn(ttftMs: 60_000, ["YES"])]], settings: s)
+        let updates = rig.loop.updates
+        let warned = Task {
+            for await u in updates { if case .warning(let m) = u { return m } }
+            return ""
+        }
+        #expect(await rig.loop.run(task: "x") == .done(summary: "saved", verified: nil))
+        #expect(await warned.value == "watcher check gave no answer in time")
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -532,6 +602,8 @@ struct AgentLoopTests {
         #expect(report.summary["captureToEncoded"]?.p50Ms == 15)
         #expect(report.summary["sendToFirstToken"]?.p50Ms == 700)
         #expect(report.summary["firstTokenToFirstCommand"]?.p50Ms == 0)
+        // Frame -> first command, measured directly: at least the model's 700 ms to first token.
+        #expect((report.summary["frameToFirstCommand"]?.p50Ms ?? 0) >= 700)
         #expect((report.summary["actionToSettle"]?.p50Ms ?? 0) >= 300)
         #expect(report.samples.contains { $0.stage == .commandToExecuted && $0.seq == 1 && $0.turn == 1 })
     }

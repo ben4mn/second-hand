@@ -14,5 +14,9 @@ if [ -n "${VM_PASSWORD:-}" ]; then
   SSH_ASKPASS="$askpass" SSH_ASKPASS_REQUIRE=force DISPLAY=:0 \
     ssh "${opts[@]}" -o PubkeyAuthentication=no "$VM_USER@$ip" "$@" </dev/null
 else
-  ssh -n "${opts[@]}" -o BatchMode=yes -i "$SH_DIR/ssh/id_ed25519" "$VM_USER@$ip" "$@"
+  # VMSSH_STDIN=1 passes stdin through (secrets for cmd.sh); otherwise -n.
+  nflag=(-n); [ -n "${VMSSH_STDIN:-}" ] && nflag=()
+  # VMSSH_REVERSE=port: the VM's 127.0.0.1:port reaches this host's 127.0.0.1:port.
+  [ -n "${VMSSH_REVERSE:-}" ] && opts+=(-o ExitOnForwardFailure=yes -R "127.0.0.1:$VMSSH_REVERSE:127.0.0.1:$VMSSH_REVERSE")
+  ssh ${nflag[@]+"${nflag[@]}"} "${opts[@]}" -o BatchMode=yes -i "$SH_DIR/ssh/id_ed25519" "$VM_USER@$ip" "$@"
 fi

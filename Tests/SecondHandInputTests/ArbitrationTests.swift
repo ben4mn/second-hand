@@ -428,6 +428,57 @@ final class InterruptLog: @unchecked Sendable {
         #expect(await second.value.outcome == .failed(reason: "aborted"))
         #expect(!sink.events.contains { $0.type == .keyDown })
     }
+
+    /// An abort used to miss a command that had arrived but was still looking up its
+    /// target: it took the new epoch and ran in full.
+    @Test func abortDuringTheContextLookupDropsTheCommand() async throws {
+        let sink = RecordingEventSink()
+        let slow = HeldContextProvider()
+        let executor = InputExecutor(sink: sink, pointer: FixedPointerLocator(.zero), gate: { _, _ in .allow }, contextProvider: slow)
+        let run = Task { await executor.execute(parsed(.click(at: ActionPoint(5, 5), button: .left, count: 1), seq: 1), mapper: wideMapper) }
+        try await waitUntil { await slow.isWaiting }
+        await executor.abortAll(reason: "stop")
+        await slow.release()
+        #expect(await run.value.outcome == .failed(reason: "aborted"))
+        #expect(sink.events.isEmpty)
+    }
+
+    @Test func abortDuringTheQuietPeriodDropsTheCommand() async throws {
+        let sink = RecordingEventSink()
+        var config = ArbiterConfiguration()
+        config.pointerQuietMs = 400
+        let arbiter = InputArbiter(configuration: config)
+        let executor = InputExecutor(sink: sink, arbiter: arbiter, pointer: FixedPointerLocator(.zero))
+        arbiter.observe(TapEvent(kind: .mouseMoved, location: CGPoint(x: 9, y: 9), at: .now())) // quiet period starts
+        let run = Task { await executor.execute(parsed(.type("never"), seq: 1), mapper: wideMapper) }
+        try await Task.sleep(for: .milliseconds(100))
+        await executor.abortAll(reason: "stop")
+        #expect(await run.value.outcome == .failed(reason: "aborted"))
+        #expect(sink.events.isEmpty)
+    }
+
+    @Test func nothingRunsAfterShutOff() async {
+        let sink = RecordingEventSink()
+        let executor = InputExecutor(sink: sink, pointer: FixedPointerLocator(.zero))
+        #expect(await executor.execute(parsed(.hold(.mouse(.left)), seq: 1), mapper: wideMapper).outcome == .ok)
+        await executor.shutOff(reason: "stopped")
+        #expect(sink.events.last?.type == .leftMouseUp, "held input is released")
+        let posted = sink.events.count
+        // A command that was already on its way when the stop landed.
+        #expect(await executor.execute(parsed(.type("never"), seq: 2), mapper: wideMapper).outcome == .failed(reason: "aborted"))
+        #expect(sink.events.count == posted)
+    }
+}
+
+/// A context lookup that hangs until released (an unresponsive app).
+actor HeldContextProvider: ActionContextProvider {
+    private var waiting: CheckedContinuation<Void, Never>?
+    var isWaiting: Bool { waiting != nil }
+    func context(at point: CGPoint?) async -> ActionContext {
+        await withCheckedContinuation { waiting = $0 }
+        return ActionContext()
+    }
+    func release() { waiting?.resume(); waiting = nil }
 }
 
 let wideMapper = CoordinateMapper(

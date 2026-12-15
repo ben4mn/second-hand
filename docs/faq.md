@@ -14,7 +14,7 @@ Second Hand is one. It is written entirely in Swift and licensed Apache-2.0. The
 
 Yes, through Ollama or any OpenAI-compatible server (LM Studio and vLLM also work). The app ships two local presets, measured on an RTX 3080 (10 GB). Treat both as experimental: speed and the synthetic grounding set look good, but real task results are thin.
 
-- Local (Ollama): Holo-3.1-9B acts and Gemma 4 e4b watches. About 0.9 s from frame to first command and 100% on the synthetic grounding set, but it passed 0 of 10 real test tasks on 2026-12-14 (grade C, experimental; a rerun is in progress). About 11 GB of VRAM for both models.
+- Local (Ollama): Holo-3.1-9B acts and Gemma 4 e4b watches. About 0.9 s from frame to first command and 100% on the synthetic grounding set, but on real test tasks on 2026-12-14 it took 3.4 s and passed 5 of 20 (grade C, experimental). About 11 GB of VRAM for both models.
 - Local Budget (Ollama): Holo-3.1-4B for every role. About 0.57 s on the synthetic set, about 4 GB of VRAM, with less accuracy at small picture sizes. No real test tasks have been run with it yet (grade C at most).
 
 The grounding set is synthetic, so treat the percentages as a ranking rather than a promise. With a local model your screen never leaves your machines. Method, raw data and every model tried: [model-setups.md](model-setups.md) and [benchmarks/](benchmarks/local-models-2026-12-14.md).

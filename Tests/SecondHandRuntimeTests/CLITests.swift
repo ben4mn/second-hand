@@ -35,12 +35,18 @@ import Testing
     #expect(r.task == "do it")
     #expect(r.setup == "budget")
     #expect(r.maxTurns == nil && r.timeoutSeconds == nil && !r.classic && r.showOverlay && !r.runAnyway)
-    #expect(r.onConfirm == .deny, "nobody is there to approve: deny by default")
-    #expect(try CLIParser.parse(["run", "--setup", "x", "--", "--weird task"]) == .run({
-        var a = RunArguments(task: "--weird task", setup: "x")
-        a.onConfirm = .deny
-        return a
-    }()))
+    #expect(r.onConfirm == nil)
+    #expect(r.confirmAnswer(interactive: false) == .deny, "nobody is there to approve: deny when not interactive")
+    #expect(r.confirmAnswer(interactive: true) == .ask, "someone at a terminal is asked")
+    #expect(try CLIParser.parse(["run", "--setup", "x", "--", "--weird task"]) == .run(RunArguments(task: "--weird task", setup: "x")))
+}
+
+@Test func autoDenyConfirmsOverridesATerminal() throws {
+    guard case .run(let r) = try CLIParser.parse(["run", "x", "--setup", "s", "--auto-deny-confirms"]) else { Issue.record("expected run"); return }
+    #expect(r.onConfirm == .deny)
+    #expect(r.confirmAnswer(interactive: true) == .deny)
+    guard case .run(let a) = try CLIParser.parse(["run", "x", "--setup", "s", "--on-confirm", "ask"]) else { Issue.record("expected run"); return }
+    #expect(a.confirmAnswer(interactive: false) == .ask)
 }
 
 @Test(arguments: [
@@ -52,7 +58,7 @@ import Testing
     (["run", "a", "--setup", "x", "--max-turns", "many"], "--max-turns needs a positive"),
     (["run", "a", "--setup", "x", "--timeout", "-3"], "--timeout needs a positive"),
     (["run", "a", "--setup", "x", "--base-url", "localhost"], "--base-url needs an http(s) URL"),
-    (["run", "a", "--setup", "x", "--on-confirm", "maybe"], "--on-confirm is deny or approve"),
+    (["run", "a", "--setup", "x", "--on-confirm", "maybe"], "--on-confirm is deny, approve or ask"),
     (["run", "a", "--setup", "x", "--fast"], "Unknown option --fast"),
     (["check-setup"], "exactly one"),
     (["check-setup", "a", "b"], "exactly one"),
@@ -111,7 +117,7 @@ func cliRunDoneExitsZeroAndWritesLatency() async throws {
     let log = Lines(), out = Lines()
     let code = await runner(log, out).run(args, environment: env)
     #expect(code == 0)
-    #expect(out.all == ["Done: typed hello"])
+    #expect(out.all == ["Done: typed hello (not verified)"], "the fake watcher gives no verdict")
     #expect(log.all.contains("  > click 3,3"))
     let json = try JSONSerialization.jsonObject(with: Data(contentsOf: dir.appending(path: "lat.json"))) as? [String: Any]
     let meta = json?["metadata"] as? [String: String]
@@ -151,7 +157,34 @@ func cliDeniesConfirmationsByDefault() async {
     let log = Lines(), out = Lines()
     #expect(await runner(log, out).run(RunArguments(task: "x", setup: "fast"), environment: env) == 0)
     #expect(await env.recording?.records.isEmpty == true)
-    #expect(log.all.contains { $0.hasPrefix("confirm:") && $0.hasSuffix("-> deny") })
+    #expect(log.all.contains { $0.hasPrefix("confirm:") && $0.hasSuffix("-> denied (deny)") })
+}
+
+@Test(.timeLimit(.minutes(3)))
+func cliAsksAtATerminalAndRecordsPromptsAndUsage() async throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "sh-cli-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let safety = ScriptedModelSession(turns: [[.action("CONFIRM\nsend")]])
+    let env = FakeEnvironment(turns: [[.action("click 5,5\n")], [.action("done \"sent\"\n")]],
+                              policy: ConfirmClicksPolicy(), roles: [.safety: safety])
+    let asked = Lines()
+    var r = runner(Lines(), Lines())
+    r.interactive = true
+    r.readAnswer = { q in asked.add(q); return "y" }
+    var args = RunArguments(task: "x", setup: "fast")
+    args.latencyJSON = dir.appending(path: "lat.json").path
+    #expect(await r.run(args, environment: env) == 0)
+    #expect(asked.all.count == 1 && asked.all[0].contains("Click Send"))
+    #expect(await env.recording?.records.count == 1, "approved at the terminal, so the click ran")
+    let json = try JSONSerialization.jsonObject(with: Data(contentsOf: dir.appending(path: "lat.json"))) as? [String: Any]
+    let prompts = json?["prompts"] as? [[String: String]]
+    #expect(prompts?.first?["kind"] == "confirm" && prompts?.first?["answer"] == "approved")
+    #expect(json?["turns"] as? Int == 2)
+    let usage = json?["usage"] as? [String: [String: Any]]
+    // Two turns plus the done check, which falls back to the actor's session (no watcher here).
+    #expect(usage?["actor"]?["calls"] as? Int == 3, "every call on the actor's session is metered")
+    #expect(usage?["safety"]?["calls"] as? Int == 1, "role calls are metered too")
+    #expect((json?["summary"] as? [String: Any])?["frameToFirstCommand"] != nil)
 }
 
 @Test(.timeLimit(.minutes(3)))
@@ -261,4 +294,37 @@ func cliClassicAndMaxTurnsReachTheLoop() {
     #expect(perms == 0o600)
     #expect(LiveEnvironment.auditSink(url) is JSONLinesAuditSink)
     #expect(LiveEnvironment.auditSink(url.deletingLastPathComponent()) is AuditLog)
+}
+
+// MARK: - Metering
+
+@Test(.timeLimit(.minutes(1)))
+func meteredSessionCountsUsageAndPassesEventsThrough() async throws {
+    final class UsageSession: ModelSession, @unchecked Sendable {
+        let capabilities = ProviderCapabilities()
+        let events: AsyncStream<ModelEvent>
+        let cont: AsyncStream<ModelEvent>.Continuation
+        init() { (events, cont) = AsyncStream.makeStream() }
+        func start(_ config: SessionConfig) async throws {}
+        func send(_ input: TurnInput) async throws {
+            cont.yield(.actionText("done\n"))
+            cont.yield(.turnFinished(TokenUsage(inputTokens: 100, outputTokens: 7, cachedInputTokens: 50, cacheWriteInputTokens: 3), .completed))
+        }
+        func interrupt() async {}
+        func close() async { cont.finish() }
+    }
+    let meter = UsageMeter()
+    let s = MeteredModelSession(UsageSession(), role: .watcher, meter: meter)
+    try await s.start(SessionConfig(systemPrompt: "", modelID: "claude-haiku-5-5", apiKey: APIKeyReference(keychainAccount: "t"), role: .watcher))
+    try await s.send(TurnInput())
+    try await s.send(TurnInput())
+    var it = s.events.makeAsyncIterator()
+    var seen: [ModelEvent] = []
+    for _ in 0..<4 { if let e = await it.next() { seen.append(e) } }
+    #expect(seen.first == .actionText("done\n"))
+    let t = try #require(meter.snapshot()["watcher"])
+    #expect(t.model == "claude-haiku-5-5")
+    #expect(t.calls == 2 && t.inputTokens == 200 && t.outputTokens == 14 && t.cachedInputTokens == 100 && t.cacheWriteInputTokens == 6)
+    await s.close()
+    #expect(await it.next() == nil, "the wrapper's stream ends with the inner one")
 }

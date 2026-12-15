@@ -126,4 +126,17 @@ public protocol FrameSource: AnyObject, Sendable {
     /// points), only changes within `radius` points of it count. Used for the
     /// stale-command check before acting on an old frame.
     func hasChanged(since: FrameID, near: CGPoint?, radius: CGFloat) -> Bool
+
+    /// Like `hasChanged(since:near:radius:)`, but only counts frames up to and
+    /// including `until` (nil: up to the newest). The agent uses it to ignore changes
+    /// its own input caused: a chained command is stale only if the screen changed
+    /// near its target before the turn's first input ran.
+    func hasChanged(since: FrameID, until: FrameID?, near: CGPoint?, radius: CGFloat) -> Bool
+}
+
+extension FrameSource {
+    /// Default: ignores `until` (the conservative answer: any change counts).
+    public func hasChanged(since: FrameID, until: FrameID?, near: CGPoint?, radius: CGFloat) -> Bool {
+        hasChanged(since: since, near: near, radius: radius)
+    }
 }

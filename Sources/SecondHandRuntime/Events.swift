@@ -49,7 +49,7 @@ public enum SessionOutcome: Hashable, Sendable {
         switch self {
         case .done(let s, let v):
             let text = s.isEmpty ? "Done" : "Done: \(s)"
-            return v == false ? "\(text) (not verified)" : text
+            return v == true ? text : "\(text) (not verified)"
         case .failed(let m): return "Failed: \(m)"
         case .timedOut: return "Timed out"
         case .stopped: return "Stopped"

@@ -29,7 +29,15 @@ func loadCatalog() -> ModelCatalog {
     }
 }
 
-let runner = { CLIRunner(catalog: loadCatalog(), log: { writeErr($0) }, print: { Swift.print($0) }) }
+/// Someone can answer prompts only if both stdin and stderr are a terminal.
+let interactive = isatty(STDIN_FILENO) != 0 && isatty(STDERR_FILENO) != 0
+
+let runner = {
+    CLIRunner(catalog: loadCatalog(), interactive: interactive, readAnswer: { question in
+        FileHandle.standardError.write(Data(question.utf8))
+        return await Task.detached { readLine() }.value
+    }, log: { writeErr($0) }, print: { Swift.print($0) })
+}
 
 /// Ctrl-C and SIGTERM stop the session cleanly (inputs released, overlay hidden).
 final class SignalStopper: @unchecked Sendable {

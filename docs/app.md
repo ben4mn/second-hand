@@ -100,7 +100,8 @@ Also in the runtime:
 swift build -c release --product secondhand
 secondhand run "<task>" --setup <preset|path.json> [--max-turns N] [--timeout s]
                [--classic] [--latency-json out.json] [--audit out.jsonl] [--base-url URL]
-               [--run-anyway] [--no-overlay] [--on-confirm deny|approve] [--quiet]
+               [--run-anyway] [--no-overlay] [--on-confirm deny|approve|ask]
+               [--auto-deny-confirms] [--quiet]
 secondhand check-setup <preset|path.json> [--measure] [--base-url URL]
 secondhand permissions
 ```
@@ -112,9 +113,15 @@ secondhand permissions
   for grade F.
 - `permissions` prints Screen Recording, Accessibility, Post Events and Input
   Monitoring as this process sees them (exit 1 if any is missing).
-- Progress goes to stderr, the outcome line to stdout. Nobody can answer prompts:
-  confirmations are denied unless `--on-confirm approve`; questions get a
+- Progress goes to stderr, the outcome line to stdout. Confirmations are asked on
+  the terminal (y/N) when stdin and stderr are a terminal, and denied when not
+  (SSH without a TTY, CI, the e2e runner); `--auto-deny-confirms` (= `--on-confirm
+  deny`) denies without asking, `--on-confirm approve` approves. Questions get a
   "nobody can answer" reply.
+- `--latency-json` writes the agent's latency report (every `LatencyStage`, with
+  `frameToFirstCommand`) plus `usage` (tokens per role: calls, input, output, cache
+  read and write, model), `prompts` (each confirmation or question and its answer)
+  and `turns`.
 - `--setup` takes a preset id or name, or a JSON file holding a `ModelSetup`
   (`{"actor": {"provider": "anthropic", "modelID": "claude-sonnet-5-5"}}`) or a
   preset. `--base-url` (or `SH_OPENAI_COMPAT_BASE_URL`) points the

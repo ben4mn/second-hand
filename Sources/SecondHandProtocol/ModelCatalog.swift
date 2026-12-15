@@ -50,6 +50,9 @@ public struct CatalogModel: Hashable, Sendable, Codable {
     /// Extra top-level request parameters for this model, merged into every request
     /// (e.g. `{"reasoning_effort": "none"}` for Gemma 4 on Ollama).
     public var extraParams: [String: JSONValue]?
+    /// Text added to the end of the newest actor turn only, never kept in history. For
+    /// small models that drift from the system prompt's reply format.
+    public var turnReminder: String?
 
     public var choice: ModelChoice { ModelChoice(provider: provider, modelID: modelID) }
 
@@ -57,7 +60,7 @@ public struct CatalogModel: Hashable, Sendable, Codable {
                 liveAudio: Bool = false, streaming: Bool = true, firstTokenMs: Int? = nil, grounding: GroundingTier? = nil,
                 recommendedRoles: [ModelRole] = [], cost: CostHint = .medium, notes: String = "", verified: Bool = false,
                 coordinateSpace: ModelCoordinateSpace? = nil, imageResize: ImageResizeRule? = nil, maxImageLongSide: Int? = nil,
-                liveOnly: Bool? = nil, extraParams: [String: JSONValue]? = nil) {
+                liveOnly: Bool? = nil, extraParams: [String: JSONValue]? = nil, turnReminder: String? = nil) {
         self.provider = provider
         self.modelID = modelID
         self.displayName = displayName
@@ -76,6 +79,7 @@ public struct CatalogModel: Hashable, Sendable, Codable {
         self.maxImageLongSide = maxImageLongSide
         self.liveOnly = liveOnly
         self.extraParams = extraParams
+        self.turnReminder = turnReminder
     }
 }
 

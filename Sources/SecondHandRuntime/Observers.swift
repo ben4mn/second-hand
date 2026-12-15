@@ -36,6 +36,10 @@ actor ObservingExecutor: ActionExecutor {
         await inner.abortAll(reason: reason)
     }
 
+    func shutOff(reason: String) async {
+        await inner.shutOff(reason: reason)
+    }
+
     /// Stops what is running and tells the loop to pause, as if the user took over.
     func requestPause() async {
         pauseLatched = true

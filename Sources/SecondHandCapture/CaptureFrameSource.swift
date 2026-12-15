@@ -252,8 +252,15 @@ public final class CaptureFrameSource: FrameSource {
     /// display reports false. If `since` has left the ring, the answer is
     /// conservative: true if anything changed after it anywhere.
     public func hasChanged(since: FrameID, near: CGPoint?, radius: CGFloat) -> Bool {
+        hasChanged(since: since, until: nil, near: near, radius: radius)
+    }
+
+    public func hasChanged(since: FrameID, until: FrameID?, near: CGPoint?, radius: CGFloat) -> Bool {
+        if let until, until <= since { return false }
         let snapshot: (base: FrameRecord?, later: [FrameRecord], lastChanged: FrameID?, oldest: FrameID?) = state.withLock { s in
-            (s.ring.record(since), Array(s.ring.records(after: since)), s.lastChanged, s.ring.oldest?.info.id)
+            var later = Array(s.ring.records(after: since))
+            if let until { later.removeAll { $0.info.id > until } }
+            return (s.ring.record(since), later, s.lastChanged, s.ring.oldest?.info.id)
         }
         guard let latest = snapshot.later.last else { return false }
         guard let base = snapshot.base else {

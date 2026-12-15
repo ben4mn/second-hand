@@ -56,6 +56,7 @@ public actor InputExecutor: ActionExecutor {
     public private(set) var held = HeldState()
     private var pointer: CGPoint?
     private var abortEpoch: UInt64 = 0
+    private var isShutOff = false
     private var busy = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
@@ -119,6 +120,7 @@ public actor InputExecutor: ActionExecutor {
     /// Stops the event tap (live executors). The executor then fails closed:
     /// nothing will notice the user, so call this only when tearing down.
     public func shutdown() async {
+        isShutOff = true
         monitor?.stop()
         monitor = nil
         await releaseAll()
@@ -133,12 +135,12 @@ public actor InputExecutor: ActionExecutor {
         let generation = arbiter.generation
         await acquire()
         let outcome: ReceiptOutcome
-        if abortEpoch != epoch {
+        if isShutOff || abortEpoch != epoch {
             outcome = .failed(reason: "aborted")
         } else if arbiter.generation != generation {
             outcome = .interrupted
         } else {
-            outcome = await run(command, mapper: mapper)
+            outcome = await run(command, mapper: mapper, epoch: epoch)
         }
         releaseLock()
         if case .failed(let r) = outcome { Log.input.error("#\(command.seq) failed: \(r, privacy: .public)") }
@@ -151,6 +153,11 @@ public actor InputExecutor: ActionExecutor {
         arbiter.resume()
         arbiter.disengage()
         pointer = nil
+    }
+
+    public func shutOff(reason: String) async {
+        isShutOff = true
+        await abortAll(reason: reason)
     }
 
     /// Clears an interrupt without dropping anything (the agent handled it).
@@ -212,7 +219,9 @@ public actor InputExecutor: ActionExecutor {
 
     private struct Interrupted: Error {}
 
-    private func run(_ parsed: ParsedCommand, mapper: CoordinateMapper) async -> ReceiptOutcome {
+    /// `epoch` is from when the command arrived: an abort during any wait in here (the
+    /// context lookup, the quiet period) must drop it.
+    private func run(_ parsed: ParsedCommand, mapper: CoordinateMapper, epoch: UInt64) async -> ReceiptOutcome {
         let command = parsed.command
         switch command {
         case .ask, .confirm:
@@ -239,9 +248,11 @@ public actor InputExecutor: ActionExecutor {
             }
         }
 
+        guard abortEpoch == epoch else { return .failed(reason: "aborted") }
         arbiter.engage()
         let waitStart = clock.now()
         while true {
+            guard abortEpoch == epoch else { return .failed(reason: "aborted") }
             switch arbiter.gate(at: clock.now()) {
             case .ok:
                 break
@@ -260,7 +271,6 @@ public actor InputExecutor: ActionExecutor {
         }
 
         let generation = arbiter.generation
-        let epoch = abortEpoch
         do {
             try await perform(command, mapper: mapper, token: (generation, epoch))
             return .ok

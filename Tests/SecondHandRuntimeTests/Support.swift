@@ -117,6 +117,8 @@ final class FakeEnvironment: SessionEnvironment, @unchecked Sendable {
     let audit = MemoryAudit()
     var failing: Set<String> = []
     var makeError: (any Error)?
+    /// Replaces the scripted session of a role.
+    var overrides: [ModelRole: any ModelSession] = [:]
     var makeDelay: Duration = .zero
     var actorStartError: (any Error)?
     private let lock = NSLock()
@@ -151,6 +153,10 @@ final class FakeEnvironment: SessionEnvironment, @unchecked Sendable {
         ]
         for (role, s) in roles {
             sessions[role] = RoleSession(session: s, config: SessionConfig(systemPrompt: role.rawValue, modelID: "m",
+                                                                           apiKey: APIKeyReference(keychainAccount: "test"), role: role))
+        }
+        for (role, o) in overrides {
+            sessions[role] = RoleSession(session: o, config: SessionConfig(systemPrompt: role.rawValue, modelID: "m",
                                                                            apiKey: APIKeyReference(keychainAccount: "test"), role: role))
         }
         let executor = self.executor
@@ -190,6 +196,31 @@ final class FailingSession: ModelSession, @unchecked Sendable {
     func send(_ input: TurnInput) async throws { throw error }
     func interrupt() async {}
     func close() async { closed = true; cont.finish() }
+}
+
+/// A model that says `opening` once, then never replies, never ends a turn and ignores
+/// `interrupt`: a hung server.
+final class SilentSession: ModelSession, @unchecked Sendable {
+    let capabilities = ProviderCapabilities(preferredCoordinates: .pixels, maxImageLongSide: 1440)
+    let events: AsyncStream<ModelEvent>
+    private let cont: AsyncStream<ModelEvent>.Continuation
+    private let opening: String
+    private let lock = NSLock()
+    private var _sends = 0
+    var sends: Int { lock.withLock { _sends } }
+    init(opening: String = "") {
+        self.opening = opening
+        (events, cont) = AsyncStream.makeStream()
+    }
+    func start(_ config: SessionConfig) async throws {}
+    func send(_ input: TurnInput) async throws {
+        lock.withLock { _sends += 1 }
+        // In small pieces, as a server streams them, so `type` runs fragment by fragment.
+        var rest = Substring(opening)
+        while !rest.isEmpty { cont.yield(.actionText(String(rest.prefix(4)))); rest = rest.dropFirst(4) }
+    }
+    func interrupt() async {}
+    func close() async { cont.finish() }
 }
 
 /// Collects a session's events in the background and lets tests wait for one.

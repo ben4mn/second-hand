@@ -60,6 +60,8 @@ public actor Session {
 
     /// Latency of the run (empty until the loop exists).
     public private(set) var latency: AgentLatency?
+    /// Tokens per role for the run.
+    public nonisolated let usage = UsageMeter()
     public private(set) var outcome: SessionOutcome?
     /// True while the loop is paused and waiting for `resume` or `stop`.
     public private(set) var isPaused = false
@@ -108,11 +110,15 @@ public actor Session {
     }
 
     private func prepareAndRun(task: String, readiness: SetupReadiness, runAnyway: Bool) async -> SessionOutcome {
-        let c: SessionComponents
+        var c: SessionComponents
         do {
             c = try await environment.makeComponents(for: setup)
         } catch {
             return .failed(Self.message(error))
+        }
+        // Count every role's tokens (the loop itself only sees the actor's turns).
+        for (role, rs) in c.sessions {
+            c.sessions[role] = RoleSession(session: MeteredModelSession(rs.session, role: role, meter: usage), config: rs.config)
         }
         components = c
         if let stopped = stoppedOutcome() { return stopped }
@@ -235,7 +241,8 @@ public actor Session {
             w.resume(returning: .stop)
         }
         guard let loop else { return }
-        await hands?.abortAll(reason: "stopped")
+        // First, and for good: nothing can be typed or clicked once this returns.
+        await hands?.shutOff(reason: "stopped")
         await loop.stop()
         // `AgentLoop.run` resets its stop flag when it starts. If the stop landed just
         // before that, stop it again once it is running.

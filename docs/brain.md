@@ -182,7 +182,7 @@ counted, never thrown into the loop.
 
 - `TokenUsage.cacheWriteInputTokens` (default 0).
 - `CatalogModel.coordinateSpace` (`pixels`/`norm1000`/`resizedPixels`), `imageResize`,
-  `maxImageLongSide`, `liveOnly`, `extraParams` (all optional, default nil).
+  `maxImageLongSide`, `liveOnly`, `extraParams`, `turnReminder` (all optional, default nil).
 - `ProviderCapabilities.modelImageResize` (default nil) and
   `modelPictureSize(for:)`: the agent maps `resizedPixels` answers against the size
   the model saw. New Protocol types `ImageResizeRule`, `ModelCoordinateSpace`,

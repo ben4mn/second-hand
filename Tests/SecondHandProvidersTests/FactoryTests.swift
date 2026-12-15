@@ -138,3 +138,35 @@ func catalogExtraParamsAndResizedLabelsReachTheRequest() async throws {
     let label = (msgs[1]["content"] as? [[String: Any]])?.first?["text"] as? String
     #expect(label == "Frame 4 (1288x812 pixels):", "the label states the size the model sees")
 }
+
+/// Holo-3.1 answered with prose and JSON on Proving Ground until each turn repeated the format.
+@Test(.timeLimit(.minutes(1)))
+func turnReminderGoesOnlyToTheNewestActorTurn() async throws {
+    let holo = try #require(try ModelCatalog.bundled().models.first { $0.modelID.contains("Holo-3.1-9B") })
+    let reminder = try #require(holo.turnReminder)
+    #expect(!reminder.contains(/[0-9]/), "Holo copies example coordinates literally, so use placeholders")
+    let sse = try fixture("chat-completions-stream")
+    let stub = StubHost([.sse(sse), .sse(sse), .sse(sse)])
+    let f = ProviderSessionFactory(catalog: ModelCatalog(models: [holo]), keys: StaticKeyResolver([:]), environment: stub.environment(),
+                                   endpoints: ProviderEndpoints(openAICompatible: OpenAICompatibleOptions(baseURL: stub.url("v1"), requiresKey: false)))
+    let actor = try f.makeSession(for: holo.choice)
+    var reader = EventReader(actor)
+    try await actor.start(f.config(for: holo.choice, role: .actor, systemPrompt: "S"))
+    for text in ["one", "two"] {
+        try await actor.send(TurnInput(userText: text))
+        _ = await reader.turn()
+    }
+    let watcher = try f.makeSession(for: holo.choice)
+    var watcherReader = EventReader(watcher)
+    try await watcher.start(f.config(for: holo.choice, role: .watcher, systemPrompt: "S"))
+    try await watcher.send(TurnInput(userText: "Done?"))
+    _ = await watcherReader.turn()
+
+    func userTexts(_ i: Int) throws -> [[String]] {
+        let messages = try #require(stub.requests[i].json["messages"] as? [[String: Any]])
+        return messages.filter { $0["role"] as? String == "user" }.map { ($0["content"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String } }
+    }
+    #expect(try userTexts(1) == [["User: one"], ["User: two", reminder]])
+    #expect(try userTexts(2) == [["User: Done?"]], "classifier roles have their own format")
+    #expect(stub.requests[1].json["temperature"] as? Double == 0)
+}

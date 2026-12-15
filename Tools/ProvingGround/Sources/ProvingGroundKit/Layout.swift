@@ -191,12 +191,12 @@ public enum LayoutGenerator {
         e.append(ElementSpec(id: "name", role: .textField, label: "Full name", frame: PGRect(x: cx, y: row(0), width: 280, height: 24)))
         e.append(ElementSpec(id: "email-caption", role: .caption, label: "Email", frame: PGRect(x: x0, y: row(1) + 2, width: 120, height: 20)))
         e.append(ElementSpec(id: "email", role: .textField, label: "Email", frame: PGRect(x: cx, y: row(1), width: 280, height: 24)))
-        e.append(ElementSpec(id: "newsletter", role: .checkbox, label: "Subscribe to the newsletter", frame: PGRect(x: cx, y: row(2), width: 260, height: 22)))
+        e.append(ElementSpec(id: "newsletter", role: .checkbox, label: "Subscribe to the newsletter", frame: PGRect(x: cx, y: row(2), width: 220, height: 22)))
         e.append(ElementSpec(id: "country-caption", role: .caption, label: "Country", frame: PGRect(x: x0, y: row(3) + 3, width: 120, height: 20)))
         e.append(ElementSpec(id: "country", role: .popup, label: "Country", frame: PGRect(x: cx, y: row(3), width: 200, height: 26), options: countries))
         e.append(ElementSpec(id: "plan-caption", role: .caption, label: "Plan", frame: PGRect(x: x0, y: row(4) + 1, width: 120, height: 20)))
         for (j, name) in plans.enumerated() {
-            e.append(ElementSpec(id: "plan-\(name)", role: .radio, label: name, frame: PGRect(x: cx + Double(j) * 96, y: row(4), width: 90, height: 22), options: plans))
+            e.append(ElementSpec(id: "plan-\(name)", role: .radio, label: name, frame: PGRect(x: cx + Double(j) * 96, y: row(4), width: 72, height: 22), options: plans))
         }
         e.append(ElementSpec(id: "seats-caption", role: .caption, label: "Seats", frame: PGRect(x: x0, y: row(5) + 2, width: 120, height: 20)))
         e.append(ElementSpec(id: "seats-value", role: .valueLabel, label: "1", frame: PGRect(x: cx, y: row(5), width: 44, height: 24)))

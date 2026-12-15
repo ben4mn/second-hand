@@ -73,6 +73,12 @@ final class VirtualClock: AgentClock, @unchecked Sendable {
         for (_, s) in due { s.cont.resume() }
     }
 
+    /// Pending sleepers' deadlines relative to now, in ms (for diagnostics).
+    var debugSleepers: [Double] {
+        lock.lock(); defer { lock.unlock() }
+        return sleepers.values.map { Double($0.deadline &- current) / 1_000_000 }.sorted()
+    }
+
     private var snapshot: (activity: UInt64, sleepers: Int) {
         lock.lock(); defer { lock.unlock() }
         return (activity, sleepers.count)
@@ -451,9 +457,15 @@ struct Rig {
         clock.startAutoAdvance()
         // Watchdog: a run that is still going after 50 s of real time is stopped, so a
         // broken test fails instead of hanging the suite.
-        Task.detached { [weak loop] in
+        Task.detached { [weak loop, clock, actor, hands, screen] in
             try? await Task.sleep(nanoseconds: 50_000_000_000)
-            await loop?.stop()
+            guard let loop else { return }
+            let st = await loop.state
+            if st != .idle {
+                print("WATCHDOG state=\(st) now=\(clock.nowMs) sleepers=\(clock.debugSleepers) actorSent=\(await actor.sent.count) "
+                      + "actorFinished=\(await actor.finishedAt.count) records=\(await hands.records.count) settles=\(screen.settleCalls.count)")
+            }
+            await loop.stop()
         }
     }
 

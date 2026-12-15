@@ -71,6 +71,7 @@ final class StubHost: Sendable {
     func environment(retry: RetryPolicy = RetryPolicy(maxRetries: 3, baseDelay: 0.5, maxDelay: 8, jitter: 0), sleeps: SleepLog = SleepLog()) -> ProviderEnvironment {
         let c = ProviderEnvironment.defaultConfiguration()
         c.protocolClasses = [StubURLProtocol.self]
+        c.timeoutIntervalForRequest = 20 // a stuck stub fails the test instead of hanging the suite
         return ProviderEnvironment(configuration: c, retry: retry, prewarm: false, sleep: { sleeps.add($0) })
     }
 }
@@ -108,11 +109,15 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
         }
         let response = HTTPURLResponse(url: url, statusCode: r.status, httpVersion: "HTTP/2", headerFields: r.headers)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        let client = self.client
+        // URLProtocol client callbacks must happen on the thread that called
+        // startLoading (older macOS hangs otherwise). A background worker paces the
+        // chunks and hops back to that thread for each callback.
+        let thread = Thread.current
+        let modes = [RunLoop.Mode.default.rawValue, RunLoop.Mode.common.rawValue]
         DispatchQueue.global().async { [self] in
             for (i, chunk) in r.chunks.enumerated() {
                 if stopped.withLock({ $0 }) { return }
-                client?.urlProtocol(self, didLoad: chunk)
+                perform(#selector(deliver(_:)), on: thread, with: chunk as NSData, waitUntilDone: false, modes: modes)
                 var pause = r.chunkDelay
                 if i == 0 { pause += r.holdAfterFirst }
                 let until = Date().addingTimeInterval(pause)
@@ -121,8 +126,18 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
                     Thread.sleep(forTimeInterval: 0.005)
                 }
             }
-            if !stopped.withLock({ $0 }) { client?.urlProtocolDidFinishLoading(self) }
+            perform(#selector(finish), on: thread, with: nil, waitUntilDone: false, modes: modes)
         }
+    }
+
+    @objc private func deliver(_ chunk: NSData) {
+        if stopped.withLock({ $0 }) { return }
+        client?.urlProtocol(self, didLoad: chunk as Data)
+    }
+
+    @objc private func finish() {
+        if stopped.withLock({ $0 }) { return }
+        client?.urlProtocolDidFinishLoading(self)
     }
 
     override func stopLoading() {

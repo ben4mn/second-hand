@@ -28,12 +28,12 @@ Small jobs you would do yourself with a mouse and keyboard. Type them the way yo
 
 Our test tasks also cover filling in forms, answering dialogs, scrolling, dragging and waiting for slow screens.
 
-It is early software, so short, clear jobs go best. You type the request for now; talking to it is planned (see [Status](#status-and-roadmap)).
+It is early software, so short, clear jobs go best. Type the request, or on macOS 26 press the microphone in the command bar (Command-L) and say it. While it works you can talk over it to change course, or say "stop".
 
 ## You stay in charge
 
 - **Your mouse and keyboard always win.** Touch either and the agent lets go at once, then waits until you say to carry on.
-- **Press Escape twice to stop.** It ends the task, including while it waits for an answer.
+- **Press Escape twice to stop.** It ends the task, including while it waits for an answer. With voice on, saying "stop" or "cancel" does the same, and talking over it makes it let go and listen.
 - **It asks before anything risky.** Clicking or pressing Return on a control labelled send, delete, pay, buy, post, publish, transfer and similar stops for your yes. Typing that looks like a credential asks too.
 - **Some places are off limits.** It will not type into password managers, terminals, secure text fields or the privacy and security panes of System Settings.
 - **It keeps a log.** Every input command is written to a JSON lines audit log in `~/Library/Application Support/SecondHand/Audit/`, with credential-looking text replaced by `[redacted]`.
@@ -59,9 +59,11 @@ Second Hand does the looking and the clicking. The thinking comes from a model y
 
 Second Hand sends pictures of your screen to the model provider you pick, using your key. Nowhere else. If the model runs on your own machine, they go nowhere. Your provider's data policy applies to what you send. API keys live in the macOS Keychain and are never logged.
 
+Voice is turned into text on your Mac by the system's on-device speech model. The audio never leaves the Mac and is never saved; what you said goes to the model only as your request, the same as typed text. Neither audio nor transcripts are logged.
+
 ## Install
 
-For a Mac with Apple silicon and macOS 15 or later. [Download version 0.1.1](https://github.com/ben4mn/second-hand/releases/download/v0.1.1/Second-Hand-0.1.1.dmg), or use Homebrew:
+For a Mac with Apple silicon and macOS 15 or later. [Download version 0.2.0](https://github.com/ben4mn/second-hand/releases/download/v0.2.0/Second-Hand-0.2.0.dmg), or use Homebrew:
 
 ```sh
 brew install --cask ben4mn/second-hand/second-hand
@@ -75,7 +77,7 @@ xattr -dr com.apple.quarantine "/Applications/Second Hand.app"
 
 [docs/install.md](docs/install.md) has the steps in full, and how to check your download.
 
-On first launch the app asks for Screen Recording, Accessibility, Input Monitoring and Microphone permissions (Microphone is for voice, which isn't built yet, so you can leave it off), lets you pick a preset and paste a key, then runs a small test task.
+On first launch the app asks for Screen Recording, Accessibility, Input Monitoring and Microphone permissions (Microphone is for talking to it, which needs macOS 26; you can leave it off and type), lets you pick a preset and paste a key, then runs a small test task.
 
 ### Build from source
 
@@ -101,12 +103,13 @@ Its speed comes from client plumbing rather than a special model:
 - It ties every command to the captured frame it was written for, and drops a click if the target changed since ([agent loop](docs/agent-loop.md)).
 - It sends small frames.
 - Synthetic input carries a tag, so your real input always wins ([hands](docs/hands.md)).
+- When you pause while talking, a setup with a planner starts planning before you finish ("Plan while I talk", [ears](docs/ears.md)).
 
 Modules and boundaries are in [AGENTS.md](AGENTS.md) and [docs/adr/0001-architecture.md](docs/adr/0001-architecture.md). Tests run against fakes, against a deterministic test app called [Proving Ground](Tools/ProvingGround/README.md), and inside a disposable macOS VM ([scripts/vm/README.md](scripts/vm/README.md)). Common questions: [docs/faq.md](docs/faq.md).
 
 ## Status and roadmap
 
-Version 0.1.1 is an early release, not ready for everyday use. Built so far: the action language, screen capture with settle detection, synthetic input with the overlay, the Anthropic, OpenAI and OpenAI-compatible clients, the agent loop with safety checks and the audit log, the menu bar app and the `secondhand` command line tool. Still ahead: voice and realtime model sessions, a public task benchmark and a notarized release. See [docs/ROADMAP.md](docs/ROADMAP.md).
+Version 0.2.0 is an early release, not ready for everyday use. Built so far: the action language, screen capture with settle detection, synthetic input with the overlay, the Anthropic, OpenAI and OpenAI-compatible clients, the agent loop with safety checks and the audit log, the menu bar app and the `secondhand` command line tool. Voice input with on-device speech (macOS 26) is new in this version and lightly tested ([docs/ears.md](docs/ears.md)). Still ahead: realtime model sessions, a public task benchmark and a notarized release. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Contributing
 
@@ -137,17 +140,19 @@ SwiftPM package at the root (`Package.swift`), app target generated by XcodeGen 
 | Module | Owns | May depend on |
 |---|---|---|
 | `SecondHandCore` | Shared types: `FrameID`, `DisplayGeometry`, clocks, `Log` (os.Logger); the action AST (`Command`, `ParsedCommand`), `CoordinateMapper`; the Eyes and Hands contracts (`FrameSource`, `ActionExecutor`, `OverlayRenderer`, `ActionContextProvider`); `LatencyRecorder` (named stages, percentiles, JSON) | Apple frameworks only |
-| `SecondHandProtocol` | Action language parser/serializer and prompt, `ModelSession` provider protocol, model roles, catalog and readiness grading | Core |
+| `SecondHandProtocol` | Action language parser/serializer and prompt, `ModelSession` provider protocol, model roles, catalog and readiness grading; the Ears contract (`VoiceSource`, `VoiceEvent`, `Utterance`), next to `AudioChunk` | Core |
 | `SecondHandCapture` | ScreenCaptureKit stream, frame downscaling, change/settle detection (implements `FrameSource`) | Core |
 | `SecondHandInput` | Synthetic input (CGEvent), overlay, user-input-wins arbitration (implements `ActionExecutor`, `OverlayRenderer`) | Core |
 | `SecondHandProviders` | Provider clients (Anthropic, OpenAI, Gemini, OpenAI-compatible), Keychain key storage (implement `ModelSession`) | Core, Protocol |
 | `SecondHandSafety` | `SafetyPolicy`, confirmation gates, kill switch, audit trail | Core, Protocol |
+| `SecondHandVoice` | Microphone (AVAudioEngine), on-device speech (SpeechAnalyzer, macOS 26), `UtteranceTracker` (implements `VoiceSource`) | Core, Protocol |
 | `SecondHandAgent` | The coordinator (`AgentLoop`), roles, readiness gate, per-turn latency stages (on Core's `LatencyRecorder`) | Core, Protocol, Safety (talks to Capture/Input/Providers only through protocols) |
 | `SecondHandBench` | Latency and reaction benchmarks (`LatencyRecorder` is a typealias of the Core type) | anything |
-| `SecondHandTesting` | Fakes for tests (`FakeFrameSource`, `RecordingExecutor`, `ScriptedModelSession`, `AllowAllPolicy`) | Core, Protocol, Safety; test targets only |
+| `SecondHandTesting` | Fakes for tests (`FakeFrameSource`, `RecordingExecutor`, `ScriptedModelSession`, `AllowAllPolicy`, `FakeVoiceSource`) | Core, Protocol, Safety; test targets only |
+| `SecondHandRuntime` | `Session` (one task end to end), `LiveEnvironment`, voice routing (`VoiceController`), app settings and view logic, the CLI's work | any module but the app |
 | `App/SecondHand` | SwiftUI menu bar app, onboarding, settings, wiring | any module |
 
-Contracts are frozen in docs/action-language.md, docs/agent-loop.md and docs/model-setups.md; change them only in a PR that updates the doc and every implementation.
+Contracts are frozen in docs/action-language.md, docs/agent-loop.md, docs/model-setups.md and docs/ears.md; change them only in a PR that updates the doc and every implementation.
 
 Modules never import the app. Capture and Input do not import each other; the app or a coordinator wires them.
 
@@ -177,7 +182,7 @@ Second Hand is an independent project. Describe it generically as a "live comput
 
 ## Secrets
 
-No secrets in the repo: no API keys, tokens, certificates, provisioning profiles, `.env` files, or recordings of real sessions. Keys live in the user's Keychain. Tests use fakes.
+No secrets in the repo: no API keys, tokens, certificates, provisioning profiles, `.env` files, or recordings of real sessions (screen or audio). Keys live in the user's Keychain. Tests use fakes; the live speech tests make their audio at test time with `say`. Never log audio or transcript text.
 
 ---
 
@@ -189,7 +194,7 @@ Second Hand needs a Mac with Apple silicon and macOS 15 or later.
 
 ## Download
 
-1. Download [Second-Hand-0.1.1.dmg](https://github.com/ben4mn/second-hand/releases/download/v0.1.1/Second-Hand-0.1.1.dmg) and open it.
+1. Download [Second-Hand-0.2.0.dmg](https://github.com/ben4mn/second-hand/releases/download/v0.2.0/Second-Hand-0.2.0.dmg) and open it.
 2. Drag Second Hand into Applications.
 3. Open it from Applications. macOS will block it: see [below](#macos-says-second-hand-not-opened).
 
@@ -224,10 +229,10 @@ That removes the "downloaded from the internet" mark from this one app. You don'
 ## Check the download
 
 ```sh
-shasum -a 256 ~/Downloads/Second-Hand-0.1.1.dmg
+shasum -a 256 ~/Downloads/Second-Hand-0.2.0.dmg
 ```
 
-Compare the result with the `.sha256` file on the [release page](https://github.com/ben4mn/second-hand/releases/tag/v0.1.1). A match means the file arrived intact.
+Compare the result with the `.sha256` file on the [release page](https://github.com/ben4mn/second-hand/releases/tag/v0.2.0). A match means the file arrived intact.
 
 ## First launch
 
@@ -236,7 +241,7 @@ The app asks for:
 - **Screen Recording**, to see the screen.
 - **Accessibility**, to move the pointer and type.
 - **Input Monitoring**, so your own mouse and keyboard can interrupt it.
-- **Microphone**, for voice, which isn't built yet. You can leave it off.
+- **Microphone**, to talk to it (macOS 26 or later). You can leave it off and type. Speech is turned into text on your Mac; the first time, macOS downloads its speech model.
 
 Then you pick a model and paste your API key. The key is kept in your Mac's Keychain.
 
@@ -301,7 +306,7 @@ Anthropic, OpenAI and Gemini with your own key, plus any OpenAI-compatible endpo
 
 ## Does it listen to the microphone or take voice commands?
 
-Not yet. You type the task. Voice and realtime model sessions are on the [roadmap](ROADMAP.md).
+Only when you turn the microphone on, and only on macOS 26 or later. Press the microphone in the command bar (or Command-L) and say the task; it runs when you stop talking. While it works you can talk over it to change course, or say "stop". Speech is turned into text on your Mac by the system's on-device model: the audio never leaves the Mac and is never saved or logged. On macOS 15 you type. Realtime model sessions that hear your voice directly are next on the [roadmap](ROADMAP.md). Details: [ears.md](ears.md).
 
 ## Where do my API keys go?
 
@@ -497,6 +502,7 @@ it never imports Capture or Input. The app wires concrete types into
 | `thinking` | A turn was sent; no command from it yet. |
 | `acting` | Commands are executing. The model may still be streaming this turn. |
 | `waitingForUser(question\|confirmation)` | Blocked on `ask`, `confirm`, or a policy confirmation. |
+| `waitingForUser(speech)` | The user talked over the agent (voice). Input has stopped; the task continues when the utterance ends. |
 | `paused(userInterrupt\|error)` | Stopped; resumes only when the user asks. |
 
 ## Transitions (`AgentState.next(on:)`)
@@ -516,6 +522,9 @@ it never imports Capture or Input. The app wires concrete types into
 | `waitingForUser(confirmation)` | `userConfirmed(false)` | `thinking` (queue dropped, model told) |
 | `thinking`, `acting` | `userInterrupted(k)` | `paused(userInterrupt(k))` |
 | `waitingForUser` | `userInterrupted(doubleEscape)` | `paused` (other keys answer the prompt) |
+| `thinking`, `acting` | `userSpeaking` | `waitingForUser(speech)` (queued input dropped, turn interrupted) |
+| `waitingForUser(speech)` | `userMessage` | `thinking` (the transcript is the next turn's user text) |
+| `waitingForUser(speech)` | `resume` | `thinking` (only noise was heard) |
 | `thinking`, `acting`, `waitingForUser` | `failed(m)` | `paused(error(m))` |
 
 Anything else is ignored (`next` returns nil).
@@ -553,7 +562,32 @@ executor.userInterrupts ─► executor.abortAll, model.interrupt() ─► pause
                            (between turns: the next turn does not run; a double Escape stops)
 stop() ─► executor shut off for good, every wait (role call, timed wait, question) left
           at once, models interrupted but not waited for beyond stopGraceMs (300 ms)
+
+userStartedSpeaking() (voice, while thinking/acting)
+         ─► waitingForUser(speech); abortTurn(.userInterrupt(.voice)): executor.abortAll,
+            model.interrupt() (between turns: abortAll, and the next turn is not sent)
+userFinishedSpeaking(utterance)
+         text     ─► same task; next turn: userText = transcript, TurnNote.userInterrupted(.voice)
+         "stop"   ─► the run stops (.stopped)
+         nothing  ─► resume: next turn has TurnNote.userInterrupted(.voice) + a "said nothing" note
+         (no end within maxSpeechWaitMs: treated as nothing)
 ```
+
+## Voice (docs/ears.md)
+
+- **Barge-in.** `userStartedSpeaking()` works only while thinking or acting; a question
+  is answered with `answer` (the runtime passes the utterance there) and a confirmation
+  is never given by voice. Speech that starts before the first turn is sent keeps the
+  task: the next turn's user text is the task, a newline, then the transcript. Speech
+  during the check of `done` continues the task with the transcript. An utterance that
+  ends without a start (the start was missed) barges in at once.
+- **Speculative planning.** `prepare(draft:)` starts a planner call on a stable draft
+  while the user is still talking. It needs an idle loop, planning not `never` and a
+  planner session of its own (never the actor's). One at a time: a newer draft
+  interrupts the older call. `run(task:)` reuses the plan, or waits for it if it is still
+  in flight, when the task matches the draft after lowercasing, collapsing whitespace and
+  dropping trailing punctuation; otherwise it plans afresh. The question is the same
+  one `run` would ask. Nothing is sent to the screen before the run starts.
 
 Commands run strictly in `seq` order, one at a time. Parsing never waits for
 execution: the parser buffers, the executor drains. Receipts accumulate and go
@@ -594,7 +628,8 @@ type SecondHandBench uses) and keeps the command and turn of every sample;
 ## Defaults (`AgentSettings`)
 
 `wait-change` timeout 3000 ms, settle quiet period 120 ms, max `wait` 10 s, stale
-radius 48 pt, JPEG quality 0.7.
+radius 48 pt, JPEG quality 0.7, longest wait for a barged-in utterance to end
+(`maxSpeechWaitMs`) 30 s.
 
 ---
 
@@ -1423,6 +1458,222 @@ of legacy window capture and some screen sharing), not the mechanism we rely on.
 
 ---
 
+<!-- source: docs/ears.md -->
+
+# Ears (`SecondHandVoice`)
+
+Voice input: the microphone, on-device speech to text, and utterance tracking.
+`LiveVoiceSource` implements the `VoiceSource` contract
+(`Sources/SecondHandProtocol/Voice.swift`, next to `AudioChunk`, because a source also
+hands raw microphone audio to live model sessions). The runtime routes what the user
+says (`Sources/SecondHandRuntime/Voice.swift`) and the agent loop handles barge-in and
+speculative planning (docs/agent-loop.md).
+
+On-device speech needs macOS 26. On macOS 15 the source reports "Needs macOS 26", the
+app disables its voice controls with that reason, and the microphone never turns on.
+
+```
+microphone (AVAudioEngine input tap, 1024-frame buffers, hardware format)
+  ├─ AudioLevel (RMS, -55...-10 dBFS) ─────────────────────────► .level, 15 a second
+  ├─ AVAudioConverter ─► SpeechAnalyzer.bestAvailableAudioFormat (16 kHz Int16 mono here)
+  │     └─ SpeechAnalyzer + SpeechTranscriber ─► volatile and final results
+  │           └─ UtteranceTracker ─► .speechStarted, .draft, .stableDraft, .utteranceEnded
+  └─ rawAudio on: AVAudioConverter ─► 16 kHz Float32 mono ─► PCM Int16 ─► .audio(AudioChunk)
+```
+
+## Contract
+
+`VoiceSource`: `checkAvailability()` (no side effects), `startListening(rawAudio:)`
+(asks for the microphone, downloads the speech model if needed, never throws),
+`setRawAudio(_:)`, `stopListening()` (an utterance in progress ends now), `close()`.
+One single-consumer `events` stream of `VoiceEvent`:
+
+| Event | Meaning |
+|---|---|
+| `availability(VoiceAvailability)` | `ready`, `needsDownload`, `preparing(progress:)`, `needsNewerSystem`, `unsupportedLocale`, `microphoneDenied`, `unavailable(reason)` |
+| `listening(Bool)` | The microphone turned on or off. |
+| `level(Double)` | Input level 0...1 for the meter. |
+| `speechStarted` | The first words of an utterance were recognized. |
+| `draft(VoiceDraft)` | The utterance so far: `finalized` text plus the `volatile` tail. |
+| `stableDraft(String)` | The words have not changed for a while: a good moment to plan ahead. |
+| `utteranceEnded(Utterance)` | The user paused: `text` (empty for noise) and `isStopCommand`. |
+| `audio(AudioChunk)` | Raw 16-bit mono PCM, only while `rawAudio` is on. |
+| `error(String)` | Safe to show; never contains audio or recognized text. |
+
+## On-device speech (`OnDeviceTranscriber`)
+
+- `SpeechTranscriber(locale:transcriptionOptions: [], reportingOptions: [.volatileResults, .fastResults], attributeOptions: [.audioTimeRange])`
+  on a `SpeechAnalyzer`. The locale is `SpeechTranscriber.supportedLocale(equivalentTo:)`
+  of the system language; none means `unsupportedLocale`.
+- The speech model is a system asset. `AssetInventory.status(forModules:)` gives
+  `ready` (installed), `needsDownload` (supported), `preparing` (downloading) or
+  `unsupportedLocale`. `startListening` reserves the locale and runs
+  `assetInstallationRequest(supporting:)` then `downloadAndInstall()`, reporting
+  progress. The first download needs the network; a process that has not used the
+  locale before reserves it even when the model is already on disk (seen with the CLI).
+- Live: microphone buffers are converted with `AVAudioConverter` to
+  `SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith:)` and fed as
+  `AnalyzerInput`; a format the analyzer does not expect gives no error and no text.
+  `stopListening` calls `finalizeAndFinishThroughEndOfInput()` (at most 2 s) so the last
+  volatile words are finalized. File: `analyzeSequence(from:)` then
+  `finalizeAndFinish(through:)`.
+- Only macOS 26.0 symbols are used (checked against the 26.5 SDK interface, which
+  annotates nothing newer). `AnalyzerInputConverter` and `CaptureInputSequenceProvider`
+  are macOS 27 and are not used.
+- Permissions: the microphone (`AVCaptureDevice`, asked on first use). SpeechAnalyzer
+  ran in the test process and the CLI without a speech-recognition prompt, so it does
+  not appear to need `SFSpeechRecognizer` authorization; the app declares
+  `NSSpeechRecognitionUsageDescription` anyway.
+
+Measured on macOS 26.7 (Apple silicon), speech made with `say` and fed at real speed:
+
+- Volatile results arrive in bursts about one second of audio apart (+1.18 s, +2.18 s,
+  +3.19 s, ...). Each result covers the audio processed so far (`0.00-2.04`), not the
+  last word. Without `.fastResults` there were no volatile results until the end.
+- When the user stops, the next burst repeats the words over a longer range
+  (`0.00-6.69` after `0.00-5.89`), then the final result follows within about 50 ms,
+  with per-word time ranges and corrections ("endty Hello" became "end type hello.").
+- After a final result, the next volatile range starts where that final ended (1.32 s),
+  before the new speech (about 2.9 s).
+- The default system voice transcribes well; the compact `Samantha` voice did not
+  ("Open TextEdit and type hello" became "open text had an anti-pillow").
+
+## Utterance rules (`UtteranceTracker`)
+
+Pure and clock-driven: the caller passes the time in and calls `advance(to:)` at
+`nextDeadline`, so the rules are unit-tested on explicit instants (including replays of
+the measured bursts above).
+
+| Rule | Default |
+|---|---|
+| Speech starts with the first result that has letters or digits. | |
+| The draft is every final result of the utterance plus the newest volatile one. | |
+| Stable draft: the recognizer has processed `stableMs` of audio past the last change of words (case and punctuation ignored), with at least `minStableWords`; confirmed `stableGraceMs` later (new words in that time cancel it); once per set of words, so a pause that goes on does not send it again. | 400 ms, 3 words, 100 ms |
+| End: the recognizer has processed `endSilenceMs` of audio past the last change of words, and the final text is in. | 800 ms |
+| After that pause, wait up to `finalGraceMs` for the final result; new words in that time keep the utterance going. | 300 ms |
+| A final result that only corrects words already heard (no new audio) is not new speech. | |
+| Backstop: no result at all for `endSilenceMs + resultGapMs` of wall time. | 2.3 s |
+| Results inside the audio of the last ended utterance are late corrections and are ignored; a result that repeats it from its start loses those words. | |
+| An utterance of only "stop" or "cancel" (up to three times, any case and punctuation) is a stop command. | |
+
+Both pauses are measured on the recognizer's audio clock because of the bursts: a
+wall-clock "no result for 800 ms" rule ended utterances between two bursts, in the
+middle of a sentence (seen in the live test), and a wall-clock stable rule fired on
+almost every burst, each time a new planner call with a screenshot. Now a 10-second
+request spoken without a pause makes no stable draft, and a stable draft comes only
+from a real pause of 0.4 s or more. An utterance ends about one burst (roughly a second)
+after the last word; when the pause and the final text arrive together it ends without
+a stable draft. The user setting "End-of-speech pause" is `endSilenceMs`.
+
+## Routing (`VoiceRouting`, `VoiceController`)
+
+`VoiceController` owns the source and applies `VoiceRouting.actions(for:mode:liveAudio:options:)`,
+a pure function, to the session it is attached to (`VoiceTarget`, which `Session`
+implements):
+
+| Voice event | No task | Agent thinking or acting | Waiting for speech | Question | Confirmation | Paused |
+|---|---|---|---|---|---|---|
+| `speechStarted` | - | barge in | - | - | - | - |
+| `stableDraft` | plan ahead | - | - | - | - | - |
+| `utteranceEnded`, text | start the task (if "Run when I stop talking") | to the agent | to the agent | answer it | - (never by voice) | - |
+| `utteranceEnded`, noise | - | to the agent (it resumes) | to the agent | - | - | - |
+| `utteranceEnded`, stop | forget the draft | stop | stop | stop | stop | stop |
+| `audio` | - | to a live session | to a live session | to a live session | to a live session | to a live session |
+
+Voice events (not audio) also go into the running session's events as
+`SessionEvent.voice`, which `HUDState.voice` (`VoiceCaption`) folds for the HUD.
+
+## Barge-in
+
+The user talks over the agent: `AgentLoop.userStartedSpeaking()` stops input at once,
+the way real mouse or keyboard input does (queued commands dropped, held keys released,
+the model turn interrupted), and the loop waits in `waitingForUser(speech)`. When the
+utterance ends:
+
+- with text, the same task continues; the next turn's user text is the transcript and
+  its notes carry `userInterrupted(.voice)` ("The user started speaking while you
+  worked, so your remaining commands were dropped.");
+- "stop" or "cancel" stops the run;
+- noise resumes the task with a short note;
+- no end within 30 s (`maxSpeechWaitMs`) counts as noise.
+
+A question is answered by voice; a confirmation is never given by voice. Speech that
+starts before the first turn goes out keeps the task text, and speech during the check
+of `done` continues the task.
+
+## Speculative planning
+
+A stable draft while nothing runs plans ahead, if "Plan while I talk" is on (the
+default; Settings > General > Voice). The app builds a session early
+(`Session.warmUp()`: readiness gate, components, model sessions, capture, the agent
+loop, no task) for setups with a planner, and `AgentLoop.prepare(draft:)` starts the
+planner call with the same question a run would ask. A newer draft interrupts the older
+call. When the utterance ends, `run(task:)` reuses the plan (or waits for it) if the
+task matches the draft after lowercasing, collapsing whitespace and dropping trailing
+punctuation; otherwise it plans afresh. No input is sent before the run starts. An
+unused warm session is torn down (`discard()`) when the draft is cancelled or the
+command bar closes, or when the settings change.
+Voice starts a task only while the command bar is open, so closing it mid-sentence runs
+nothing.
+
+Cost: one planner call per real pause of 0.4 s or more, each interrupting the one
+before. Only setups with a planner role plan ahead. With "Plan while I talk" off, a
+stable draft does nothing: no warm session, no capture, no planner call.
+
+## Live-session seam
+
+If the actor session is a `LiveModelSession` whose capabilities say `liveAudioIn`,
+the controller turns raw audio on and passes `.audio` chunks (16 kHz, 16-bit mono) to
+`pushAudio`; the on-device transcript is then for captions only, apart from the local
+"stop". Otherwise the transcript is sent as text and no audio leaves the source. No
+provider sets `liveAudioIn` yet; the seam is tested with `ScriptedModelSession`, which
+records `pushedAudio`. The realtime providers come next (docs/ROADMAP.md).
+
+## Privacy
+
+Speech is turned into text on the Mac. Audio never leaves it unless the actor is a
+live session that takes audio (none yet), and it is never written to disk. With "Plan
+while I talk" on, screen frames can reach the planner's provider before you finish
+speaking (a pause starts the plan); turn it off in Settings > General > Voice to send
+nothing until the task is committed. Neither the
+source, the controller nor the session logs audio or recognized text; logs say only
+"Listening" and "Stopped listening". Transcripts reach a model provider only as the
+user's message, as typed text would.
+
+## CLI
+
+```sh
+secondhand transcribe <audio-file> [--locale en-US]
+```
+
+Prints each result as it arrives (`+0.20s  [0.00-1.82]  final    Open text edit end type hello.`),
+then `transcript: ...`. Exit 0 if words were heard, 1 if not or on an error, 64 for bad
+arguments. It downloads the speech model first if needed. It needs no microphone.
+
+## Tests
+
+```sh
+swift test --filter SecondHandVoiceTests                        # tracker, audio helpers, LiveVoiceSource on a fake backend
+SH_LIVE_SPEECH=1 swift test --filter LiveSpeechTests            # the real transcriber (macOS 26)
+```
+
+The live tests make their audio at test time with `/usr/bin/say` (no audio is stored in
+the repo): a file transcribed on device, "Stop." as a stop command, buffers streamed
+the way the microphone feeds them, and the whole `LiveVoiceSource` on its real timers
+with a file played at real speed in place of the microphone. They need no microphone,
+and the speech model downloads once.
+
+## Not covered yet
+
+- The real microphone path and the app's voice UI have been built and compiled but not
+  exercised by a person here.
+- An AVAudioEngine tap may never fire with some Bluetooth microphones (one forum
+  report); not worked around.
+- `DictationTranscriber`, Apple's fallback for languages `SpeechTranscriber` lacks, is
+  not used: those languages report "unsupported".
+
+---
+
 <!-- source: docs/app.md -->
 
 # App, runtime and CLI
@@ -1467,7 +1718,10 @@ Phase 4b. Code: `Sources/SecondHandRuntime` (the coordinator library),
    app's policy (`.waitForUser`) emits `.paused` and waits for `resume(note:)` or
    `stop()`; components stay up. The CLI's policy (`.end`) ends the run: a takeover
    is `.stopped`, an error `.failed`.
-7. **Teardown, always.** Abort input, release everything (`releaseAll` +
+7. **Warm-up (voice).** `warmUp()` runs steps 1 to 5 without a task, so a plan can
+   start while the user is still talking; `run(task:)` then uses those components, and
+   `discard()` tears an unused one down (outcome `.stopped`, no latency report).
+8. **Teardown, always.** Abort input, release everything (`releaseAll` +
    `shutdown`), clear the overlay, stop capture, close every model session, close
    the audit log. Each step runs even if an earlier one throws; problems are
    reported in `.teardown(issues:)`.
@@ -1478,6 +1732,12 @@ Phase 4b. Code: `Sources/SecondHandRuntime` (the coordinator library),
 
 `SessionOutcome`: `done`, `failed`, `timedOut`, `stopped`, `blockedByReadiness`,
 mapped to exit codes 0, 1, 2, 3, 4.
+
+Voice (docs/ears.md): `VoiceController` owns the `VoiceSource` and routes each event
+with `VoiceRouting` (pure): an utterance starts a task when none runs, speech barges in
+while the agent thinks or acts, an utterance answers a question, "stop" stops, a stable
+draft plans ahead in a warm session, and raw audio goes to a live actor session.
+`Session` is its `VoiceTarget`; voice state reaches the HUD as `SessionEvent.voice`.
 
 Also in the runtime:
 
@@ -1492,10 +1752,13 @@ Also in the runtime:
   It never touches the real screen.
 - `AppSettings` (+ `UserDefaultsSettingsStore`): preset, per-role overrides,
   compatible-server URL, hotkey, cursor speed, blocked apps, audit location,
-  overlay on/off, measured checks. API keys are never in settings: Keychain only.
+  overlay on/off, measured checks, voice (`VoiceSettings`: listen when the bar opens,
+  run when I stop talking, end-of-speech pause, plan while I talk). API keys are never in settings:
+  Keychain only.
 - View logic for the app, tested with `swift test`: `ReadinessBanner` (none / yellow
   C / red F with "Run anyway"), `SetupPicker`, `CommandBarLogic`, `HUDState` (folds
-  session events into what the pill shows), `HotkeySpec`.
+  session events into what the pill shows), `VoiceCaption` (the orb and the live
+  caption), `HotkeySpec`.
 - Keys: `EnvironmentKeyResolver` (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
   `GEMINI_API_KEY`, `SH_OPENAI_COMPAT_API_KEY`) chained before the Keychain.
 
@@ -1506,16 +1769,28 @@ Also in the runtime:
 - **Command bar** (global hotkey, default ⌥Space; Carbon hot key, no extra
   permission): "What should I do?", the setup chip with its grade (click to switch
   preset), a hint line (missing key, C warning, F block), "Run anyway" for F, Run.
-  It is a non-activating panel, so the app you were in stays frontmost.
+  It is a non-activating panel, so the app you were in stays frontmost. The mic
+  button next to Run (⌘L while the bar is open) listens: a small orb follows the
+  level, the live transcript fills the field with the volatile tail dimmer, and the
+  task runs when you stop talking ("Run when I stop talking", on by default) or waits
+  for Run. Closing the bar turns the microphone off and drops what you were saying;
+  voice starts a task only while the bar is open. On macOS 15 the button is disabled
+  ("Needs macOS 26").
 - **HUD** while running: a pill under the menu bar with the state, the current
   command, elapsed time, Pause and Stop. Inline prompts, no modal dialogs:
   confirmations ("Allow / Deny"), questions (answer field), and "Paused, you took
   over. Resume?". Double Escape stops (Hands' event tap). After a prompt is
-  answered the panel gives up keyboard focus so typing never lands in it.
+  answered the panel gives up keyboard focus so typing never lands in it. With voice
+  on: the listening orb, the live caption and a mic toggle. Voice that was on when the
+  run started stays on, so you can talk over the agent ("Listening" while it waits for
+  you to finish) or say "stop".
 - **Settings**: Setup (presets with grades, per-role model overrides, server URL
   for OpenAI-compatible, readiness banner, "Check this setup"), API Keys
-  (Keychain only, env-var keys shown as such), General (hotkey recorder, cursor
-  speed, overlay, blocked apps, audit log location), Permissions.
+  (Keychain only, env-var keys shown as such), General (hotkey recorder, Voice:
+  listen when the bar opens, run when I stop talking, plan while I talk (starts capture
+  and a planner call on a pause, before the task is committed), end-of-speech pause and
+  a status line such as "Needs macOS 26" or "Downloading speech model"; cursor speed, overlay,
+  blocked apps, audit log location), Permissions.
 - **Onboarding** on first launch: permissions, pick a preset, paste a key, run the
   test task "open TextEdit and type hello".
 - `--ui-snapshot <dir>` opens the command bar and settings, writes PNGs and quits
@@ -1530,6 +1805,7 @@ secondhand run "<task>" --setup <preset|path.json> [--max-turns N] [--timeout s]
                [--run-anyway] [--no-overlay] [--on-confirm deny|approve|ask]
                [--auto-deny-confirms] [--quiet]
 secondhand check-setup <preset|path.json> [--measure] [--base-url URL]
+secondhand transcribe <audio-file> [--locale en-US]
 secondhand permissions
 ```
 
@@ -1538,6 +1814,10 @@ secondhand permissions
 - `check-setup` prints the grade, the model per role and every warning; with
   `--measure` it runs the synthetic readiness check (one call per probe). Exit 4
   for grade F.
+- `transcribe` runs the on-device transcriber (macOS 26) on an audio file and prints
+  each partial and final result with its arrival time and audio range, then the
+  transcript. Exit 0 if words were heard, 1 if not. It downloads the speech model first
+  if needed and needs no microphone.
 - `permissions` prints Screen Recording, Accessibility, Post Events and Input
   Monitoring as this process sees them (exit 1 if any is missing).
 - Progress goes to stderr, the outcome line to stdout. Confirmations are asked on
@@ -1583,6 +1863,25 @@ Streaming clients for Anthropic, OpenAI, Gemini and OpenAI-compatible endpoints 
 
 ## Phase 5: Live (voice + realtime providers)
 Microphone input, speech to the model, realtime provider sessions where supported, and interruption: talk over the agent to redirect it.
+
+Landed (Ears, docs/ears.md):
+- `SecondHandVoice`: the microphone (AVAudioEngine), on-device speech with SpeechAnalyzer
+  and SpeechTranscriber on macOS 26 (volatile and final results, the speech model through
+  AssetInventory), and an utterance tracker: speech start, a stable draft, the end of an
+  utterance after a pause measured on the recognizer's audio clock, "stop" and "cancel".
+- Barge-in: talking over the agent stops its input at once; the same task continues with
+  what the user said, "stop" ends it, noise resumes it.
+- Speculative planning: a pause starts the planner while the user is still talking, in
+  a session built ahead; the run reuses the plan when the task matches. "Plan while I
+  talk" turns it off.
+- The live-session seam: raw 16-bit PCM goes to `LiveModelSession.pushAudio` when the
+  actor takes audio, and the transcript is then for captions only.
+- The app: a mic button and Command-L in the command bar, the live transcript and a
+  listening orb, a caption and mic toggle in the HUD, Voice settings.
+  `secondhand transcribe <audio-file>` checks the transcriber from Terminal.
+
+Next: the realtime providers (Gemini Live, OpenAI Realtime) as `LiveModelSession`s that
+take the raw PCM and stream frames, then spoken replies.
 
 ## Phase 6: Safety + benchmarks + signed release
 Confirmation gates for risky actions, a global kill switch, an audit log of actions taken, a public task benchmark against the baseline, and a notarized, signed release.

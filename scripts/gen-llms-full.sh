@@ -17,6 +17,7 @@ FILES=(
   docs/brain.md
   docs/eyes.md
   docs/hands.md
+  docs/ears.md
   docs/app.md
   docs/ROADMAP.md
   Tools/ProvingGround/README.md

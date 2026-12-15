@@ -28,17 +28,20 @@ targets:
         product: SecondHandAgent
       - package: SecondHand
         product: SecondHandRuntime
+      - package: SecondHand
+        product: SecondHandVoice
     info:
       path: App/SecondHand/Info.plist
       properties:
         CFBundleDisplayName: Second Hand
         CFBundleName: Second Hand
-        CFBundleShortVersionString: "0.1.1"
+        CFBundleShortVersionString: "0.2.0"
         CFBundleVersion: "1"
         LSApplicationCategoryType: public.app-category.productivity
         LSUIElement: true
         NSMicrophoneUsageDescription: Second Hand listens to your voice so you can talk to the agent while it works.
         NSScreenCaptureUsageDescription: Second Hand watches the screen so the agent can see what it is doing.
+        NSSpeechRecognitionUsageDescription: Second Hand turns your speech into text on this Mac so you can talk to the agent.
         NSHumanReadableCopyright: Copyright 2026 Ben Foreman. Apache-2.0.
     entitlements:
       path: App/SecondHand/SecondHand.entitlements

@@ -50,6 +50,8 @@ public enum TurnRenderer {
             "The user pressed a key, so your remaining commands were dropped. Look at the new frame before acting."
         case .userInterrupted(.doubleEscape):
             "The user pressed Escape twice to stop you."
+        case .userInterrupted(.voice):
+            "The user started speaking while you worked, so your remaining commands were dropped. Look at the new frame before acting."
         case .userAnswered(let a):
             "The user answered: \(a)"
         case .confirmation(let approved):

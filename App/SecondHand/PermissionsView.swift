@@ -24,7 +24,7 @@ struct PermissionsView: View {
             }
             .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
 
-            Text("Frames and audio go only to the model provider you choose, using your own API key.")
+            Text("Screen frames go only to the model provider you choose, using your own API key. Speech is turned into text on this Mac; audio never leaves it.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }

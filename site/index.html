@@ -21,14 +21,14 @@
 <meta name="twitter:image" content="https://ben4mn.github.io/second-hand/og.png">
 <meta name="twitter:image:alt" content="A clock face with a red second hand, next to the words: Second Hand, a second pair of hands for your Mac.">
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Second Hand", "description": "A free, open-source Mac app that does tasks on your screen while you watch. You bring your own AI model: a key from Anthropic, OpenAI or Google. Local models are experimental.", "url": "https://ben4mn.github.io/second-hand/", "operatingSystem": "macOS 15+", "applicationCategory": "UtilitiesApplication", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "license": "https://www.apache.org/licenses/LICENSE-2.0", "codeRepository": "https://github.com/ben4mn/second-hand", "isAccessibleForFree": true, "image": "https://ben4mn.github.io/second-hand/og.png", "keywords": "computer-use agent, AI agent for Mac, open-source Skydive alternative"}</script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "Can it go rogue?", "acceptedAnswer": {"@type": "Answer", "text": "It only acts while you’ve given it a job, and you can watch every move. Your mouse and keyboard always win, Esc twice stops it, and it asks before sending, deleting or paying for anything. It can still get things wrong, like clicking the wrong button, so keep an eye on it."}}, {"@type": "Question", "name": "What does it cost?", "acceptedAnswer": {"@type": "Answer", "text": "The app is free. You pay your AI provider for what you use, at their prices. Running a model yourself costs only electricity, but that’s still experimental."}}, {"@type": "Question", "name": "Does it work on Windows?", "acceptedAnswer": {"@type": "Answer", "text": "Not yet. It’s built for the Mac first."}}, {"@type": "Question", "name": "Is my data used for training?", "acceptedAnswer": {"@type": "Answer", "text": "That depends on the provider you pick, not on us. Here are their policies: Anthropic, OpenAI, Google. A model you run yourself keeps everything on your own machines."}}, {"@type": "Question", "name": "Why does it ask for so many permissions?", "acceptedAnswer": {"@type": "Answer", "text": "It needs Screen Recording to see the screen, Accessibility to move the pointer and type, and Input Monitoring so you can interrupt it. Microphone is for talking to it, which isn’t built yet, so leave that off. macOS asks you for each one, and you can take them back any time in System Settings."}}, {"@type": "Question", "name": "Is this an open-source Skydive?", "acceptedAnswer": {"@type": "Answer", "text": "It’s an open-source alternative to OpenAI’s Skydive. Both watch your screen live and work with their own cursor while you watch. Second Hand is free, its code is open, and it runs on the model you choose: Claude, GPT, Gemini or one you run yourself. It isn’t as fast yet. It’s an independent project, not affiliated with OpenAI."}}, {"@type": "Question", "name": "Is it finished?", "acceptedAnswer": {"@type": "Answer", "text": "No. Version 0.1 is the first one out, and it’s early. You can follow along on GitHub."}}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "Can it go rogue?", "acceptedAnswer": {"@type": "Answer", "text": "It only acts while you’ve given it a job, and you can watch every move. Your mouse and keyboard always win, Esc twice stops it, and it asks before sending, deleting or paying for anything. It can still get things wrong, like clicking the wrong button, so keep an eye on it."}}, {"@type": "Question", "name": "What does it cost?", "acceptedAnswer": {"@type": "Answer", "text": "The app is free. You pay your AI provider for what you use, at their prices. Running a model yourself costs only electricity, but that’s still experimental."}}, {"@type": "Question", "name": "Does it work on Windows?", "acceptedAnswer": {"@type": "Answer", "text": "Not yet. It’s built for the Mac first."}}, {"@type": "Question", "name": "Is my data used for training?", "acceptedAnswer": {"@type": "Answer", "text": "That depends on the provider you pick, not on us. Here are their policies: Anthropic, OpenAI, Google. A model you run yourself keeps everything on your own machines."}}, {"@type": "Question", "name": "Why does it ask for so many permissions?", "acceptedAnswer": {"@type": "Answer", "text": "It needs Screen Recording to see the screen, Accessibility to move the pointer and type, and Input Monitoring so you can interrupt it. Microphone is for talking to it, which needs macOS 26; your speech is turned into text on your Mac, and you can leave it off and type. macOS asks you for each one, and you can take them back any time in System Settings."}}, {"@type": "Question", "name": "Is this an open-source Skydive?", "acceptedAnswer": {"@type": "Answer", "text": "It’s an open-source alternative to OpenAI’s Skydive. Both watch your screen live and work with their own cursor while you watch. Second Hand is free, its code is open, and it runs on the model you choose: Claude, GPT, Gemini or one you run yourself. It isn’t as fast yet. It’s an independent project, not affiliated with OpenAI."}}, {"@type": "Question", "name": "Is it finished?", "acceptedAnswer": {"@type": "Answer", "text": "No. It’s at version 0.2, and it’s early. You can follow along on GitHub."}}]}</script>
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#f7f7f4" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#161412" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="icon" href="favicon.png" type="image/png" sizes="64x64">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
-<link rel="stylesheet" href="style.css?v=0.1.1">
+<link rel="stylesheet" href="style.css?v=0.2.0">
 <script>document.documentElement.classList.add('js')</script>
 </head>
 <body>
@@ -66,7 +66,7 @@
         </figure>
         <h1 id="title"><span>A second pair</span> <span>of hands</span> <span>for your Mac.</span></h1>
         <p class="lede">Tell it what you need done. Second Hand does it on your screen while you watch, and lets go the moment you reach for the mouse.</p>
-        <p class="status">Free and open source. Early days: <a href="#get">version 0.1 is here</a>.</p>
+        <p class="status">Free and open source. Early days: <a href="#get">version 0.2 is here</a>.</p>
       </div>
 
       <figure class="demo">
@@ -85,7 +85,7 @@
         <p class="intro">Small jobs you’d do yourself with a mouse and keyboard. Say it the way you’d say it to a friend sitting next to you.</p>
         <p>Here we asked for a packing list for a weekend at the beach, with a bold title. It wrote the list, picked out the title and made it bold in 11 seconds.</p>
         <p>We’ve also tested filling in forms, answering pop-up questions, scrolling to find things and dragging them into place.</p>
-        <p class="note">For now you type the request. Talking to it comes later. It’s early software, so short, clear jobs go best.</p>
+        <p class="note">Type the request. On macOS 26 you can also say it, and talk over it to change course. Voice is brand new, so expect rough edges. It’s early software, so short, clear jobs go best.</p>
       </div>
       <figure class="demo">
         <video class="clip" src="packing-list.mp4" poster="packing-list.jpg" width="1200" height="750" muted loop playsinline preload="metadata" controls aria-label="Screen recording: Second Hand types a packing list in TextEdit and makes the title bold."></video>
@@ -195,7 +195,7 @@
         <h2 id="get-h">Get it</h2>
         <p class="intro">This is the first version, so expect rough edges. Open the download, then drag Second Hand into Applications.</p>
         <div class="get-row">
-          <a class="button" href="https://github.com/ben4mn/second-hand/releases/download/v0.1.1/Second-Hand-0.1.1.dmg"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>Download for Mac</a>
+          <a class="button" href="https://github.com/ben4mn/second-hand/releases/download/v0.2.0/Second-Hand-0.2.0.dmg"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>Download for Mac</a>
           <p class="brew">Or with Homebrew:<br><code>brew install --cask ben4mn/second-hand/second-hand</code></p>
         </div>
         <div class="first-open">
@@ -227,9 +227,9 @@
         <details><summary>What does it cost?</summary><p>The app is free. You pay your AI provider for what you use, at their prices. Running a model yourself costs only electricity, but that’s still experimental.</p></details>
         <details><summary>Does it work on Windows?</summary><p>Not yet. It’s built for the Mac first.</p></details>
         <details><summary>Is my data used for training?</summary><p>That depends on the provider you pick, not on us. Here are their policies: <a href="https://www.anthropic.com/legal/privacy">Anthropic</a>, <a href="https://openai.com/policies/privacy-policy/">OpenAI</a>, <a href="https://ai.google.dev/gemini-api/terms">Google</a>. A model you run yourself keeps everything on your own machines.</p></details>
-        <details><summary>Why does it ask for so many permissions?</summary><p>It needs Screen Recording to see the screen, Accessibility to move the pointer and type, and Input Monitoring so you can interrupt it. Microphone is for talking to it, which isn’t built yet, so leave that off. macOS asks you for each one, and you can take them back any time in System Settings.</p></details>
+        <details><summary>Why does it ask for so many permissions?</summary><p>It needs Screen Recording to see the screen, Accessibility to move the pointer and type, and Input Monitoring so you can interrupt it. Microphone is for talking to it, which needs macOS 26; your speech is turned into text on your Mac, and you can leave it off and type. macOS asks you for each one, and you can take them back any time in System Settings.</p></details>
         <details><summary>Is this an open-source Skydive?</summary><p>It’s an open-source alternative to OpenAI’s Skydive. Both watch your screen live and work with their own cursor while you watch. Second Hand is free, its code is open, and it runs on the model you choose: Claude, GPT, Gemini or one you run yourself. It isn’t as fast yet. It’s an independent project, not affiliated with OpenAI.</p></details>
-        <details><summary>Is it finished?</summary><p>No. Version 0.1 is the first one out, and it’s early. You can <a href="https://github.com/ben4mn/second-hand">follow along on GitHub</a>.</p></details>
+        <details><summary>Is it finished?</summary><p>No. It’s at version 0.2, and it’s early. You can <a href="https://github.com/ben4mn/second-hand">follow along on GitHub</a>.</p></details>
       </div>
     </section>
   </div>
@@ -250,6 +250,6 @@
   </nav>
 </div></footer>
 
-<script src="site.js?v=0.1.1" defer></script>
+<script src="site.js?v=0.2.0" defer></script>
 </body>
 </html>

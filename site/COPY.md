@@ -12,7 +12,7 @@ Facts come only from the brief, README and docs. No dates, user counts or quotes
 **Subhead:** Tell it what you need done. Second Hand does it on your screen while you
 watch, and lets go the moment you reach for the mouse.
 
-**Status line:** Free and open source. Early days: version 0.1 is here.
+**Status line:** Free and open source. Early days: version 0.2 is here.
 
 **Clock caption (the name):** A clock's second hand keeps watch. A second pair of
 hands does the work.
@@ -42,8 +42,9 @@ and dragging them into place.
 
 Video caption: Another real recording at real speed, in TextEdit on the same test Mac.
 
-For now you type the request. Talking to it comes later. It's early software, so
-short, clear jobs go best.
+Type the request. On macOS 26 you can also say it, and talk over it to change course.
+Voice is brand new, so expect rough edges. It's early software, so short, clear
+jobs go best.
 
 ## You stay in charge
 
@@ -145,8 +146,9 @@ Anthropic, OpenAI, Google. A model you run yourself keeps everything on your own
 
 **Why does it ask for so many permissions?**
 It needs Screen Recording to see the screen, Accessibility to move the pointer and type,
-and Input Monitoring so you can interrupt it. Microphone is for talking to it, which
-isn't built yet, so leave that off. macOS asks you for each one, and you can take them back any time in System
+and Input Monitoring so you can interrupt it. Microphone is for talking to it, which needs
+macOS 26; your speech is turned into text on your Mac, and you can leave
+it off and type. macOS asks you for each one, and you can take them back any time in System
 Settings.
 
 **Is this an open-source Skydive?**
@@ -156,7 +158,7 @@ it runs on the model you choose: Claude, GPT, Gemini or one you run yourself. It
 as fast yet. It's an independent project, not affiliated with OpenAI.
 
 **Is it finished?**
-No. Version 0.1 is the first one out, and it's early. You can follow along on GitHub.
+No. It's at version 0.2, and it's early. You can follow along on GitHub.
 
 ## Footer
 

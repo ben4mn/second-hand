@@ -1,0 +1,256 @@
+import Foundation
+import SecondHandAgent
+import SecondHandCore
+import SecondHandProtocol
+
+// Voice routing: what an utterance does depends on whether a task runs and on what
+// the agent is doing. See docs/ears.md.
+
+/// How voice behaves.
+public struct VoiceOptions: Hashable, Sendable, Codable {
+    /// Start the task when the user stops talking (nothing running). Off: the text waits
+    /// in the command bar for Run.
+    public var runWhenUserStopsTalking: Bool
+    /// Start a plan on a stable draft before the user finishes (setups with a planner).
+    public var planAhead: Bool
+
+    public init(runWhenUserStopsTalking: Bool = true, planAhead: Bool = true) {
+        self.runWhenUserStopsTalking = runWhenUserStopsTalking
+        self.planAhead = planAhead
+    }
+}
+
+/// Where the session voice talks to stands.
+public enum VoiceMode: Hashable, Sendable {
+    /// No task runs (a warm session may be ready).
+    case idle
+    /// A task runs and the agent loop is in this state.
+    case running(AgentState)
+    /// The session ended; voice forgets it.
+    case over
+}
+
+/// One thing to do about a voice event.
+public enum VoiceAction: Hashable, Sendable {
+    /// Start a task with this text.
+    case startTask(String)
+    /// The user talks over the agent: stop its input and listen.
+    case bargeIn
+    /// The utterance the agent is listening to ended.
+    case finishSpeech(Utterance)
+    /// Answer the agent's question.
+    case answer(String)
+    /// Stop the task.
+    case stopTask
+    /// Plan ahead for this draft task.
+    case planAhead(String)
+    /// Pass this event's raw audio to the live model session.
+    case pushAudio
+    /// "Stop" or "cancel" with no task: forget the draft.
+    case cancelDraft
+}
+
+/// The routing rules, as a pure function.
+public enum VoiceRouting {
+    /// - No task: an utterance starts one (if `runWhenUserStopsTalking`); "stop" or
+    ///   "cancel" forgets the draft; a stable draft plans ahead.
+    /// - A task runs: speech while the agent thinks or acts barges in, and the
+    ///   utterance goes to the agent (noise included, so it resumes); an utterance
+    ///   answers a question; confirmations are never given by voice; "stop" or "cancel"
+    ///   stops the task in any state.
+    /// - A live model session that takes audio hears the microphone itself: raw audio
+    ///   goes to it and transcripts are captions only, apart from the local stop command.
+    public static func actions(for event: VoiceEvent, mode: VoiceMode, liveAudio: Bool, options: VoiceOptions) -> [VoiceAction] {
+        switch (event, mode) {
+        case (.audio, .running):
+            return liveAudio ? [.pushAudio] : []
+        case (.speechStarted, .running(let s)):
+            return !liveAudio && s.isActive ? [.bargeIn] : []
+        case (.stableDraft(let text), .idle), (.stableDraft(let text), .over):
+            return options.planAhead ? [.planAhead(text)] : []
+        case (.utteranceEnded(let u), .idle), (.utteranceEnded(let u), .over):
+            if u.isStopCommand { return [.cancelDraft] }
+            if u.isEmpty || !options.runWhenUserStopsTalking { return [] }
+            return [.startTask(u.text.trimmingCharacters(in: .whitespacesAndNewlines))]
+        case (.utteranceEnded(let u), .running(let s)):
+            if u.isStopCommand { return [.stopTask] }
+            if liveAudio { return [] }
+            switch s {
+            case .thinking, .acting, .waitingForUser(.speech):
+                return [.finishSpeech(u)]
+            case .waitingForUser(.question):
+                return u.isEmpty ? [] : [.answer(u.text.trimmingCharacters(in: .whitespacesAndNewlines))]
+            case .waitingForUser(.confirmation), .paused, .idle:
+                return []
+            }
+        default:
+            return []
+        }
+    }
+}
+
+/// What voice drives: a session (running, or warm and waiting for its task).
+/// `Session` implements it; tests fake it.
+public protocol VoiceTarget: AnyObject, Sendable {
+    func voiceMode() async -> VoiceMode
+    /// True if the actor is a live session that takes microphone audio.
+    func takesLiveAudio() async -> Bool
+    func pushAudio(_ chunk: AudioChunk) async
+    func userStartedSpeaking() async
+    func userFinishedSpeaking(_ utterance: Utterance) async
+    /// Plan ahead for a draft task (a warm session only).
+    func prepare(draft: String) async
+    func answer(_ text: String) async
+    func stop() async
+    /// Ends a warm session that never ran.
+    func discard() async
+    /// Shows a voice event in the session's events (the HUD).
+    func noteVoice(_ event: VoiceEvent) async
+}
+
+/// What the app does for voice when no task runs.
+public struct VoiceHooks: Sendable {
+    /// The user finished an utterance: start a task with it.
+    public var commit: @Sendable (String) async -> Void
+    /// A session built ahead (components up, not running) to plan in while the user
+    /// talks, or nil (no planner, or the setup cannot run).
+    public var warm: @Sendable () async -> (any VoiceTarget)?
+    /// "Stop" or "cancel" with no task: clear the draft.
+    public var cancelDraft: @Sendable () async -> Void
+
+    public init(commit: @escaping @Sendable (String) async -> Void = { _ in },
+                warm: @escaping @Sendable () async -> (any VoiceTarget)? = { nil },
+                cancelDraft: @escaping @Sendable () async -> Void = {}) {
+        self.commit = commit
+        self.warm = warm
+        self.cancelDraft = cancelDraft
+    }
+}
+
+/// Owns the voice source (microphone, transcriber, utterance tracker) and routes what
+/// the user says: a new task when nothing runs, barge-in while the agent works, a plan
+/// ahead on a stable draft, raw audio to a live model session. Never logs audio or text.
+public actor VoiceController {
+    /// Voice events for the UI (everything but audio). Single consumer.
+    public nonisolated let updates: AsyncStream<VoiceEvent>
+    private nonisolated let updatesContinuation: AsyncStream<VoiceEvent>.Continuation
+    public nonisolated let source: any VoiceSource
+    public private(set) var options: VoiceOptions
+    private let hooks: VoiceHooks
+    private var target: (any VoiceTarget)?
+    private var consumer: Task<Void, Never>?
+    private var rawAudio = false
+    /// True while the microphone is on.
+    public private(set) var isListening = false
+    /// Events handled so far.
+    public private(set) var handledCount = 0
+
+    public init(source: any VoiceSource, options: VoiceOptions = VoiceOptions(), hooks: VoiceHooks = VoiceHooks()) {
+        self.source = source
+        self.options = options
+        self.hooks = hooks
+        (updates, updatesContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(256))
+    }
+
+    public func setOptions(_ options: VoiceOptions) { self.options = options }
+
+    /// The session voice talks to (the running task), or nil.
+    public func attach(_ target: (any VoiceTarget)?) async {
+        startConsuming()
+        self.target = target
+        await refreshRawAudio()
+    }
+
+    public func checkAvailability() async -> VoiceAvailability {
+        await source.checkAvailability()
+    }
+
+    /// Turns the microphone on (downloading the speech model first if needed).
+    public func startListening() async {
+        startConsuming()
+        await source.startListening(rawAudio: rawAudio)
+    }
+
+    /// Turns the microphone off; an utterance in progress ends now.
+    public func stopListening() async {
+        await source.stopListening()
+    }
+
+    /// Stops listening, ends the source and `updates`.
+    public func close() async {
+        await source.close()
+        await consumer?.value
+        consumer = nil
+        updatesContinuation.finish()
+    }
+
+    // MARK: - Routing
+
+    private func startConsuming() {
+        guard consumer == nil else { return }
+        let events = source.events
+        consumer = Task { [weak self] in
+            for await e in events { await self?.handle(e) }
+        }
+    }
+
+    private func handle(_ event: VoiceEvent) async {
+        if !event.isAudio { updatesContinuation.yield(event) }
+        if case .listening(let on) = event { isListening = on }
+        var mode = VoiceMode.idle
+        var live = false
+        if let t = target {
+            switch await t.voiceMode() {
+            case .over:
+                target = nil
+                await refreshRawAudio()
+            case let m:
+                mode = m
+                live = await t.takesLiveAudio()
+            }
+        }
+        if case .running = mode, !event.isAudio { await target?.noteVoice(event) }
+        for action in VoiceRouting.actions(for: event, mode: mode, liveAudio: live, options: options) {
+            await apply(action, event)
+        }
+        handledCount += 1
+    }
+
+    private func apply(_ action: VoiceAction, _ event: VoiceEvent) async {
+        switch action {
+        case .pushAudio:
+            if case .audio(let chunk) = event { await target?.pushAudio(chunk) }
+        case .bargeIn:
+            await target?.userStartedSpeaking()
+        case .finishSpeech(let u):
+            await target?.userFinishedSpeaking(u)
+        case .answer(let text):
+            await target?.answer(text)
+        case .stopTask:
+            await target?.stop()
+        case .planAhead(let draft):
+            if target == nil, let warm = await hooks.warm() {
+                target = warm
+                await refreshRawAudio()
+            }
+            await target?.prepare(draft: draft)
+        case .startTask(let text):
+            await hooks.commit(text)
+        case .cancelDraft:
+            if let t = target, await t.voiceMode() == .idle {
+                target = nil
+                await t.discard()
+                await refreshRawAudio()
+            }
+            await hooks.cancelDraft()
+        }
+    }
+
+    /// Raw PCM flows only while the session voice talks to takes live audio.
+    private func refreshRawAudio() async {
+        let want = await target?.takesLiveAudio() ?? false
+        guard want != rawAudio else { return }
+        rawAudio = want
+        await source.setRawAudio(want)
+    }
+}

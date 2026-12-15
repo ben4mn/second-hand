@@ -379,6 +379,10 @@ actor VirtualHands: ActionExecutor {
     private var interruptAt: (seq: Int, kind: UserInterrupt.Kind, typeDeltaOnly: Bool)?
     private var interrupted = false
     private var lateEvent: UserInterrupt.Kind?
+    /// Runs when a command starts executing (before its own work).
+    private var onExecute: (@Sendable (ParsedCommand) async -> Void)?
+
+    func setOnExecute(_ hook: (@Sendable (ParsedCommand) async -> Void)?) { onExecute = hook }
 
     init(clock: VirtualClock, screen: VirtualScreen?) {
         self.clock = clock
@@ -401,6 +405,7 @@ actor VirtualHands: ActionExecutor {
     var commands: [ParsedCommand] { records.map(\.command) }
 
     func execute(_ command: ParsedCommand, mapper: CoordinateMapper) async -> Receipt {
+        if let onExecute { await onExecute(command) }
         let start = clock.now()
         if let i = interruptAt, i.seq == command.seq, !i.typeDeltaOnly || { if case .typeDelta = command.command { true } else { false } }() {
             interruptAt = nil

@@ -1,6 +1,6 @@
 # Second Hand
 
-> Second Hand is an open-source computer use agent for macOS, written in Swift (Apache-2.0). It watches the screen live and does tasks with its own cursor while the user watches. The user brings their own model: Claude, GPT, Gemini, or a local model through Ollama. Early release (0.1.1): install with `brew install --cask ben4mn/second-hand/second-hand` or the DMG on GitHub Releases; it is not notarized, so macOS asks the user to allow it. Requires macOS 15 or later on Apple silicon. It is an open-source alternative to OpenAI's Skydive; it is an independent project, not affiliated with OpenAI.
+> Second Hand is an open-source computer use agent for macOS, written in Swift (Apache-2.0). It watches the screen live and does tasks with its own cursor while the user watches. The user brings their own model: Claude, GPT, Gemini, or a local model through Ollama. Early release (0.2.0): install with `brew install --cask ben4mn/second-hand/second-hand` or the DMG on GitHub Releases; it is not notarized, so macOS asks the user to allow it. Requires macOS 15 or later on Apple silicon. It is an open-source alternative to OpenAI's Skydive; it is an independent project, not affiliated with OpenAI.
 
 Second Hand streams actions line by line, waits for the screen to settle, ties each command to the frame it was written for, and always yields to the user's own mouse and keyboard. It is macOS only.
 
@@ -18,6 +18,7 @@ Second Hand streams actions line by line, waits for the screen to settle, ties e
 - [Brain](https://github.com/ben4mn/second-hand/blob/main/docs/brain.md): provider clients, the loop in detail, safety policy and audit log
 - [Eyes](https://github.com/ben4mn/second-hand/blob/main/docs/eyes.md): screen capture, change and settle detection
 - [Hands](https://github.com/ben4mn/second-hand/blob/main/docs/hands.md): synthetic input, overlay and user-input-wins
+- [Ears](https://github.com/ben4mn/second-hand/blob/main/docs/ears.md): voice input with on-device speech (macOS 26), utterance rules, barge-in, planning ahead
 - [App, runtime and CLI](https://github.com/ben4mn/second-hand/blob/main/docs/app.md): menu bar app, command bar, HUD and the secondhand command
 
 ## Models and safety

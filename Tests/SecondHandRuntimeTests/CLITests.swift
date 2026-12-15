@@ -96,7 +96,7 @@ func rejectsBadArguments(args: [String], message: String) {
     #expect(CLIParser.usageExitCode == 64)
 }
 
-private final class Lines: @unchecked Sendable {
+final class Lines: @unchecked Sendable {
     private let lock = NSLock()
     private var items: [String] = []
     func add(_ s: String) { lock.withLock { items.append(s) } }

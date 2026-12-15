@@ -1,0 +1,361 @@
+import Foundation
+import SecondHandCore
+import SecondHandProtocol
+import Testing
+@testable import SecondHandVoice
+
+// The tracker is pure and clock-driven: every test hands it explicit instants, so
+// nothing here sleeps or depends on machine speed. Default settings, pauses measured in
+// audio the recognizer has processed: a 400 ms pause makes a stable draft (3 words or
+// more, confirmed after 100 ms), an 800 ms pause ends the utterance (300 ms grace for
+// the final text), backstop after 800 + 1500 ms without any result.
+
+/// Milliseconds after an arbitrary start, as a monotonic instant.
+private func at(_ ms: Int) -> MonotonicInstant { MonotonicInstant(nanoseconds: 5_000_000_000 + UInt64(ms) * 1_000_000) }
+
+/// A recognizer result covering `start...end` seconds of audio.
+private func heard(_ text: String, final: Bool = false, _ start: Double = 0, _ end: Double = 1) -> TranscriptResult {
+    TranscriptResult(text: text, isFinal: final, start: start, end: end)
+}
+
+private func drafts(_ events: [VoiceEvent]) -> [String] {
+    events.compactMap { if case .draft(let d) = $0 { d.text } else { nil } }
+}
+
+private func ended(_ events: [VoiceEvent]) -> Utterance? {
+    events.lazy.compactMap { if case .utteranceEnded(let u) = $0 { u } else { nil } }.first
+}
+
+private func stable(_ events: [VoiceEvent]) -> [String] {
+    events.compactMap { if case .stableDraft(let t) = $0 { t } else { nil } }
+}
+
+/// Feeds (arrival ms, result) pairs, running the timers up to each arrival first, like
+/// the live source does. Returns every event.
+private func replay(_ t: inout UtteranceTracker, _ steps: [(Int, TranscriptResult)], until end: Int? = nil) -> [VoiceEvent] {
+    var out: [VoiceEvent] = []
+    func runTimers(to ms: Int) {
+        while let d = t.nextDeadline, d <= at(ms) { out += t.advance(to: d) }
+    }
+    for (ms, r) in steps {
+        runTimers(to: ms)
+        out += t.receive(r, at: at(ms))
+    }
+    if let end { runTimers(to: end) }
+    return out
+}
+
+// MARK: - Speech start and the draft
+
+@Test func firstWordsStartSpeechAndFillTheDraft() {
+    var t = UtteranceTracker()
+    #expect(!t.isSpeaking)
+    let e = t.receive(heard("open"), at: at(0))
+    #expect(e == [.speechStarted, .draft(VoiceDraft(finalized: "", volatile: "open"))])
+    #expect(t.isSpeaking)
+    #expect(t.receive(heard("open text"), at: at(80)) == [.draft(VoiceDraft(finalized: "", volatile: "open text"))])
+    #expect(t.receive(heard("open text"), at: at(120)).isEmpty, "an unchanged draft is not sent again")
+}
+
+@Test func finalTextReplacesTheVolatileTail() {
+    var t = UtteranceTracker()
+    _ = t.receive(heard("open text edit", 0, 0.9), at: at(0))
+    let e = t.receive(heard("Open TextEdit.", final: true, 0, 0.9), at: at(200))
+    #expect(e == [.draft(VoiceDraft(finalized: "Open TextEdit.", volatile: ""))])
+    let next = t.receive(heard("and type", 0.9, 1.5), at: at(300))
+    #expect(drafts(next) == ["Open TextEdit. and type"])
+    _ = t.receive(heard("and type hello.", final: true, 0.9, 1.9), at: at(500))
+    #expect(t.draft == VoiceDraft(finalized: "Open TextEdit. and type hello.", volatile: ""))
+}
+
+@Test(arguments: ["", "   ", ".", "?!", "\n"])
+func emptyOrPunctuationOnlyResultsDoNotStartSpeech(text: String) {
+    var t = UtteranceTracker()
+    #expect(t.receive(heard(text), at: at(0)).isEmpty)
+    #expect(t.receive(heard(text, final: true), at: at(10)).isEmpty)
+    #expect(!t.isSpeaking)
+    #expect(t.nextDeadline == nil)
+}
+
+// MARK: - Stable draft
+
+@Test func aPauseInTheAudioMakesTheDraftStable() {
+    var t = UtteranceTracker()
+    _ = t.receive(heard("open text edit", 0, 0.9), at: at(0))
+    #expect(t.advance(to: at(5000)).filter { if case .stableDraft = $0 { true } else { false } }.isEmpty,
+            "wall time alone never makes a stable draft")
+    var u = UtteranceTracker()
+    _ = u.receive(heard("open text edit", 0, 0.9), at: at(0))
+    // The next burst repeats the words over 0.39 s more audio: not yet a pause.
+    _ = u.receive(heard("open text edit", 0, 1.29), at: at(1000))
+    #expect(u.nextDeadline == at(3300), "only the backstop")
+    // 0.4 s of audio past the last new words: a pause, confirmed 100 ms later.
+    _ = u.receive(heard("open text edit", 0, 1.3), at: at(1100))
+    #expect(u.nextDeadline == at(1200))
+    #expect(stable(u.advance(to: at(1199))).isEmpty)
+    #expect(stable(u.advance(to: at(1200))) == ["open text edit"])
+    #expect(u.isSpeaking, "a stable draft does not end the utterance")
+    // The same pause goes on (more silent audio, no new words): no second stable draft.
+    _ = u.receive(heard("open text edit", 0, 1.6), at: at(1400))
+    #expect(stable(u.advance(to: at(1500))).isEmpty)
+}
+
+@Test func newWordsInTheSameBurstCancelThePause() {
+    // A burst can start by repeating the old words over more audio, then add new ones a
+    // moment later. That is not a pause.
+    var t = UtteranceTracker()
+    _ = t.receive(heard("open the notes", 0, 1.0), at: at(1000))
+    _ = t.receive(heard("open the notes", 0, 2.0), at: at(2000))
+    _ = t.receive(heard("open the notes and type", 0, 2.0), at: at(2002))
+    #expect(stable(t.advance(to: at(2500))).isEmpty)
+    #expect(t.nextDeadline == at(4302))
+}
+
+@Test func eachRealPauseMakesAtMostOneStableDraft() {
+    var t = UtteranceTracker()
+    let e = replay(&t, [
+        (1000, heard("open the notes", 0, 1.0)),
+        (2000, heard("open the notes", 0, 1.5)), // 0.5 s pause
+        (3000, heard("open the notes and type", 0, 2.4)),
+        (4000, heard("open the notes and type milk", 0, 3.3)),
+        (5000, heard("open the notes and type milk", 0, 3.75)), // 0.45 s pause
+        (6000, heard("open the notes and type milk", 0, 3.95)), // the same pause, longer
+    ], until: 6200)
+    #expect(stable(e) == ["open the notes", "open the notes and type milk"])
+    #expect(ended(e) == nil)
+}
+
+@Test func twoWordsAreNeverStable() {
+    var t = UtteranceTracker()
+    _ = t.receive(heard("open notes", 0, 0.5), at: at(0))
+    _ = t.receive(heard("open notes", 0, 1.2), at: at(1000)) // a 0.7 s pause
+    #expect(t.nextDeadline == at(3300), "only the backstop runs")
+    #expect(stable(t.advance(to: at(3299))).isEmpty)
+}
+
+@Test func punctuationAndCaseChangesKeepTheDraftStable() {
+    var t = UtteranceTracker()
+    _ = t.receive(heard("open the notes", 0, 0.6), at: at(0))
+    _ = t.receive(heard("open the notes", 0, 1.1), at: at(1000))
+    #expect(stable(t.advance(to: at(1100))) == ["open the notes"])
+    // A final result only adds a capital and a full stop: same words, no new audio.
+    let e = t.receive(heard("Open the notes.", final: true, 0, 0.6), at: at(1150))
+    #expect(drafts(e) == ["Open the notes."], "the display still updates")
+    #expect(stable(t.advance(to: at(1300))).isEmpty, "no second stable draft for the same words")
+}
+
+@Test func aCorrectedPauseMakesOneStableDraftForTheNewWords() {
+    var t = UtteranceTracker()
+    _ = t.receive(heard("open text edit endty", 0, 1.0), at: at(1000))
+    _ = t.receive(heard("open text edit endty", 0, 1.5), at: at(2000))
+    #expect(stable(t.advance(to: at(2100))) == ["open text edit endty"])
+    // The final result corrects the words during the same pause: one more for the corrected words.
+    _ = t.receive(heard("Open text edit and type.", final: true, 0, 1.0), at: at(2150))
+    #expect(stable(t.advance(to: at(2250))) == ["Open text edit and type."])
+    #expect(stable(t.advance(to: at(2400))).isEmpty)
+}
+
+// MARK: - End of the utterance
+
+@Test func theRecognizersPauseEndsTheUtterance() {
+    var t = UtteranceTracker()
+    _ = t.receive(heard("open", 0, 0.3), at: at(0))
+    _ = t.receive(heard("open notes", 0, 0.7), at: at(300))
+    // 0.7 s of audio past the last new words: not yet.
+    #expect(ended(t.receive(heard("open notes", 0, 1.4), at: at(1000))) == nil)
+    // 0.8 s: the pause is heard; the volatile tail waits for its final text.
+    #expect(ended(t.receive(heard("open notes.", 0, 1.5), at: at(1100))) == nil)
+    #expect(t.nextDeadline == at(1400))
+    let e = t.receive(heard("Open notes.", final: true, 0, 0.9), at: at(1150))
+    #expect(ended(e) == Utterance(text: "Open notes."), "ends on the final text, not the volatile guess")
+    #expect(!t.isSpeaking)
+    #expect(t.draft.isEmpty, "the next utterance starts empty")
+    #expect(t.nextDeadline == nil)
+}
+
+@Test func withoutAFinalTheGraceEndsIt() {
+    var t = UtteranceTracker()
+    _ = t.receive(heard("open notes", 0, 0.7), at: at(0))
+    _ = t.receive(heard("open notes", 0, 1.5), at: at(1000))
+    #expect(ended(t.advance(to: at(1299))) == nil)
+    #expect(ended(t.advance(to: at(1300))) == Utterance(text: "open notes"))
+}
+
+@Test func newWordsDuringTheGraceKeepItGoing() {
+    var t = UtteranceTracker()
+    _ = t.receive(heard("open notes", 0, 0.7), at: at(0))
+    _ = t.receive(heard("open notes", 0, 1.5), at: at(1000)) // the pause...
+    _ = t.receive(heard("open notes and mail", 0, 1.5), at: at(1000)) // ...ended in the same burst
+    #expect(ended(t.advance(to: at(1300))) == nil)
+    #expect(t.isSpeaking)
+    #expect(ended(t.receive(heard("open notes and mail", 0, 2.4), at: at(2000))) == nil)
+    #expect(ended(t.receive(heard("Open notes and mail.", final: true, 0, 1.6), at: at(2050))) == Utterance(text: "Open notes and mail."))
+}
+
+@Test func aCorrectingFinalDoesNotRestartThePause() {
+    // Measured: the volatile guess "endty Hello" became the final "end type hello."
+    // just after the pause was heard. The correction must not count as new speech.
+    var t = UtteranceTracker()
+    _ = t.receive(heard("Open text edit endty Hello", 0, 2.02), at: at(2100))
+    _ = t.receive(heard("Open text edit endty Hello.", 0, 3.02), at: at(3150))
+    let e = t.receive(heard("Open text edit end type hello.", final: true, 0, 2.16), at: at(3190))
+    #expect(ended(e) == Utterance(text: "Open text edit end type hello."))
+}
+
+@Test func continuousSpeechInOneSecondBurstsNeverEndsEarly() {
+    // The measured cadence of the on-device recognizer (macOS 26.7, fast results): a
+    // burst about every second of audio, each covering the audio processed so far.
+    var t = UtteranceTracker()
+    let e = replay(&t, [
+        (1180, heard("Open text edit", 0, 1.11)),
+        (2180, heard("Open text edit endty Hello", 0, 2.04)),
+        (3190, heard("Open text edit endty Hello, then make the", 0, 2.97)),
+        (4290, heard("Open text edit endty Hello, then make the title bold and", 0, 3.99)),
+        (5300, heard("Open text edit endty Hello, then make the title bold and save the file to the", 0, 4.92)),
+        (6280, heard("Open text edit endty Hello, then make the title bold and save the file to the desktop", 0, 5.89)),
+    ])
+    #expect(ended(e) == nil, "never ends between bursts")
+    #expect(stable(e).isEmpty, "no pause, so no stable draft")
+    let rest = replay(&t, [
+        (7230, heard("Open text edit endty Hello, then make the title bold and save the file to the desktop", 0, 6.69)),
+        (7290, heard("Open text edit end type hello, then make the title bold and save the file to the desktop.", final: true, 0, 5.88)),
+    ])
+    #expect(stable(rest).isEmpty, "the pause and the final text arrive together: the end, without a stable draft")
+    #expect(ended(rest) == Utterance(text: "Open text edit end type hello, then make the title bold and save the file to the desktop."))
+}
+
+@Test func tenSecondsWithoutAPauseGiveNoStableDraftUntilThePause() {
+    var t = UtteranceTracker()
+    var steps: [(Int, TranscriptResult)] = []
+    var words: [String] = []
+    for second in 1...10 { // a burst a second, new words in every one
+        words += ["word\(second)a", "word\(second)b"]
+        steps.append((second * 1000 + 50, heard(words.joined(separator: " "), 0, Double(second) - 0.05)))
+    }
+    let talking = replay(&t, steps, until: 10_900)
+    #expect(stable(talking).isEmpty)
+    #expect(ended(talking) == nil)
+    // Then a 0.5 s pause: exactly one stable draft, and the utterance goes on.
+    let paused = replay(&t, [(11_050, heard(words.joined(separator: " "), 0, 10.45))], until: 11_400)
+    #expect(stable(paused) == [words.joined(separator: " ")])
+    #expect(ended(paused) == nil)
+}
+
+@Test func aSilentRecognizerHitsTheBackstop() {
+    var t = UtteranceTracker()
+    _ = t.receive(heard("open notes", 0, 0.7), at: at(0))
+    _ = t.advance(to: at(400)) // stable
+    #expect(t.nextDeadline == at(2300))
+    #expect(ended(t.advance(to: at(2299))) == nil)
+    #expect(ended(t.advance(to: at(2300))) == Utterance(text: "open notes"))
+}
+
+@Test func endingDueWithAStableDraftSendsOnlyTheEnd() {
+    var t = UtteranceTracker()
+    _ = t.receive(heard("open notes", 0, 0.7), at: at(0))
+    #expect(t.advance(to: at(9000)) == [.utteranceEnded(Utterance(text: "open notes"))], "the timer fired late")
+}
+
+@Test func severalFinalSegmentsMakeOneUtterance() {
+    var t = UtteranceTracker()
+    _ = t.receive(heard("Open TextEdit.", final: true, 0, 1.0), at: at(0))
+    #expect(ended(t.receive(heard("Type hello.", final: true, 1.2, 2.0), at: at(500))) == nil, "a final with new audio is new speech")
+    _ = t.receive(heard("", 2.0, 2.9), at: at(1500))
+    #expect(ended(t.advance(to: at(1800))) == Utterance(text: "Open TextEdit. Type hello."))
+}
+
+@Test func retractedWordsEndAsNoise() {
+    var t = UtteranceTracker()
+    #expect(t.receive(heard("uh", 0, 0.2), at: at(0)).first == .speechStarted)
+    #expect(drafts(t.receive(heard("", 0, 0.4), at: at(100))) == [""])
+    _ = t.receive(heard("", 0, 1.3), at: at(1000))
+    let u = ended(t.advance(to: at(1300)))
+    #expect(u == Utterance(text: ""))
+    #expect(u?.isEmpty == true)
+}
+
+@Test func flushEndsTheUtteranceNow() {
+    var t = UtteranceTracker()
+    #expect(t.flush().isEmpty, "nothing to end")
+    _ = t.receive(heard("open mail"), at: at(0))
+    #expect(t.flush() == [.utteranceEnded(Utterance(text: "open mail"))])
+    #expect(!t.isSpeaking)
+    #expect(t.flush().isEmpty)
+}
+
+@Test func lateResultsForAnEndedUtteranceAreIgnored() {
+    // Two utterances 2.5 s apart, as measured: after a final, the next volatile range
+    // starts where that final ended, before the new speech.
+    var t = UtteranceTracker()
+    _ = t.receive(heard("Open text edit", 0, 1.11), at: at(1180))
+    _ = t.receive(heard("Open text edit.", 0, 2.04), at: at(2180))
+    #expect(ended(t.receive(heard("Open text edit.", final: true, 0, 1.32), at: at(2200))) == Utterance(text: "Open text edit."))
+    #expect(t.receive(heard("Open text edit.", final: true, 0, 1.32), at: at(2210)).isEmpty, "a repeat of the ended utterance")
+    #expect(!t.isSpeaking)
+    #expect(t.receive(heard(" T", 1.32, 3.99), at: at(4290)) == [.speechStarted, .draft(VoiceDraft(finalized: "", volatile: "T"))])
+    _ = t.receive(heard(" Type hello, please", 1.32, 4.91), at: at(5210))
+    _ = t.receive(heard(" Type hello, please.", 1.32, 5.91), at: at(6260))
+    #expect(ended(t.receive(heard(" Type hello, please.", final: true, 2.88, 4.98), at: at(6290))) == Utterance(text: "Type hello, please."))
+}
+
+@Test func aResultRepeatingTheEndedUtteranceLosesItsWords() {
+    var t = UtteranceTracker()
+    _ = t.receive(heard("open notes", 0, 0.7), at: at(0))
+    _ = t.receive(heard("Open notes.", final: true, 0, 1.5), at: at(1000))
+    #expect(!t.isSpeaking)
+    // No final split the audio, so the next result starts at 0 again.
+    let e = t.receive(heard("open notes type milk", 0, 3.0), at: at(2500))
+    #expect(drafts(e) == ["type milk"])
+}
+
+@Test func resetForgetsEverything() {
+    var t = UtteranceTracker()
+    _ = t.receive(heard("open notes", 0, 5), at: at(0))
+    _ = t.flush()
+    t.reset()
+    // A new listening session starts its audio clock at zero again.
+    #expect(t.receive(heard("open mail", 0, 0.5), at: at(1000)).first == .speechStarted)
+}
+
+@Test func nextDeadlineIsTheEarliestTimer() {
+    var t = UtteranceTracker()
+    #expect(t.nextDeadline == nil)
+    _ = t.receive(heard("open the notes", 0, 0.5), at: at(0))
+    #expect(t.nextDeadline == at(2300), "the backstop")
+    _ = t.receive(heard("open the notes", 0, 0.9), at: at(1000))
+    #expect(t.nextDeadline == at(1100), "the stable draft, once a pause is heard")
+    _ = t.advance(to: at(1100))
+    #expect(t.nextDeadline == at(3300), "the backstop again")
+    _ = t.receive(heard("open the notes", 0, 1.3), at: at(2000))
+    #expect(t.nextDeadline == at(2300), "the grace once the end pause is heard")
+    _ = t.advance(to: at(2300))
+    #expect(t.nextDeadline == nil)
+}
+
+@Test func settingsChangeThePausesAndTheThresholds() {
+    var t = UtteranceTracker(settings: .init(stableMs: 250, endSilenceMs: 1200, minStableWords: 4, stableGraceMs: 50))
+    _ = t.receive(heard("open the notes", 0, 0.5), at: at(0))
+    _ = t.receive(heard("open the notes", 0, 1.0), at: at(900))
+    #expect(stable(t.advance(to: at(1000))).isEmpty, "three words are fewer than four")
+    _ = t.receive(heard("open the notes now", 0, 1.4), at: at(1000))
+    _ = t.receive(heard("open the notes now", 0, 1.65), at: at(1500))
+    #expect(stable(t.advance(to: at(1550))) == ["open the notes now"])
+    #expect(ended(t.receive(heard("Open the notes now.", final: true, 0, 2.5), at: at(2000))) == nil, "1.1 s is shorter than the 1.2 s pause")
+    #expect(ended(t.receive(heard("", 2.5, 2.6), at: at(2100))) == nil)
+    #expect(ended(t.advance(to: at(2400))) == Utterance(text: "Open the notes now."))
+}
+
+// MARK: - Stop words
+
+@Test(arguments: ["stop", "Stop.", "STOP!", "  cancel ", "Cancel,", "stop?", "Stop!!", "stop, stop"])
+func stopAndCancelAloneAreStopCommands(text: String) {
+    #expect(UtteranceTracker.isStopCommand(text))
+    var t = UtteranceTracker()
+    _ = t.receive(heard(text), at: at(0))
+    #expect(ended(t.flush()) == Utterance(text: text.trimmingCharacters(in: .whitespacesAndNewlines), isStopCommand: true))
+}
+
+@Test(arguments: ["stop the music", "don't stop", "cancel my meeting", "stopping", "cancelled", "", "stop stop now"])
+func longerPhrasesAreNotStopCommands(text: String) {
+    #expect(!UtteranceTracker.isStopCommand(text))
+}

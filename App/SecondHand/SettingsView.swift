@@ -265,6 +265,69 @@ private struct KeyRow: View {
     }
 }
 
+// MARK: - Voice
+
+/// Microphone and speech preferences, with a line saying whether voice can run here.
+private struct VoiceSection: View {
+    let model: AppModel
+
+    var body: some View {
+        Section {
+            LabeledContent("Status") {
+                Label(status, systemImage: statusSymbol)
+                    .foregroundStyle(supported ? Color.secondary : Color.orange)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.trailing)
+            }
+            Toggle("Listen when the command bar opens", isOn: Binding(get: { model.settings.voice.listenOnOpen },
+                                                                     set: { v in model.update { $0.voice.listenOnOpen = v } }))
+            Toggle("Run when I stop talking", isOn: Binding(get: { model.settings.voice.runWhenUserStopsTalking },
+                                                           set: { v in model.update { $0.voice.runWhenUserStopsTalking = v } }))
+            VStack(alignment: .leading, spacing: 2) {
+                Toggle("Plan while I talk", isOn: Binding(get: { model.settings.voice.planWhileTalking },
+                                                          set: { v in model.update { $0.voice.planWhileTalking = v } }))
+                Text("When you pause, starts screen capture and a planner call before the task is committed, so the task starts sooner. Only setups with a planner.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Picker("End-of-speech pause", selection: Binding(get: { model.settings.voice.endPauseMs },
+                                                             set: { v in model.update { $0.voice.endPauseMs = v } })) {
+                ForEach(VoiceSettings.pauseChoices, id: \.self) { ms in
+                    Text(String(format: "%.1f s", Double(ms) / 1000)).tag(ms)
+                }
+            }
+        } header: {
+            Text("Voice")
+        } footer: {
+            Text("Press ⌘L in the command bar to talk. While a task runs, talk over the agent to redirect it, or say \"stop\". Speech is turned into text on this Mac: audio never leaves it, and neither audio nor what you said is saved or logged.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .disabled(!supported)
+        .onAppear { model.refreshVoiceAvailability() }
+    }
+
+    /// False on macOS 15 or for a language the on-device model lacks.
+    private var supported: Bool {
+        switch model.voiceAvailability {
+        case .needsNewerSystem?, .unsupportedLocale?: false
+        default: true
+        }
+    }
+
+    private var status: String {
+        if model.isListening { return "Listening" }
+        return model.voiceAvailability?.summary ?? "Checking…"
+    }
+
+    private var statusSymbol: String {
+        switch model.voiceAvailability {
+        case .ready?: "checkmark.circle"
+        case .needsDownload?, .preparing?: "arrow.down.circle"
+        default: "exclamationmark.triangle"
+        }
+    }
+}
+
 // MARK: - General
 
 struct GeneralPane: View {
@@ -288,6 +351,8 @@ struct GeneralPane: View {
                 }
                 if let hotkeyError { Text(hotkeyError).font(.caption).foregroundStyle(.red) }
             }
+
+            VoiceSection(model: model)
 
             Section("Pointer") {
                 Picker("Cursor speed", selection: Binding(get: { model.settings.cursorSpeed },

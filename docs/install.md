@@ -4,7 +4,7 @@ Second Hand needs a Mac with Apple silicon and macOS 15 or later.
 
 ## Download
 
-1. Download [Second-Hand-0.1.1.dmg](https://github.com/ben4mn/second-hand/releases/download/v0.1.1/Second-Hand-0.1.1.dmg) and open it.
+1. Download [Second-Hand-0.2.0.dmg](https://github.com/ben4mn/second-hand/releases/download/v0.2.0/Second-Hand-0.2.0.dmg) and open it.
 2. Drag Second Hand into Applications.
 3. Open it from Applications. macOS will block it: see [below](#macos-says-second-hand-not-opened).
 
@@ -39,10 +39,10 @@ That removes the "downloaded from the internet" mark from this one app. You don'
 ## Check the download
 
 ```sh
-shasum -a 256 ~/Downloads/Second-Hand-0.1.1.dmg
+shasum -a 256 ~/Downloads/Second-Hand-0.2.0.dmg
 ```
 
-Compare the result with the `.sha256` file on the [release page](https://github.com/ben4mn/second-hand/releases/tag/v0.1.1). A match means the file arrived intact.
+Compare the result with the `.sha256` file on the [release page](https://github.com/ben4mn/second-hand/releases/tag/v0.2.0). A match means the file arrived intact.
 
 ## First launch
 
@@ -51,7 +51,7 @@ The app asks for:
 - **Screen Recording**, to see the screen.
 - **Accessibility**, to move the pointer and type.
 - **Input Monitoring**, so your own mouse and keyboard can interrupt it.
-- **Microphone**, for voice, which isn't built yet. You can leave it off.
+- **Microphone**, to talk to it (macOS 26 or later). You can leave it off and type. Speech is turned into text on your Mac; the first time, macOS downloads its speech model.
 
 Then you pick a model and paste your API key. The key is kept in your Mac's Keychain.
 

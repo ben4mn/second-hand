@@ -173,6 +173,8 @@ public struct HUDState: Hashable, Sendable {
     public var startedAt: Date?
     public var finishedAt: Date?
     public var commandCount = 0
+    /// The microphone and the live caption, while voice is on.
+    public var voice = VoiceCaption()
 
     public init() {}
 
@@ -197,6 +199,7 @@ public struct HUDState: Hashable, Sendable {
                 switch w {
                 case .question(let q): mode = .waiting(.question(q))
                 case .confirmation(let r): mode = .waiting(.confirm(r))
+                case .speech: if case .finished = mode {} else { mode = .running } // listening; the task goes on
                 }
             case .idle, .paused:
                 break
@@ -220,6 +223,8 @@ public struct HUDState: Hashable, Sendable {
         case .finished(let o):
             mode = .finished(o)
             finishedAt = now
+        case .voice(let e):
+            voice.apply(e)
         case .thought, .receipt, .plan, .watcher, .latency, .teardown:
             break
         }
@@ -239,6 +244,7 @@ public struct HUDState: Hashable, Sendable {
         switch mode {
         case .hidden: ""
         case .preparing: "Getting ready"
+        case .running where agentState == .waitingForUser(.speech): "Listening"
         case .running: agentState == .acting ? "Working" : "Thinking"
         case .waiting(.confirm): "Needs your OK"
         case .waiting(.question): "Has a question"
@@ -254,6 +260,7 @@ public struct HUDState: Hashable, Sendable {
         switch mode {
         case .hidden: "circle"
         case .preparing: "hourglass"
+        case .running where agentState == .waitingForUser(.speech): "waveform"
         case .running: agentState == .acting ? "cursorarrow.motionlines" : "sparkles"
         case .waiting: "hand.raised"
         case .paused: "pause.circle"
@@ -282,5 +289,60 @@ public struct HUDState: Hashable, Sendable {
             let line = c.sourceLine.trimmingCharacters(in: .whitespaces)
             return line.count > 48 ? String(line.prefix(47)) + "…" : line
         }
+    }
+}
+
+// MARK: - Voice
+
+/// What the listening orb and the live caption show, folded from voice events. The
+/// command bar folds `VoiceController.updates`; the HUD folds `.voice` session events.
+public struct VoiceCaption: Hashable, Sendable {
+    public var availability: VoiceAvailability?
+    public var isListening = false
+    /// Microphone level, 0...1.
+    public var level: Double = 0
+    public var isSpeaking = false
+    /// The utterance in progress. Views dim `draft.volatile`.
+    public var draft = VoiceDraft()
+    /// The last finished utterance, shown until the next one starts.
+    public var lastUtterance: String?
+    public var error: String?
+
+    public init() {}
+
+    public mutating func apply(_ event: VoiceEvent) {
+        switch event {
+        case .availability(let a):
+            availability = a
+            if a == .ready { error = nil }
+        case .listening(let on):
+            isListening = on
+            if !on {
+                level = 0
+                isSpeaking = false
+            }
+        case .level(let l):
+            level = l
+        case .speechStarted:
+            isSpeaking = true
+            draft = VoiceDraft()
+            lastUtterance = nil
+            error = nil
+        case .draft(let d):
+            draft = d
+        case .utteranceEnded(let u):
+            isSpeaking = false
+            draft = VoiceDraft()
+            lastUtterance = u.isEmpty ? nil : u.text
+        case .error(let m):
+            error = m
+        case .stableDraft, .audio:
+            break
+        }
+    }
+
+    /// The draft while the user speaks, else the last utterance.
+    public var caption: String {
+        isSpeaking ? draft.text : (lastUtterance ?? "")
     }
 }

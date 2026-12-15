@@ -82,6 +82,8 @@ public enum SessionEvent: Hashable, Sendable {
     case warning(String)
     case plan(String)
     case watcher(String)
+    /// Microphone and speech state while voice is on (no audio, ever).
+    case voice(VoiceEvent)
     /// Latency summaries after each turn (and once more at the end).
     case latency([StageSummary])
     /// Teardown finished. `issues` lists components that threw while shutting down.
@@ -108,6 +110,7 @@ extension SessionEvent {
         case .warning: "warning"
         case .plan: "plan"
         case .watcher: "watcher"
+        case .voice: "voice"
         case .latency: "latency"
         case .teardown: "teardown"
         case .finished: "finished"

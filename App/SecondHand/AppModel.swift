@@ -5,6 +5,7 @@ import SecondHandCore
 import SecondHandProtocol
 import SecondHandProviders
 import SecondHandRuntime
+import SecondHandVoice
 
 /// The app's state: settings, keys, the current session and what the HUD shows.
 /// Logic lives in SecondHandRuntime (`AppSettings`, `ReadinessBanner`, `HUDState`,
@@ -29,10 +30,21 @@ final class AppModel {
     /// "Run anyway" for a grade F setup; reset after each run.
     var runAnyway = false
     let permissions = PermissionsModel()
+    /// The command bar's text. Voice fills it while the user talks.
+    var commandText = ""
+    /// The microphone and the live caption (command bar).
+    private(set) var voice = VoiceCaption()
+    /// Whether voice can run here (nil until checked).
+    private(set) var voiceAvailability: VoiceAvailability?
 
     @ObservationIgnored private let store: any SettingsStore
     @ObservationIgnored private let keychain = KeychainStore()
     @ObservationIgnored private var session: Session?
+    /// A session built ahead while the user talks, so a plan can start early.
+    @ObservationIgnored private var warmSession: Session?
+    @ObservationIgnored private var voiceSource: LiveVoiceSource?
+    @ObservationIgnored private var voiceController: VoiceController?
+    @ObservationIgnored private var commandBarOpen = false
     @ObservationIgnored private var hideTask: Task<Void, Never>?
     /// Called when the hotkey setting changes (the app re-registers it).
     @ObservationIgnored var onHotkeyChange: ((HotkeySpec) -> Void)?
@@ -41,6 +53,8 @@ final class AppModel {
     /// Called after the user answers a HUD prompt, so the HUD gives keyboard focus back
     /// (the agent's typing must never land in our own panel).
     @ObservationIgnored var onPromptAnswered: (() -> Void)?
+    /// Called when a task starts (the app hides the command bar).
+    @ObservationIgnored var onTaskStarted: (() -> Void)?
 
     init(store: any SettingsStore = UserDefaultsSettingsStore()) {
         self.store = store
@@ -54,6 +68,7 @@ final class AppModel {
         }
         catalogError = loadError
         refreshKeys()
+        setUpVoice()
     }
 
     // MARK: Settings
@@ -63,9 +78,14 @@ final class AppModel {
         change(&s)
         guard s != settings else { return }
         let hotkeyChanged = s.hotkey != settings.hotkey
+        let voiceChanged = s.voice != settings.voice
+        var old = settings
+        old.voice = s.voice
         settings = s
+        if s != old { discardWarmSession() } // it was built with the old model, keys or blocked apps
         store.save(s)
         if hotkeyChanged { onHotkeyChange?(s.hotkey) }
+        if voiceChanged { applyVoiceSettings() }
         if case .done = check { check = .idle }
     }
 
@@ -132,18 +152,18 @@ final class AppModel {
         return CommandBarLogic.hint(banner: banner, runAnyway: runAnyway, missingKeys: missingKeys)
     }
 
-    /// Starts a task on the real screen. Only the user starts runs (command bar,
-    /// onboarding test); nothing in the app starts one on its own.
+    /// Starts a task on the real screen. Only the user starts runs (command bar, its
+    /// microphone, onboarding test); nothing in the app starts one on its own.
     func start(_ task: String) {
-        guard canRun(task) else { return }
+        guard session == nil, canRun(task) else { return }
         hideTask?.cancel()
-        let config = settings.liveConfiguration(catalog: catalog,
-                                                keys: ChainedKeyResolver([EnvironmentKeyResolver(), KeychainKeyResolver()]))
-        let s = Session(setup: setup, catalog: catalog, environment: LiveEnvironment(configuration: config),
-                        options: SessionOptions(measured: settings.measured(for: setup)))
+        let s = warmSession ?? makeSession()
+        warmSession = nil
         session = s
         hud = HUDState()
         onHUDVisibility?(true)
+        onTaskStarted?()
+        commandText = ""
         let anyway = runAnyway
         runAnyway = false
         Task { [weak self] in
@@ -151,13 +171,26 @@ final class AppModel {
                 self?.apply(e)
             }
         }
-        Task { _ = await s.run(task: task, runAnyway: anyway) }
+        // Voice stays on during the run if it was on: the user can talk over the agent.
+        Task { [voiceController] in
+            await voiceController?.attach(s)
+            _ = await s.run(task: task, runAnyway: anyway)
+        }
+    }
+
+    private func makeSession() -> Session {
+        let config = settings.liveConfiguration(catalog: catalog,
+                                                keys: ChainedKeyResolver([EnvironmentKeyResolver(), KeychainKeyResolver()]))
+        return Session(setup: setup, catalog: catalog, environment: LiveEnvironment(configuration: config),
+                       options: SessionOptions(measured: settings.measured(for: setup)))
     }
 
     private func apply(_ e: SessionEvent) {
         hud.apply(e)
         if case .finished(let outcome) = e {
             session = nil
+            Task { [voiceController] in await voiceController?.attach(nil) }
+            if !commandBarOpen { stopListening() } // speech after a run never starts another one
             Log.app.info("Run finished: \(outcome.summary, privacy: .public)")
             hideTask = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(6))
@@ -172,6 +205,7 @@ final class AppModel {
         hideTask?.cancel()
         hud = HUDState()
         onHUDVisibility?(false)
+        if !commandBarOpen { stopListening() } // the microphone is never on with nothing on screen
     }
 
     func stop() { Task { await session?.stop() } }
@@ -185,6 +219,130 @@ final class AppModel {
     func answer(_ text: String) {
         onPromptAnswered?()
         Task { await session?.answer(text) }
+    }
+
+    // MARK: Voice
+
+    var isListening: Bool { voice.isListening }
+
+    /// The reason voice cannot run, or nil if it can (or has not been checked yet).
+    var voiceUnavailableReason: String? {
+        guard let a = voiceAvailability, !a.canListen, !voice.isListening else { return nil }
+        if case .preparing = a { return nil }
+        return a.summary
+    }
+
+    /// True if the microphone button can be used (a missing speech model downloads first).
+    var canUseVoice: Bool {
+        if voice.isListening { return true }
+        switch voiceAvailability {
+        case .ready?, .needsDownload?, .preparing?: return true
+        default: return false
+        }
+    }
+
+    func toggleListening() {
+        voice.isListening ? stopListening() : startListening()
+    }
+
+    func startListening() {
+        guard let voiceController else { return }
+        Task { await voiceController.startListening() }
+    }
+
+    func stopListening() {
+        guard let voiceController else { return }
+        Task { await voiceController.stopListening() }
+    }
+
+    func refreshVoiceAvailability() {
+        guard let voiceController else { return }
+        Task { [weak self] in
+            let a = await voiceController.checkAvailability()
+            self?.voiceAvailability = a
+        }
+    }
+
+    func commandBarOpened() {
+        commandBarOpen = true
+        refreshVoiceAvailability()
+        if settings.voice.listenOnOpen, session == nil { startListening() }
+    }
+
+    /// The bar closed without a run: the microphone goes off and a warm session is dropped.
+    func commandBarClosed() {
+        commandBarOpen = false
+        guard session == nil else { return }
+        stopListening()
+        discardWarmSession()
+    }
+
+    private func setUpVoice() {
+        let source = LiveVoiceSource(configuration: .init(tracker: settings.voice.tracker))
+        let controller = VoiceController(source: source, options: settings.voice.options, hooks: VoiceHooks(
+            commit: { [weak self] text in await self?.voiceCommitted(text) },
+            warm: { [weak self] in await self?.warmForVoice() },
+            cancelDraft: { [weak self] in await self?.voiceCancelled() }))
+        voiceSource = source
+        voiceController = controller
+        Task { [weak self] in
+            for await e in controller.updates { self?.applyVoice(e) }
+        }
+        refreshVoiceAvailability()
+    }
+
+    private func applyVoiceSettings() {
+        let v = settings.voice
+        Task { [voiceSource, voiceController] in
+            await voiceSource?.setTrackerSettings(v.tracker)
+            await voiceController?.setOptions(v.options)
+        }
+    }
+
+    private func applyVoice(_ e: VoiceEvent) {
+        voice.apply(e)
+        if case .availability(let a) = e { voiceAvailability = a }
+        if case .utteranceEnded(let u) = e, session == nil, commandBarOpen, !u.isEmpty, !u.isStopCommand {
+            commandText = u.text // stays in the bar when "Run when I stop talking" is off
+        }
+    }
+
+    /// Voice starts a task only while the command bar is open. Turning the microphone off
+    /// ends the utterance in progress, so without this, closing the bar mid-sentence
+    /// would run the half-spoken task.
+    private func voiceCommitted(_ text: String) {
+        guard session == nil, commandBarOpen else { return }
+        commandText = text
+        start(text) // does nothing if the setup cannot run; the text stays in the bar
+    }
+
+    private func voiceCancelled() {
+        commandText = ""
+        warmSession = nil // the controller already discarded it
+    }
+
+    /// A session for planning ahead while the user talks: only with "Plan while I talk"
+    /// on, for setups with a planner that may run now. Nil otherwise.
+    private func warmForVoice() async -> Session? {
+        if let warmSession { return warmSession }
+        guard settings.voice.planWhileTalking, session == nil, commandBarOpen, setup.planner != nil, banner.mayRun(runAnyway: runAnyway), missingKeys.isEmpty else { return nil }
+        let s = makeSession()
+        warmSession = s
+        guard await s.warmUp(runAnyway: runAnyway) else {
+            if warmSession === s { warmSession = nil }
+            await s.discard()
+            return nil
+        }
+        return warmSession === s ? s : nil
+    }
+
+    private func discardWarmSession() {
+        guard let w = warmSession else { return }
+        warmSession = nil
+        Task { [voiceController] in
+            await voiceController?.attach(nil)
+            await w.discard()
+        }
     }
 
     // MARK: Readiness check

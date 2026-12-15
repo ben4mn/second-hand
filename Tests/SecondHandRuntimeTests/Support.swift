@@ -127,10 +127,11 @@ final class FakeEnvironment: SessionEnvironment, @unchecked Sendable {
     var makeCount: Int { lock.withLock { _makeCount } }
 
     init(turns: [[ScriptStep]], executor: any ActionExecutor = RecordingExecutor(), policy: any SafetyPolicy = AllowAllPolicy(),
-         roles: [ModelRole: ScriptedModelSession] = [:], frames: [FrameInfo] = [FakeFrameSource.makeFrame(1)]) {
+         roles: [ModelRole: ScriptedModelSession] = [:], frames: [FrameInfo] = [FakeFrameSource.makeFrame(1)],
+         actorCapabilities: ProviderCapabilities = ProviderCapabilities(preferredCoordinates: .pixels, maxImageLongSide: 1440)) {
         self.frames = FakeFrameSource(frames: frames)
         self.executor = executor
-        self.actor = ScriptedModelSession(turns: turns, capabilities: ProviderCapabilities(preferredCoordinates: .pixels, maxImageLongSide: 1440))
+        self.actor = ScriptedModelSession(turns: turns, capabilities: actorCapabilities)
         self.roles = roles
         self.policy = policy
     }

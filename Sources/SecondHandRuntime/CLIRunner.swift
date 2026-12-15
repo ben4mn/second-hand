@@ -3,6 +3,7 @@ import SecondHandAgent
 import SecondHandCore
 import SecondHandProtocol
 import SecondHandProviders
+import SecondHandVoice
 import Synchronization
 
 /// The CLI's work, separate from `main` so tests can drive it with a fake environment.
@@ -146,8 +147,40 @@ public struct CLIRunner: Sendable {
         case .warning(let w): return "warning: \(w)"
         case .paused(let p): return "paused: \(p)"
         case .teardown(let issues): return issues.isEmpty ? "teardown ok" : "teardown issues: \(issues.joined(separator: "; "))"
-        case .state, .thought, .latency, .prompt, .resumed, .finished: return nil
+        case .state, .thought, .latency, .prompt, .resumed, .finished, .voice: return nil
         }
+    }
+
+    // MARK: transcribe
+
+    /// Prints each recognizer result as it arrives, then the transcript (the final
+    /// results joined). Exit 0 if words were heard, 1 if not or on an error.
+    public func transcribe(_ results: AsyncThrowingStream<TranscriptResult, any Error>) async -> Int32 {
+        let start = ContinuousClock.now
+        var finals: [String] = []
+        do {
+            for try await r in results {
+                let elapsed = ContinuousClock.now - start
+                print(Self.transcriptLine(r, elapsed: Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18))
+                let text = r.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if r.isFinal, !text.isEmpty { finals.append(text) }
+            }
+        } catch {
+            log("secondhand: transcription failed: \(error)")
+            return 1
+        }
+        guard !finals.isEmpty else {
+            log("secondhand: no speech was recognized")
+            return 1
+        }
+        print("transcript: \(finals.joined(separator: " "))")
+        return 0
+    }
+
+    /// `+1.18s  [0.00-1.11]  partial  open text`: arrival time, audio range, kind, text.
+    public static func transcriptLine(_ r: TranscriptResult, elapsed: Double) -> String {
+        String(format: "+%.2fs  [%.2f-%.2f]  %@  %@", elapsed, r.start, r.end, r.isFinal ? "final  " : "partial",
+               r.text.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     // MARK: check-setup

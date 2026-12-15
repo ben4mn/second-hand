@@ -62,6 +62,9 @@ public struct UserInterrupt: Hashable, Sendable {
         case keyboard
         /// Escape twice quickly: the stop gesture. Aborts everything.
         case doubleEscape
+        /// The user started talking (voice on). The agent drops its queued input and
+        /// listens; the task continues with what they said. Never sent by Hands.
+        case voice
     }
 
     public let kind: Kind

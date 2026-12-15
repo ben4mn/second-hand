@@ -16,6 +16,7 @@ it never imports Capture or Input. The app wires concrete types into
 | `thinking` | A turn was sent; no command from it yet. |
 | `acting` | Commands are executing. The model may still be streaming this turn. |
 | `waitingForUser(question\|confirmation)` | Blocked on `ask`, `confirm`, or a policy confirmation. |
+| `waitingForUser(speech)` | The user talked over the agent (voice). Input has stopped; the task continues when the utterance ends. |
 | `paused(userInterrupt\|error)` | Stopped; resumes only when the user asks. |
 
 ## Transitions (`AgentState.next(on:)`)
@@ -35,6 +36,9 @@ it never imports Capture or Input. The app wires concrete types into
 | `waitingForUser(confirmation)` | `userConfirmed(false)` | `thinking` (queue dropped, model told) |
 | `thinking`, `acting` | `userInterrupted(k)` | `paused(userInterrupt(k))` |
 | `waitingForUser` | `userInterrupted(doubleEscape)` | `paused` (other keys answer the prompt) |
+| `thinking`, `acting` | `userSpeaking` | `waitingForUser(speech)` (queued input dropped, turn interrupted) |
+| `waitingForUser(speech)` | `userMessage` | `thinking` (the transcript is the next turn's user text) |
+| `waitingForUser(speech)` | `resume` | `thinking` (only noise was heard) |
 | `thinking`, `acting`, `waitingForUser` | `failed(m)` | `paused(error(m))` |
 
 Anything else is ignored (`next` returns nil).
@@ -72,7 +76,32 @@ executor.userInterrupts ─► executor.abortAll, model.interrupt() ─► pause
                            (between turns: the next turn does not run; a double Escape stops)
 stop() ─► executor shut off for good, every wait (role call, timed wait, question) left
           at once, models interrupted but not waited for beyond stopGraceMs (300 ms)
+
+userStartedSpeaking() (voice, while thinking/acting)
+         ─► waitingForUser(speech); abortTurn(.userInterrupt(.voice)): executor.abortAll,
+            model.interrupt() (between turns: abortAll, and the next turn is not sent)
+userFinishedSpeaking(utterance)
+         text     ─► same task; next turn: userText = transcript, TurnNote.userInterrupted(.voice)
+         "stop"   ─► the run stops (.stopped)
+         nothing  ─► resume: next turn has TurnNote.userInterrupted(.voice) + a "said nothing" note
+         (no end within maxSpeechWaitMs: treated as nothing)
 ```
+
+## Voice (docs/ears.md)
+
+- **Barge-in.** `userStartedSpeaking()` works only while thinking or acting; a question
+  is answered with `answer` (the runtime passes the utterance there) and a confirmation
+  is never given by voice. Speech that starts before the first turn is sent keeps the
+  task: the next turn's user text is the task, a newline, then the transcript. Speech
+  during the check of `done` continues the task with the transcript. An utterance that
+  ends without a start (the start was missed) barges in at once.
+- **Speculative planning.** `prepare(draft:)` starts a planner call on a stable draft
+  while the user is still talking. It needs an idle loop, planning not `never` and a
+  planner session of its own (never the actor's). One at a time: a newer draft
+  interrupts the older call. `run(task:)` reuses the plan, or waits for it if it is still
+  in flight, when the task matches the draft after lowercasing, collapsing whitespace and
+  dropping trailing punctuation; otherwise it plans afresh. The question is the same
+  one `run` would ask. Nothing is sent to the screen before the run starts.
 
 Commands run strictly in `seq` order, one at a time. Parsing never waits for
 execution: the parser buffers, the executor drains. Receipts accumulate and go
@@ -113,4 +142,5 @@ type SecondHandBench uses) and keeps the command and turn of every sample;
 ## Defaults (`AgentSettings`)
 
 `wait-change` timeout 3000 ms, settle quiet period 120 ms, max `wait` 10 s, stale
-radius 48 pt, JPEG quality 0.7.
+radius 48 pt, JPEG quality 0.7, longest wait for a barged-in utterance to end
+(`maxSpeechWaitMs`) 30 s.

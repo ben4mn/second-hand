@@ -14,6 +14,8 @@ public enum UserWait: Hashable, Sendable {
     case question(String)
     /// A `confirm` command or a policy `.confirm`: approval resumes the queue.
     case confirmation(String)
+    /// The user talked over the agent (voice). The task continues with what they say.
+    case speech
 }
 
 /// Why the agent is paused.
@@ -61,6 +63,8 @@ public enum AgentEvent: Hashable, Sendable {
     case userConfirmed(approved: Bool)
     /// Real user input (from `ActionExecutor.userInterrupts`).
     case userInterrupted(UserInterrupt.Kind)
+    /// The user started talking while the agent works (voice barge-in).
+    case userSpeaking
     /// The user asked to continue after a pause.
     case resume
     /// Kill switch or the user cancelled the task.
@@ -92,6 +96,10 @@ extension AgentState {
             return approved ? .acting : .thinking
         case (.waitingForUser, .userMessage):
             return .thinking
+        case (.thinking, .userSpeaking), (.acting, .userSpeaking):
+            return .waitingForUser(.speech) // input stops; the loop listens until the utterance ends
+        case (.waitingForUser(.speech), .resume):
+            return .thinking // only noise was heard
         case (.thinking, .userInterrupted(let k)), (.acting, .userInterrupted(let k)), (.waitingForUser, .userInterrupted(let k)):
             // A keypress that answers a confirmation is consumed by the UI first;
             // only the stop gesture interrupts a wait.
@@ -210,6 +218,9 @@ public struct AgentSettings: Hashable, Sendable {
     /// After a stop, how long the model gets to end its turn before the loop stops
     /// waiting for it. Input is already released by then.
     public var stopGraceMs: Int = 300
+    /// After the user starts talking over the agent, the longest wait for the utterance
+    /// to end. Then the task carries on as if only noise was heard.
+    public var maxSpeechWaitMs: Int = 30_000
     /// Identifies this run in the audit log.
     public var sessionID: String = UUID().uuidString
 
@@ -288,6 +299,27 @@ public actor AgentLoop {
     /// Encoded size and geometry of every frame sent, for mapping commands bound to it.
     private var sentFrames: [FrameID: SentFrame] = [:]
 
+    // Voice
+    private enum Speech {
+        case talking
+        case ended(Utterance)
+    }
+    /// The user is talking over the agent (or has just finished).
+    private var speech: Speech?
+    private var speechWaiter: CheckedContinuation<Utterance?, Never>?
+    private struct Speculation {
+        let key: String
+        let generation: Int
+        let plan: Task<String?, Never>
+    }
+    /// A plan started on a stable draft while the user is still talking.
+    private var speculation: Speculation?
+    /// The speculation `run` took for its task; the first planning step uses it.
+    private var adoptedSpeculation: Speculation?
+    private var speculationGeneration = 0
+    /// The generation whose planner call is on the wire.
+    private var speculativeCall: Int?
+
     public init(dependencies: AgentDependencies, settings: AgentSettings = AgentSettings()) {
         self.dependencies = dependencies
         self.settings = settings
@@ -327,7 +359,9 @@ public actor AgentLoop {
         doneRejections = 0
         planned = false
         stopRequested = false
+        speech = nil
         handle(.userMessage(task))
+        await takeSpeculation(for: task)
         return await drive()
     }
 
@@ -338,6 +372,7 @@ public actor AgentLoop {
         stopRequested = false
         unhandledInterrupt = nil // input from the pause is over; the user handed control back
         ignoredInterrupt = nil
+        speech = nil
         if let note { pendingNotes.append(.text(note)) }
         handle(.resume)
         return await drive()
@@ -362,11 +397,168 @@ public actor AgentLoop {
         if turn == nil { await dependencies.executor.abortAll(reason: "stopped") } // a `hold` can outlive its turn
         await abortTurn(.stopped)
         handle(.stop)
+        await cancelSpeculation()
+    }
+
+    // MARK: - Voice
+
+    /// The user started talking (voice on). While the agent thinks or acts, input stops
+    /// at once, as when the user takes over the mouse or keyboard: queued commands are
+    /// dropped and the model's turn is interrupted. The task then waits for
+    /// `userFinishedSpeaking`. Ignored in any other state (a question is answered with
+    /// `answer`, a confirmation is never given by voice).
+    public func userStartedSpeaking() async {
+        guard speech == nil, state.isActive else { return }
+        speech = .talking
+        handle(.userSpeaking)
+        if turn != nil {
+            await abortTurn(.userInterrupt(.voice))
+        } else {
+            await dependencies.executor.abortAll(reason: "user input") // a `hold` can outlive its turn
+        }
+    }
+
+    /// The utterance ended. With text, the same task continues and the next turn
+    /// carries it as the user's message; "stop" or "cancel" stops the run; nothing (noise)
+    /// resumes the task. Without an earlier `userStartedSpeaking` it barges in now.
+    public func userFinishedSpeaking(_ utterance: Utterance) async {
+        switch speech {
+        case .talking?:
+            speech = .ended(utterance)
+            resolveSpeech(utterance)
+        case .ended(let earlier)?:
+            // A second utterance before the loop took the first: keep both.
+            let text = [earlier.text, utterance.text].filter { !$0.isEmpty }.joined(separator: " ")
+            speech = .ended(Utterance(text: text, isStopCommand: earlier.isStopCommand || utterance.isStopCommand))
+        case nil:
+            guard state.isActive, !utterance.isEmpty || utterance.isStopCommand else { return }
+            await userStartedSpeaking()
+            guard case .talking? = speech else { return }
+            speech = .ended(utterance)
+            resolveSpeech(utterance)
+        }
+    }
+
+    /// What the loop tells the model after an utterance with no words.
+    static let noiseNote = "The user started to speak but said nothing to act on. Continue the task."
+
+    private enum SpeechOutcome { case said, noise, stop }
+
+    /// Waits for the utterance the user is speaking and applies it.
+    private func takeSpeech() async -> SpeechOutcome {
+        let heard = await waitForSpeechEnd()
+        speech = nil
+        if stopRequested { return .stop }
+        pendingNotes.append(.userInterrupted(.voice))
+        if heard?.isStopCommand == true {
+            stopRequested = true
+            return .stop
+        }
+        guard let heard, !heard.isEmpty else {
+            pendingNotes.append(.text(Self.noiseNote))
+            handle(.resume)
+            return .noise
+        }
+        let text = heard.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        pendingUserText = pendingUserText.map { "\($0)\n\(text)" } ?? text // an unsent task is kept
+        failedTurns = 0
+        stalledTurns = 0
+        handle(.userMessage(text))
+        return .said
+    }
+
+    /// The utterance in progress, once it ends. Nil after a stop or `maxSpeechWaitMs`.
+    private func waitForSpeechEnd() async -> Utterance? {
+        if case .ended(let u)? = speech { return u }
+        if stopRequested { return nil }
+        let timer = Task { [weak self, clock = dependencies.clock, ms = settings.maxSpeechWaitMs] in
+            try? await clock.agentSleep(ms: ms)
+            if !Task.isCancelled { await self?.resolveSpeech(nil) }
+        }
+        defer { timer.cancel() }
+        return await withCheckedContinuation { speechWaiter = $0 }
+    }
+
+    private func resolveSpeech(_ utterance: Utterance?) {
+        let w = speechWaiter
+        speechWaiter = nil
+        w?.resume(returning: utterance)
+    }
+
+    // MARK: - Speculative planning
+
+    /// Starts a planner call for `draft` while the user is still talking (a stable voice
+    /// draft), so a matching `run(task:)` reuses the plan instead of planning again. Only
+    /// while idle, with planning on and a planner session of its own; otherwise nothing
+    /// happens. At most one runs: a newer draft cancels the older one. It never sends input.
+    public func prepare(draft: String) async {
+        guard state == .idle, settings.planning != .never, dependencies.roles[.planner] != nil else { return }
+        let key = Self.normalizedTask(draft)
+        guard !key.isEmpty, speculation?.key != key else { return }
+        await cancelSpeculation()
+        speculationGeneration += 1
+        let generation = speculationGeneration
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        speculation = Speculation(key: key, generation: generation, plan: Task { await self.speculate(text, generation: generation) })
+    }
+
+    /// True while a speculative plan is in flight or waiting to be used.
+    var hasSpeculation: Bool { speculation != nil }
+
+    /// Task text for matching a draft: lowercased, whitespace collapsed, trailing punctuation dropped.
+    static func normalizedTask(_ text: String) -> String {
+        var s = text.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        while let last = s.last, last.isPunctuation || last.isWhitespace { s.removeLast() }
+        return s
+    }
+
+    private func speculate(_ text: String, generation: Int) async -> String? {
+        guard let frame = await encodeLatest(maxLongSide: caps(.planner).maxImageLongSide), generation == speculationGeneration else { return nil }
+        speculativeCall = generation
+        let reply = await callRole(.planner, TurnInput(userText: Self.planQuestion(task: text, reason: nil, receipts: []), frames: [frame.frame]),
+                                   stoppable: false)
+        if speculativeCall == generation { speculativeCall = nil }
+        guard generation == speculationGeneration else { return nil }
+        let plan = reply?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return plan.isEmpty ? nil : plan
+    }
+
+    /// Drops the speculative plan; interrupts its planner call if one is on the wire.
+    private func cancelSpeculation() async {
+        guard let s = speculation else { return }
+        speculation = nil
+        speculationGeneration += 1
+        if speculativeCall == s.generation {
+            speculativeCall = nil
+            await dependencies.session(for: .planner).interrupt()
+        }
+    }
+
+    /// Keeps the speculative plan if it was made for `task`; cancels it otherwise.
+    private func takeSpeculation(for task: String) async {
+        adoptedSpeculation = nil
+        guard let s = speculation else { return }
+        if s.key == Self.normalizedTask(task), planningEnabled {
+            speculation = nil
+            adoptedSpeculation = s
+        } else {
+            await cancelSpeculation()
+        }
+    }
+
+    /// Uses the plan made ahead for this task (waiting for it if still in flight).
+    private func adoptSpeculation() async -> Bool {
+        guard let s = adoptedSpeculation else { return false }
+        adoptedSpeculation = nil
+        guard let reply = await untilStopped({ await s.plan.value }), let plan = reply else { return false }
+        usePlan(plan)
+        return true
     }
 
     private func requestStop() {
         stopRequested = true
         resolveWait(.stop)
+        resolveSpeech(nil)
         wakeInterruptWaiters()
         let waiters = stopWaiters.values
         stopWaiters = [:]
@@ -411,13 +603,14 @@ public actor AgentLoop {
     private func drive() async -> RunOutcome {
         while true {
             if stopRequested { return finishStopped() }
+            if speech != nil, await takeSpeech() == .stop { return finishStopped() } // talked over between turns
             if turnNumber >= settings.maxTurns {
                 handle(.failed("Stopped after \(settings.maxTurns) turns"))
                 return .paused(.error("Stopped after \(settings.maxTurns) turns"))
             }
             if !planned, planningEnabled {
                 planned = true
-                await plan(reason: nil)
+                if await !adoptSpeculation() { await plan(reason: nil) }
             }
             planned = true
 
@@ -425,6 +618,9 @@ public actor AgentLoop {
             if stopRequested { return finishStopped() }
 
             switch result.end {
+            case .interrupted(.voice):
+                if await takeSpeech() == .stop { return finishStopped() }
+                continue
             case .interrupted(let kind):
                 pendingNotes.append(.userInterrupted(kind))
                 if kind == .doubleEscape {
@@ -450,6 +646,14 @@ public actor AgentLoop {
             case .done(let summary):
                 let verdict = await verifyDone(summary: summary)
                 if stopRequested { return finishStopped() }
+                if speech != nil {
+                    // The user spoke as the task ended: their words continue it.
+                    switch await takeSpeech() {
+                    case .stop: return finishStopped()
+                    case .said: continue
+                    case .noise: break
+                    }
+                }
                 if verdict.accepted {
                     handle(.turnDrained(done: true))
                     return .done(summary: summary, verified: verdict.verified)
@@ -519,6 +723,11 @@ public actor AgentLoop {
             if !claim.finish(nil) { await channel.release() }
             return TurnResult(end: .continue)
         }
+        if speech != nil {
+            // The user started talking while this turn was being prepared: nothing was sent.
+            await channel.release()
+            return TurnResult(end: .interrupted(.voice))
+        }
         if let kind = unhandledInterrupt {
             // The user took over between turns. Nothing was sent: keep the input for the resume.
             unhandledInterrupt = nil
@@ -552,6 +761,7 @@ public actor AgentLoop {
             unhandledInterrupt = nil
             await abortTurn(.userInterrupt(kind))
         }
+        if speech != nil { await abortTurn(.userInterrupt(.voice)) } // talked over while sending
         if stopRequested { await abortTurn(.stopped) }
         let finishedFlag = state.modelFinished
         let reader = Task { [settings, clock = dependencies.clock] in
@@ -956,25 +1166,34 @@ public actor AgentLoop {
 
     private func plan(reason: String?) async {
         guard let frame = await encodeLatest(maxLongSide: caps(.planner).maxImageLongSide) else { return }
-        var q = "Task: \(task)"
-        if let reason { q += "\n\(reason) Recent receipts: \(pendingReceipts.map(\.description).joined(separator: ", "))" }
-        q += "\nWrite the plan."
+        let q = Self.planQuestion(task: task, reason: reason, receipts: pendingReceipts)
         guard let text = await callRole(.planner, TurnInput(userText: q, frames: [frame.frame])), !text.isEmpty else { return }
-        let plan = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        usePlan(text.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// The planner's question. A speculative plan asks exactly this for the draft.
+    static func planQuestion(task: String, reason: String?, receipts: [Receipt]) -> String {
+        var q = "Task: \(task)"
+        if let reason { q += "\n\(reason) Recent receipts: \(receipts.map(\.description).joined(separator: ", "))" }
+        return q + "\nWrite the plan."
+    }
+
+    private func usePlan(_ plan: String) {
         updateContinuation.yield(.plan(plan))
         // Plans are notes, never parsed: a numbered step must not run as a command.
         pendingNotes.append(.text("Plan:\n\(plan)"))
     }
 
-    /// One role call with a timeout. Nil on error, interruption or timeout.
-    private func callRole(_ role: ModelRole, _ input: TurnInput) async -> String? {
+    /// One role call with a timeout. Nil on error, interruption or timeout. A stoppable
+    /// call (the default) is left at once by a stop.
+    private func callRole(_ role: ModelRole, _ input: TurnInput, stoppable: Bool = true) async -> String? {
         let session = dependencies.session(for: role)
         let channel = channel(for: session)
         let timeout = Task { [clock = dependencies.clock, ms = settings.roleTimeoutMs] in
             try? await clock.agentSleep(ms: ms)
             if !Task.isCancelled { await session.interrupt() }
         }
-        let reply = await untilStopped { await channel.call(input) }
+        let reply = stoppable ? await untilStopped { await channel.call(input) } : await channel.call(input)
         timeout.cancel()
         guard let result = reply else {
             // Stopped: do not wait for a reply nobody will use.

@@ -1,0 +1,161 @@
+import AVFAudio
+import Foundation
+import SecondHandProtocol
+import Synchronization
+
+/// The microphone through `AVAudioEngine`: an input tap whose buffers are converted to
+/// the transcriber's format, a level for the meter, and (while `rawAudio` is on) 16-bit
+/// mono chunks for live model sessions. Nothing is stored or logged.
+final class MicrophoneCapture: Sendable {
+    struct Handlers: Sendable {
+        /// A buffer in the transcriber's format.
+        var buffer: @Sendable (AVAudioPCMBuffer) -> Void
+        var level: @Sendable (Double) -> Void
+        var chunk: @Sendable (AudioChunk) -> Void
+    }
+
+    private let engine = EngineBox()
+    private let raw = SharedFlag()
+    let rawSampleRate: Double
+
+    init(rawSampleRate: Double) {
+        self.rawSampleRate = rawSampleRate
+    }
+
+    var rawAudio: Bool {
+        get { raw.value }
+        set { raw.value = newValue }
+    }
+
+    /// Installs the tap and starts the engine. Throws if there is no input device.
+    func start(analyzerFormat: AVAudioFormat, handlers: Handlers) throws {
+        try engine.withEngine { engine in
+            let input = engine.inputNode
+            let hardware = input.outputFormat(forBus: 0)
+            guard hardware.sampleRate > 0, hardware.channelCount > 0 else { throw MicrophoneError.noInputDevice }
+            guard let rawFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rawSampleRate, channels: 1, interleaved: false) else {
+                throw MicrophoneError.noInputDevice
+            }
+            let toAnalyzer = AudioConverter(from: hardware, to: analyzerFormat)
+            let toRaw = AudioConverter(from: hardware, to: rawFormat)
+            let meter = Throttle(seconds: 1.0 / 15)
+            let raw = self.raw
+            let rate = rawSampleRate
+            input.installTap(onBus: 0, bufferSize: 1024, format: hardware) { @Sendable buffer, _ in
+                if let ch = buffer.floatChannelData, meter.due() {
+                    let rms = AudioLevel.rms(UnsafeBufferPointer(start: ch[0], count: Int(buffer.frameLength)))
+                    handlers.level(AudioLevel.level(rms: rms))
+                }
+                if let converted = toAnalyzer.convert(buffer) { handlers.buffer(converted) }
+                if raw.value, let mono = toRaw.convert(buffer), let ch = mono.floatChannelData {
+                    handlers.chunk(PCM.chunk(UnsafeBufferPointer(start: ch[0], count: Int(mono.frameLength)), sampleRate: rate))
+                }
+            }
+            engine.prepare()
+            do {
+                try engine.start()
+            } catch {
+                input.removeTap(onBus: 0)
+                throw MicrophoneError.couldNotStart
+            }
+        }
+    }
+
+    /// Removes the tap and stops the engine. Safe to call more than once.
+    func stop() {
+        engine.withEngine { engine in
+            engine.inputNode.removeTap(onBus: 0)
+            engine.stop()
+        }
+    }
+}
+
+enum MicrophoneError: Error, Hashable, Sendable, CustomStringConvertible {
+    case noInputDevice
+    case couldNotStart
+
+    var description: String {
+        switch self {
+        case .noInputDevice: "No microphone is connected"
+        case .couldNotStart: "The microphone could not start"
+        }
+    }
+}
+
+/// `AVAudioEngine` is not Sendable; every use goes through this lock.
+private final class EngineBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private let engine = AVAudioEngine()
+
+    func withEngine<T>(_ body: (AVAudioEngine) throws -> T) rethrows -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return try body(engine)
+    }
+}
+
+/// Converts a stream of buffers to another format (sample rate, channels, sample type).
+/// Used from one thread at a time (the audio thread for the microphone).
+final class AudioConverter: @unchecked Sendable {
+    private let converter: AVAudioConverter?
+    private let format: AVAudioFormat
+
+    init(from source: AVAudioFormat, to format: AVAudioFormat) {
+        self.format = format
+        converter = source == format ? nil : AVAudioConverter(from: source, to: format)
+    }
+
+    func convert(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        guard let converter else { return buffer }
+        let ratio = format.sampleRate / buffer.format.sampleRate
+        let capacity = AVAudioFrameCount((Double(buffer.frameLength) * ratio).rounded(.up)) + 32
+        guard let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return nil }
+        let feed = OneBuffer(buffer)
+        var error: NSError?
+        let status = converter.convert(to: out, error: &error) { _, inputStatus in feed.next(inputStatus) }
+        guard status != .error, error == nil, out.frameLength > 0 else { return nil }
+        return out
+    }
+}
+
+/// Hands the converter one buffer, then "no data now" (the stream goes on).
+private final class OneBuffer: @unchecked Sendable {
+    private var buffer: AVAudioPCMBuffer?
+    init(_ buffer: AVAudioPCMBuffer) { self.buffer = buffer }
+
+    func next(_ status: UnsafeMutablePointer<AVAudioConverterInputStatus>) -> AVAudioBuffer? {
+        guard let b = buffer else {
+            status.pointee = .noDataNow
+            return nil
+        }
+        buffer = nil
+        status.pointee = .haveData
+        return b
+    }
+}
+
+/// A Bool shared with the audio thread.
+private final class SharedFlag: Sendable {
+    private let state = Mutex(false)
+    var value: Bool {
+        get { state.withLock { $0 } }
+        set { state.withLock { $0 = newValue } }
+    }
+}
+
+/// True at most once per interval.
+private final class Throttle: Sendable {
+    private let last = Mutex<UInt64>(0)
+    private let interval: UInt64
+
+    init(seconds: Double) { interval = UInt64(seconds * 1_000_000_000) }
+
+    func due() -> Bool {
+        let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        return last.withLock { l in
+            guard now &- l >= interval else { return false }
+            l = now
+            return true
+        }
+    }
+}

@@ -1,38 +1,56 @@
+import SecondHandProtocol
 import SecondHandRuntime
 import SwiftUI
 
-/// The floating command bar opened with the global hotkey.
+/// The floating command bar opened with the global hotkey. Type a task, or press the
+/// microphone (⌘L) and say it: the live transcript fills the field, the volatile tail
+/// dimmer, and the task runs when you stop talking (if that setting is on).
 struct CommandBarView: View {
     @Bindable var model: AppModel
     var onRun: (String) -> Void
     var onClose: () -> Void
     var onOpenSettings: () -> Void
-    @State private var task: String
     @FocusState private var focused: Bool
     @State private var showPresets = false
 
-    init(model: AppModel, initialTask: String = "", onRun: @escaping (String) -> Void, onClose: @escaping () -> Void,
+    init(model: AppModel, onRun: @escaping (String) -> Void, onClose: @escaping () -> Void,
          onOpenSettings: @escaping () -> Void) {
         self.model = model
         self.onRun = onRun
         self.onClose = onClose
         self.onOpenSettings = onOpenSettings
-        _task = State(initialValue: initialTask)
     }
 
     private var banner: ReadinessBanner { model.banner }
+    private var voice: VoiceCaption { model.voice }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
-                Image(systemName: "hand.point.up.left.fill")
-                    .font(.title2)
-                    .foregroundStyle(.tint)
-                TextField("What should I do?", text: $task)
-                    .textFieldStyle(.plain)
-                    .font(.title2)
-                    .focused($focused)
-                    .onSubmit(run)
+                if voice.isListening {
+                    VoiceOrb(level: voice.level, speaking: voice.isSpeaking)
+                        .frame(width: 26, height: 26)
+                } else {
+                    Image(systemName: "hand.point.up.left.fill")
+                        .font(.title2)
+                        .foregroundStyle(.tint)
+                        .frame(width: 26)
+                }
+                ZStack(alignment: .leading) {
+                    TextField(voice.isListening ? "Listening…" : "What should I do?", text: $model.commandText)
+                        .textFieldStyle(.plain)
+                        .font(.title2)
+                        .focused($focused)
+                        .onSubmit(run)
+                        .opacity(liveDraft ? 0 : 1)
+                    if liveDraft {
+                        LiveTranscript(draft: voice.draft)
+                            .font(.title2)
+                            .lineLimit(1)
+                            .truncationMode(.head)
+                    }
+                }
+                micButton
                 Button(action: run) {
                     Label("Run", systemImage: "play.fill")
                         .labelStyle(.titleAndIcon)
@@ -40,7 +58,7 @@ struct CommandBarView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
-                .disabled(!model.canRun(task))
+                .disabled(!model.canRun(model.commandText))
                 .keyboardShortcut(.return, modifiers: [])
             }
 
@@ -82,7 +100,13 @@ struct CommandBarView: View {
                     .frame(width: 240)
                 }
 
-                if let hint = model.runHint {
+                if let line = voiceLine {
+                    Label(line, systemImage: "waveform")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                } else if let hint = model.runHint {
                     Label(hint, systemImage: banner.style == .blocked || !model.missingKeys.isEmpty ? "xmark.octagon" : "exclamationmark.triangle")
                         .font(.caption)
                         .foregroundStyle(banner.style == .blocked || !model.missingKeys.isEmpty ? Color.red : Color.orange)
@@ -105,16 +129,85 @@ struct CommandBarView: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 14)
-        .frame(width: 660)
+        .frame(width: 700)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(.white.opacity(0.12)))
         .onAppear { focused = true }
         .onExitCommand(perform: onClose)
     }
 
+    /// The transcript replaces the field while the user is speaking.
+    private var liveDraft: Bool { voice.isListening && voice.isSpeaking && !voice.draft.isEmpty }
+
+    private var micButton: some View {
+        Button { model.toggleListening() } label: {
+            Image(systemName: voice.isListening ? "mic.fill" : "mic")
+                .font(.title3)
+                .foregroundStyle(voice.isListening ? Color.red : Color.secondary)
+                .frame(width: 22)
+        }
+        .buttonStyle(.borderless)
+        .keyboardShortcut("l", modifiers: .command)
+        .disabled(!model.canUseVoice)
+        .help(micHelp)
+        .accessibilityLabel(voice.isListening ? "Stop listening" : "Talk")
+    }
+
+    private var micHelp: String {
+        if let reason = model.voiceUnavailableReason { return "Voice: \(reason)" }
+        return voice.isListening ? "Stop listening (⌘L)" : "Talk instead of typing (⌘L)"
+    }
+
+    /// Voice status under the field: downloading, listening, or why voice is off.
+    private var voiceLine: String? {
+        if let e = voice.error { return e }
+        if case .preparing = voice.availability { return voice.availability?.summary }
+        if voice.isListening {
+            return model.settings.voice.runWhenUserStopsTalking ? "Listening. The task runs when you stop talking." : "Listening. Press Run when you are done."
+        }
+        return nil
+    }
+
     private func run() {
+        let task = model.commandText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard model.canRun(task) else { return }
-        onRun(task.trimmingCharacters(in: .whitespacesAndNewlines))
-        task = ""
+        onRun(task)
+    }
+}
+
+/// Finalized words in full color, the volatile tail dimmer.
+struct LiveTranscript: View {
+    let draft: VoiceDraft
+
+    var body: some View {
+        Text(styled).accessibilityLabel(draft.text)
+    }
+
+    private var styled: AttributedString {
+        let finalized = draft.finalized.trimmingCharacters(in: .whitespaces)
+        let volatile = draft.volatile.trimmingCharacters(in: .whitespaces)
+        var tail = AttributedString(finalized.isEmpty || volatile.isEmpty ? volatile : " " + volatile)
+        tail.foregroundColor = .secondary
+        return AttributedString(finalized) + tail
+    }
+}
+
+/// A small orb that swells with the microphone level while listening.
+struct VoiceOrb: View {
+    let level: Double
+    var speaking = false
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(Color.accentColor.opacity(0.18))
+                .scaleEffect(0.55 + 0.45 * min(1, max(0, level)))
+            Circle()
+                .fill(speaking ? Color.accentColor : Color.accentColor.opacity(0.6))
+                .frame(width: 10, height: 10)
+        }
+        .animation(.easeOut(duration: 0.12), value: level)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(speaking ? "Hearing you" : "Listening")
     }
 }

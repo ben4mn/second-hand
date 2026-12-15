@@ -20,6 +20,8 @@ final class ScreenCaptureKitProducer: NSObject, FrameProducer, SCStreamOutput, S
     private var stream: SCStream?
     private var geometry: DisplayGeometry?
     private var handler: (@Sendable (CapturedFrame) -> Void)?
+    private var filter: SCContentFilter?
+    private var streamConfig: SCStreamConfiguration?
 
     init(configuration: CaptureConfiguration) {
         self.configuration = configuration
@@ -31,11 +33,7 @@ final class ScreenCaptureKitProducer: NSObject, FrameProducer, SCStreamOutput, S
         guard let display = content.displays.first(where: { $0.displayID == target }) ?? (displayID == nil ? content.displays.first : nil) else {
             throw content.displays.isEmpty ? CaptureError.noDisplays : CaptureError.displayNotFound(target)
         }
-        let pid = ProcessInfo.processInfo.processIdentifier
-        let excluded = content.applications.filter { app in
-            (configuration.excludeCurrentProcess && app.processID == pid)
-                || configuration.excludedBundleIDs.contains(app.bundleIdentifier)
-        }
+        let excluded = await Self.excludedApplications(content.applications, configuration: configuration)
         let filter = SCContentFilter(display: display, excludingApplications: excluded, exceptingWindows: [])
 
         let bounds = CGDisplayBounds(display.displayID)
@@ -61,17 +59,68 @@ final class ScreenCaptureKitProducer: NSObject, FrameProducer, SCStreamOutput, S
             self.stream = stream
             self.geometry = geometry
             self.handler = handler
+            self.filter = filter
+            self.streamConfig = config
         }
         Log.capture.info("starting capture of display \(display.displayID) at \(output.width)x\(output.height), scale \(scale)")
         try await stream.startCapture()
     }
 
+    /// The applications the filter excludes: this process (if configured) and
+    /// `excludedBundleIDs`.
+    ///
+    /// The on-screen content lists only apps that have a window on screen right now.
+    /// A process with no window yet (the overlay is created lazily, a test runner,
+    /// an agent started from a hotkey) is missing from it, and a filter built from
+    /// that list then shows every window it opens later. Exclusion is by application,
+    /// so it must name this process even before it has a window: look it up in the
+    /// full list, then in the current process's own shareable content.
+    static func excludedApplications(_ onScreen: [SCRunningApplication],
+                                     configuration: CaptureConfiguration) async -> [SCRunningApplication] {
+        let pid = ProcessInfo.processInfo.processIdentifier
+        var apps = onScreen.filter { configuration.excludedBundleIDs.contains($0.bundleIdentifier) }
+        guard configuration.excludeCurrentProcess else { return apps }
+        if let me = onScreen.first(where: { $0.processID == pid }) {
+            apps.append(me)
+        } else if let me = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+            .applications.first(where: { $0.processID == pid }) {
+            apps.append(me)
+        } else if let me = try? await SCShareableContent.currentProcess.applications.first(where: { $0.processID == pid }) {
+            apps.append(me)
+        } else {
+            Log.capture.error("could not find this process in shareable content; its windows may appear in frames")
+        }
+        return apps
+    }
+
     func stop() async {
         let stream = lock.withLock { () -> SCStream? in
-            defer { self.stream = nil; self.handler = nil }
+            defer { self.stream = nil; self.handler = nil; self.filter = nil; self.streamConfig = nil }
             return self.stream
         }
         try? await stream?.stopCapture()
+    }
+
+    /// One still frame of the same content, size and format as the stream, delivered
+    /// through the stream's handler on the stream's queue.
+    var supportsRefresh: Bool { true }
+
+    func refresh() async -> Bool {
+        guard let (filter, config) = lock.withLock({ () -> (SCContentFilter, SCStreamConfiguration)? in
+            guard let f = self.filter, let c = self.streamConfig else { return nil }
+            return (f, c)
+        }) else { return false }
+        guard let sample = try? await SCScreenshotManager.captureSampleBuffer(contentFilter: filter, configuration: config),
+              let pixelBuffer = sample.imageBuffer else { return false }
+        let box = UncheckedBox(pixelBuffer)
+        let capturedAt = MonotonicInstant.now()
+        queue.async { [weak self] in
+            guard let self else { return }
+            let (handler, geometry) = self.lock.withLock { (self.handler, self.geometry) }
+            guard let handler, let geometry else { return }
+            handler(CapturedFrame(pixelBuffer: box.value, capturedAt: capturedAt, geometry: geometry))
+        }
+        return true
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -116,4 +165,9 @@ extension CaptureFrameSource {
 
     /// True if this process may capture the screen (does not prompt).
     public static var hasScreenRecordingPermission: Bool { CGPreflightScreenCaptureAccess() }
+}
+
+private struct UncheckedBox<T>: @unchecked Sendable {
+    let value: T
+    init(_ value: T) { self.value = value }
 }

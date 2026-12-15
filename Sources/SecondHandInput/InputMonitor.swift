@@ -16,6 +16,18 @@ public final class InputMonitor: @unchecked Sendable {
     private var reenableHook: (@Sendable () -> Void)?
     /// How many times the tap was re-enabled after the system disabled it.
     public private(set) var reenableCount = 0
+    private var counts = TapCounts()
+
+    /// How the arbiter classified every event the tap has seen (diagnostics, tests).
+    public struct TapCounts: Hashable, Sendable {
+        public var ours = 0
+        public var jitter = 0
+        public var user = 0
+        public var ignored = 0
+    }
+
+    /// Running totals of tap classifications since `start`.
+    public var tapCounts: TapCounts { lock.withLock { counts } }
 
     /// Events the tap listens to.
     public static let eventMask: CGEventMask = {
@@ -108,7 +120,15 @@ public final class InputMonitor: @unchecked Sendable {
             if let hook { hook() } else if let port { CGEvent.tapEnable(tap: port, enable: true) }
             return
         }
-        arbiter.observe(TapEvent(event, type: type, at: clock.now()))
+        let (cls, _) = arbiter.observe(TapEvent(event, type: type, at: clock.now()))
+        lock.withLock {
+            switch cls {
+            case .ours: counts.ours += 1
+            case .jitter: counts.jitter += 1
+            case .user: counts.user += 1
+            case .ignored: counts.ignored += 1
+            }
+        }
     }
 }
 

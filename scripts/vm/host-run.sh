@@ -6,6 +6,8 @@
 #   <run-dir>/apps/*.app   apps to install into /Applications in the VM
 #   <run-dir>/tools/       optional; copied to ~/tools in the VM
 #   <run-dir>/grant-paths.txt  optional; binaries to grant TCC by path
+#   SHARE_XCODE=1          share the host's Xcode read-only into the VM at the
+#                          same absolute path, and export DEVELOPER_DIR to cmd.sh
 #   <run-dir>/cmd.sh       script to run in the VM as $VM_USER (GUI session);
 #                          gets RESULTS=<dir> and APPS="<paths>" in its env
 #   <run-dir>/results/     filled with whatever cmd.sh writes to $RESULTS,
@@ -27,7 +29,13 @@ trap cleanup EXIT
 vm_exists "$GOLDEN_VM" || die "no $GOLDEN_VM; run make-golden.sh first"
 t0=$(date +%s); tart clone "$GOLDEN_VM" "$name" || die "clone failed"; T clone
 t0=$(date +%s)
-nohup tart run --no-graphics --dir="run:$run" "$name" > "$res/vm.log" 2>&1 &
+dirs=(--dir="run:$run"); xdev=""
+if [ -n "${SHARE_XCODE:-}" ]; then
+  xdev=$(xcode-select -p)                     # .../Xcode-N.app/Contents/Developer
+  xapp=${xdev%/Contents/Developer}
+  dirs+=(--dir="xcode:$(dirname "$xapp"):ro")
+fi
+nohup tart run --no-graphics "${dirs[@]}" "$name" > "$res/vm.log" 2>&1 &
 for _ in $(seq 1 90); do VS true 2>/dev/null && break; sleep 2; done
 VS true || die "VM never answered ssh"
 # Wait until the auto-login GUI session (Dock, Finder) is up.
@@ -38,7 +46,10 @@ share='/Volumes/My Shared Files/run'
 # Fresh guest helpers every run, so golden never needs a rebuild for them.
 cp -R "$(dirname "$0")/guest" "$run/guest"
 VS "mkdir -p ~/sh-vm && cp '$share'/guest/* ~/sh-vm/ && chmod +x ~/sh-vm/*.sh" || die "guest helpers"
-VS "set -e; for a in \"$share\"/apps/*.app; do [ -e \"\$a\" ] || continue; sudo rm -rf \"/Applications/\$(basename \"\$a\")\"; sudo ditto \"\$a\" \"/Applications/\$(basename \"\$a\")\"; sudo xattr -dr com.apple.quarantine \"/Applications/\$(basename \"\$a\")\" || true; echo \"/Applications/\$(basename \"\$a\")\"; done" > "$res/installed.txt" || die "install failed"
+: > "$res/installed.txt"
+if compgen -G "$run/apps/*.app" >/dev/null; then
+  VS "set -e; for a in \"$share\"/apps/*.app; do [ -e \"\$a\" ] || continue; sudo rm -rf \"/Applications/\$(basename \"\$a\")\"; sudo ditto \"\$a\" \"/Applications/\$(basename \"\$a\")\"; sudo xattr -dr com.apple.quarantine \"/Applications/\$(basename \"\$a\")\" || true; echo \"/Applications/\$(basename \"\$a\")\"; done" > "$res/installed.txt" || die "install failed"
+fi
 apps=""; while IFS= read -r a; do [ -n "$a" ] && apps+="$(printf '%q' "$a") "; done < "$res/installed.txt"
 # Re-grant from the installed bundles' real signatures. Golden already has
 # grants for the known bundle ids; this covers re-signed or new apps.
@@ -54,11 +65,17 @@ if [ -f "$run/grant-paths.txt" ]; then
   gp=""; while IFS= read -r p; do [ -n "$p" ] && gp+="--path $p "; done < "$run/grant-paths.txt"
   [ -n "$gp" ] && { VS "sudo ~/sh-vm/grant-tcc.sh $gp" >> "$res/grant.log" 2>&1 || die "path grants failed"; }
 fi
+# Host Xcode at the same absolute path in the guest, so binaries built on the
+# host (rpaths into the toolchain) run unchanged.
+if [ -n "$xdev" ]; then
+  xparent=$(dirname "$xapp")
+  VS "sudo mkdir -p '$(dirname "$xparent")' && sudo ln -sfn '/Volumes/My Shared Files/xcode' '$xparent' && test -x '$xdev/usr/bin/xcodebuild'" || die "xcode share"
+fi
 T install-and-grant
 
 rc=0
 if [ -f "$run/cmd.sh" ]; then
-  VS "mkdir -p ~/results && RESULTS=~/results APPS=$(printf '%q' "$apps") bash '$share/cmd.sh'" > "$res/cmd.out" 2>&1 || rc=$?
+  VS "mkdir -p ~/results && RESULTS=~/results APPS=$(printf '%q' "$apps") ${xdev:+DEVELOPER_DIR=$(printf '%q' "$xdev") }bash '$share/cmd.sh'" > "$res/cmd.out" 2>&1 || rc=$?
 fi
 T command
 VS "/usr/sbin/screencapture -x ~/results/screenshot-final.png" >/dev/null 2>&1 || true

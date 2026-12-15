@@ -252,6 +252,7 @@ final class InterruptLog: @unchecked Sendable {
         user.setIntegerValueField(.eventSourceUserData, value: 0)
         monitor.handle(type: .keyDown, event: user)
         #expect(log.kinds == [.keyboard])
+        #expect(monitor.tapCounts == InputMonitor.TapCounts(ours: 1, jitter: 0, user: 1, ignored: 0))
         monitor.stop()
         monitor.stop()
     }

@@ -156,7 +156,23 @@ of legacy window capture and some screen sharing), not the mechanism we rely on.
   through AX. They run only with the env var set, and only in the test VM:
 
   ```sh
-  SH_LIVE_INPUT=1 swift test --filter LiveInput
+  scripts/vm/run-e2e.sh --live-tests --suite input
   ```
 
-  The test runner needs Accessibility and Input Monitoring there.
+  The test runner needs Accessibility and Input Monitoring there (granted to
+  `sshd-keygen-wrapper`, see `scripts/vm/README.md`). What they prove in the VM:
+  Unicode typing round-trips exactly (Latin-1, an emoji outside the BMP, a
+  combining sequence, CJK, a flag); Cmd-A then typing replaces; AppKit sees
+  `clickCount` 1, 2 (and 1, 2, 3) for multi-clicks and a button acts twice; a drag's
+  every `mouseDragged` lies on the segment in order and ends exactly on target;
+  `scroll` +3 delivers three precise events of `scrollingDeltaY` -40 and moves a
+  flipped document down by exactly 120 pt (-1 moves it back 40); the tap counts
+  all our events as `ours` and none as `user`; an untagged move from a separate
+  `hidSystemState` source interrupts and two untagged Escapes give `doubleEscape`;
+  the overlay is the frontmost on-screen window at screen-saver level over the
+  target, clicks pass through it, and AX hit-testing under it returns the button.
+
+  Running AppKit under the Swift Testing runner: its main thread is a plain
+  `CFRunLoopRun` that calls `exit(0)` when it returns, and AppKit stops the main
+  run loop for its own wake-ups, so the runner quit mid-test reporting nothing.
+  The live tests run `NSApp.run()` from a run-loop block first (`runAppKit()`).

@@ -11,18 +11,26 @@ let package = Package(
         .library(name: "SecondHandInput", targets: ["SecondHandInput"]),
         .library(name: "SecondHandProviders", targets: ["SecondHandProviders"]),
         .library(name: "SecondHandSafety", targets: ["SecondHandSafety"]),
+        .library(name: "SecondHandAgent", targets: ["SecondHandAgent"]),
         .library(name: "SecondHandBench", targets: ["SecondHandBench"]),
+        .library(name: "SecondHandTesting", targets: ["SecondHandTesting"]),
     ],
     targets: [
         .target(name: "SecondHandCore"),
-        .target(name: "SecondHandProtocol", dependencies: ["SecondHandCore"]),
+        .target(
+            name: "SecondHandProtocol",
+            dependencies: ["SecondHandCore"],
+            resources: [.process("Resources")]
+        ),
         .target(name: "SecondHandCapture", dependencies: ["SecondHandCore"]),
         .target(name: "SecondHandInput", dependencies: ["SecondHandCore"]),
         .target(name: "SecondHandProviders", dependencies: ["SecondHandCore", "SecondHandProtocol"]),
         .target(name: "SecondHandSafety", dependencies: ["SecondHandCore", "SecondHandProtocol"]),
+        .target(name: "SecondHandAgent", dependencies: ["SecondHandCore", "SecondHandProtocol", "SecondHandSafety"]),
         .target(name: "SecondHandBench", dependencies: [
             "SecondHandCore", "SecondHandProtocol", "SecondHandCapture", "SecondHandInput", "SecondHandProviders",
         ]),
+        .target(name: "SecondHandTesting", dependencies: ["SecondHandCore", "SecondHandProtocol", "SecondHandSafety"]),
 
         .testTarget(name: "SecondHandCoreTests", dependencies: ["SecondHandCore"]),
         .testTarget(name: "SecondHandProtocolTests", dependencies: ["SecondHandProtocol"]),
@@ -30,6 +38,7 @@ let package = Package(
         .testTarget(name: "SecondHandInputTests", dependencies: ["SecondHandInput"]),
         .testTarget(name: "SecondHandProvidersTests", dependencies: ["SecondHandProviders"]),
         .testTarget(name: "SecondHandSafetyTests", dependencies: ["SecondHandSafety"]),
+        .testTarget(name: "SecondHandAgentTests", dependencies: ["SecondHandAgent", "SecondHandTesting"]),
         .testTarget(name: "SecondHandBenchTests", dependencies: ["SecondHandBench"]),
     ]
 )

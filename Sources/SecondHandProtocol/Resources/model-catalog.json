@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "models": [
+    {
+      "provider": "anthropic", "modelID": "claude-sonnet-5-5", "displayName": "Claude Sonnet 5.5",
+      "vision": true, "liveVideo": false, "liveAudio": false, "streaming": true,
+      "firstTokenMs": 900, "grounding": "A", "recommendedRoles": ["actor"],
+      "cost": "medium", "notes": "Fast actor with strong grounding. Numbers unverified.", "verified": false
+    },
+    {
+      "provider": "anthropic", "modelID": "claude-haiku-5-5", "displayName": "Claude Haiku 5.5",
+      "vision": true, "liveVideo": false, "liveAudio": false, "streaming": true,
+      "firstTokenMs": 500, "grounding": "B", "recommendedRoles": ["watcher", "safety"],
+      "cost": "low", "notes": "Cheap, fast classifier. Numbers unverified.", "verified": false
+    },
+    {
+      "provider": "anthropic", "modelID": "claude-opus-5-5", "displayName": "Claude Opus 5.5",
+      "vision": true, "liveVideo": false, "liveAudio": false, "streaming": true,
+      "firstTokenMs": 2000, "grounding": "A", "recommendedRoles": ["planner"],
+      "cost": "high", "notes": "Strongest planner; too slow to be the actor. Numbers unverified.", "verified": false
+    },
+    {
+      "provider": "gemini", "modelID": "gemini-live-latest", "displayName": "Gemini Live",
+      "vision": true, "liveVideo": true, "liveAudio": true, "streaming": true,
+      "firstTokenMs": 700, "grounding": "B", "recommendedRoles": ["actor"],
+      "cost": "medium", "notes": "Realtime video and audio session. Placeholder id: set the current live model id. Numbers unverified.", "verified": false
+    },
+    {
+      "provider": "gemini", "modelID": "gemini-flash-latest", "displayName": "Gemini Flash",
+      "vision": true, "liveVideo": false, "liveAudio": false, "streaming": true,
+      "firstTokenMs": 500, "grounding": "B", "recommendedRoles": ["watcher", "safety"],
+      "cost": "low", "notes": "Cheap, fast classifier. Numbers unverified.", "verified": false
+    },
+    {
+      "provider": "openAI", "modelID": "gpt-5", "displayName": "GPT (vision)",
+      "vision": true, "liveVideo": false, "liveAudio": false, "streaming": true,
+      "firstTokenMs": 1200, "grounding": "B", "recommendedRoles": ["actor", "planner"],
+      "cost": "medium", "notes": "Placeholder id: set the current vision-capable GPT model. Numbers unverified.", "verified": false
+    },
+    {
+      "provider": "openAI", "modelID": "gpt-5-mini", "displayName": "GPT mini",
+      "vision": true, "liveVideo": false, "liveAudio": false, "streaming": true,
+      "firstTokenMs": 600, "grounding": "C", "recommendedRoles": ["watcher", "safety"],
+      "cost": "low", "notes": "Placeholder id: set the current mini model. Numbers unverified.", "verified": false
+    }
+  ],
+  "presets": [
+    {
+      "id": "anthropic-fast", "name": "Anthropic Fast",
+      "summary": "Sonnet acts, Haiku watches and checks safety, Opus plans when needed.",
+      "setup": {
+        "actor": {"provider": "anthropic", "modelID": "claude-sonnet-5-5"},
+        "planner": {"provider": "anthropic", "modelID": "claude-opus-5-5"},
+        "watcher": {"provider": "anthropic", "modelID": "claude-haiku-5-5"},
+        "safety": {"provider": "anthropic", "modelID": "claude-haiku-5-5"}
+      }
+    },
+    {
+      "id": "gemini-live", "name": "Gemini Live",
+      "summary": "A live Gemini session acts on streamed video and voice; Flash watches.",
+      "setup": {
+        "actor": {"provider": "gemini", "modelID": "gemini-live-latest"},
+        "watcher": {"provider": "gemini", "modelID": "gemini-flash-latest"},
+        "safety": {"provider": "gemini", "modelID": "gemini-flash-latest"}
+      }
+    },
+    {
+      "id": "openai", "name": "OpenAI",
+      "summary": "A vision GPT model acts; a mini model watches and checks safety.",
+      "setup": {
+        "actor": {"provider": "openAI", "modelID": "gpt-5"},
+        "watcher": {"provider": "openAI", "modelID": "gpt-5-mini"},
+        "safety": {"provider": "openAI", "modelID": "gpt-5-mini"}
+      }
+    },
+    {
+      "id": "budget", "name": "Budget",
+      "summary": "One cheap model does every job.",
+      "setup": {
+        "actor": {"provider": "gemini", "modelID": "gemini-flash-latest"}
+      },
+      "warning": "May be slow or inaccurate."
+    }
+  ]
+}

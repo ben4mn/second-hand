@@ -1,0 +1,136 @@
+import CoreGraphics
+
+// Contracts for Hands (SecondHandInput implements `ActionExecutor`,
+// `OverlayRenderer` and `ActionContextProvider`).
+
+/// What happened to one command.
+public enum ReceiptOutcome: Hashable, Sendable {
+    /// Executed.
+    case ok
+    /// Not executed: the screen changed near the target since the command's frame.
+    case skippedStale
+    /// Not executed: the safety policy refused it.
+    case blocked(reason: String)
+    /// Stopped or not started because the user took over (real input or the kill key).
+    case interrupted
+    /// Tried and failed (for example, unsupported command or event post failed).
+    case failed(reason: String)
+    /// Waiting on the user (`ask`, `confirm`, or a policy confirmation).
+    case needsUser
+
+    /// Short wire form for receipts sent back to the model, e.g. `blocked: reason`.
+    public var summary: String {
+        switch self {
+        case .ok: "ok"
+        case .skippedStale: "stale"
+        case .blocked(let r): "blocked: \(r)"
+        case .interrupted: "interrupted"
+        case .failed(let r): "failed: \(r)"
+        case .needsUser: "needs-user"
+        }
+    }
+}
+
+/// The result of running one command. Sent back to the model with the next turn.
+public struct Receipt: Hashable, Sendable, CustomStringConvertible {
+    /// `ParsedCommand.seq` of the command.
+    public let seq: Int
+    public let outcome: ReceiptOutcome
+    public let startedAt: MonotonicInstant
+    public let finishedAt: MonotonicInstant
+    /// The newest frame when the command finished, if the executor knows it.
+    public let frameAfter: FrameID?
+
+    public init(seq: Int, outcome: ReceiptOutcome, startedAt: MonotonicInstant, finishedAt: MonotonicInstant, frameAfter: FrameID? = nil) {
+        self.seq = seq
+        self.outcome = outcome
+        self.startedAt = startedAt
+        self.finishedAt = finishedAt
+        self.frameAfter = frameAfter
+    }
+
+    /// Model-facing one-liner, e.g. `#4 stale`.
+    public var description: String { "#\(seq) \(outcome.summary)" }
+}
+
+/// Real user input noticed while the agent drives. User input always wins.
+public struct UserInterrupt: Hashable, Sendable {
+    public enum Kind: String, Hashable, Sendable, CaseIterable {
+        /// The user moved or clicked the real mouse/trackpad.
+        case mouse
+        /// The user pressed a real key.
+        case keyboard
+        /// Escape twice quickly: the stop gesture. Aborts everything.
+        case doubleEscape
+    }
+
+    public let kind: Kind
+    public let at: MonotonicInstant
+
+    public init(kind: Kind, at: MonotonicInstant) {
+        self.kind = kind
+        self.at = at
+    }
+}
+
+/// Hands: runs pointer and keyboard commands with synthetic input.
+///
+/// The agent loop calls `execute` one command at a time, in sequence order, and
+/// routes only `.pointer` and `.keyboard` commands here (see `Command.category`).
+/// Other categories may return `.failed(reason: "unsupported")`.
+///
+/// Rules for implementations:
+/// - `.typeDelta(text)`: type `text` now. `.type` with `textAlreadyStreamed`: type nothing, return `.ok`.
+/// - Real user input wins: on any user input, stop the current command, return
+///   `.interrupted`, publish a `UserInterrupt`, and keep returning `.interrupted`
+///   until the agent loop resumes (by calling `execute` after it has handled the interrupt).
+/// - Never post input while the user is holding a key or button.
+public protocol ActionExecutor: AnyObject, Sendable {
+    /// Runs one command. Coordinates are mapped with `mapper`. Never throws: problems
+    /// come back as the receipt's outcome.
+    func execute(_ command: ParsedCommand, mapper: CoordinateMapper) async -> Receipt
+
+    /// Stops the current command, releases every held key and button, and drops
+    /// anything queued. Safe to call at any time, repeatedly.
+    func abortAll(reason: String) async
+
+    /// Real user input detected while the agent is in control. Single stream for the
+    /// executor's lifetime.
+    var userInterrupts: AsyncStream<UserInterrupt> { get }
+}
+
+/// Draws teaching and pointing marks on a click-through overlay. Never clicks.
+public protocol OverlayRenderer: AnyObject, Sendable {
+    /// Draws an `.overlay` command (`point`, `circle`, `arrow`, `box`, `label`, `clear`).
+    func draw(_ command: ParsedCommand, mapper: CoordinateMapper) async -> Receipt
+
+    /// Briefly shows where an input command is about to act (for example a ring
+    /// at the click point). Must not delay execution by more than a frame.
+    func showIntent(_ command: ParsedCommand, mapper: CoordinateMapper) async
+
+    /// Removes every drawing.
+    func clear() async
+}
+
+extension OverlayRenderer {
+    public func showIntent(_ command: ParsedCommand, mapper: CoordinateMapper) async {}
+}
+
+/// What is under a command, for safety review. Filled from the Accessibility API.
+public struct ActionContext: Hashable, Sendable {
+    public var frontmostBundleID: String?
+    public var targetAXTitle: String?
+    public var targetAXRole: String?
+
+    public init(frontmostBundleID: String? = nil, targetAXTitle: String? = nil, targetAXRole: String? = nil) {
+        self.frontmostBundleID = frontmostBundleID
+        self.targetAXTitle = targetAXTitle
+        self.targetAXRole = targetAXRole
+    }
+}
+
+/// Looks up the `ActionContext` for a screen point (nil: frontmost app only).
+/// Implemented by SecondHandInput with the Accessibility API.
+public protocol ActionContextProvider: Sendable {
+    func context(at screenPoint: CGPoint?) async -> ActionContext
+}

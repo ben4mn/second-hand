@@ -85,6 +85,8 @@ final class SleepLog: Sendable {
 final class StubURLProtocol: URLProtocol, @unchecked Sendable {
     private static let hosts = Mutex<[String: StubHost]>([:])
     private let stopped = Mutex(false)
+    /// Only touched on the loading thread (startLoading, the timer, stopLoading).
+    private var timer: Timer?
 
     static func register(_ h: StubHost) { hosts.withLock { $0[h.host] = h } }
 
@@ -109,39 +111,39 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
         }
         let response = HTTPURLResponse(url: url, statusCode: r.status, httpVersion: "HTTP/2", headerFields: r.headers)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        // URLProtocol client callbacks must happen on the thread that called
-        // startLoading (older macOS hangs otherwise). A background worker paces the
-        // chunks and hops back to that thread for each callback.
-        let thread = Thread.current
-        let modes = [RunLoop.Mode.default.rawValue, RunLoop.Mode.common.rawValue]
-        DispatchQueue.global().async { [self] in
-            for (i, chunk) in r.chunks.enumerated() {
-                if stopped.withLock({ $0 }) { return }
-                perform(#selector(deliver(_:)), on: thread, with: chunk as NSData, waitUntilDone: false, modes: modes)
-                var pause = r.chunkDelay
-                if i == 0 { pause += r.holdAfterFirst }
-                let until = Date().addingTimeInterval(pause)
-                while Date() < until {
-                    if stopped.withLock({ $0 }) { return }
-                    Thread.sleep(forTimeInterval: 0.005)
-                }
-            }
-            perform(#selector(finish), on: thread, with: nil, waitUntilDone: false, modes: modes)
+        // Callbacks go to the client from the thread that called startLoading, which
+        // is what URLProtocol expects (older macOS stalls when they come from another
+        // thread). Without pauses everything is delivered right here.
+        guard r.chunkDelay > 0 || r.holdAfterFirst > 0 else {
+            for chunk in r.chunks { client?.urlProtocol(self, didLoad: chunk) }
+            client?.urlProtocolDidFinishLoading(self)
+            return
         }
-    }
-
-    @objc private func deliver(_ chunk: NSData) {
-        if stopped.withLock({ $0 }) { return }
-        client?.urlProtocol(self, didLoad: chunk as Data)
-    }
-
-    @objc private func finish() {
-        if stopped.withLock({ $0 }) { return }
-        client?.urlProtocolDidFinishLoading(self)
+        // With pauses: the first chunk now, the rest from a timer on this thread's run
+        // loop. A held stream only ends when the test cancels it (or the request times out).
+        if let first = r.chunks.first { client?.urlProtocol(self, didLoad: first) }
+        let rest = Array(r.chunks.dropFirst())
+        var index = 0
+        let interval = max(0.001, r.chunkDelay)
+        let start = Date().addingTimeInterval(r.holdAfterFirst + r.chunkDelay)
+        let timer = Timer(fire: start, interval: interval, repeats: true) { [weak self] t in
+            guard let self, !self.stopped.withLock({ $0 }) else { t.invalidate(); return }
+            if index < rest.count {
+                self.client?.urlProtocol(self, didLoad: rest[index])
+                index += 1
+            } else {
+                t.invalidate()
+                self.client?.urlProtocolDidFinishLoading(self)
+            }
+        }
+        RunLoop.current.add(timer, forMode: .common)
+        self.timer = timer
     }
 
     override func stopLoading() {
         stopped.withLock { $0 = true }
+        timer?.invalidate()
+        timer = nil
         if let host = request.url?.host { Self.hosts.withLock { $0[host] }?.stopped() }
     }
 

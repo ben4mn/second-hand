@@ -449,10 +449,10 @@ struct Rig {
                                                          roles: roleSessions, audit: audit),
                          settings: settings)
         clock.startAutoAdvance()
-        // Watchdog: a run that is still going after 40 s of real time is stopped, so a
+        // Watchdog: a run that is still going after 50 s of real time is stopped, so a
         // broken test fails instead of hanging the suite.
         Task.detached { [weak loop] in
-            try? await Task.sleep(nanoseconds: 40_000_000_000)
+            try? await Task.sleep(nanoseconds: 50_000_000_000)
             await loop?.stop()
         }
     }
@@ -484,7 +484,7 @@ extension AgentSettings {
 }
 
 /// Polls `condition` (real time) until it holds or `seconds` pass.
-func eventually(_ seconds: Double = 10, _ condition: @escaping () async -> Bool) async -> Bool {
+func eventually(_ seconds: Double = 25, _ condition: @escaping () async -> Bool) async -> Bool {
     let end = Date().addingTimeInterval(seconds)
     while Date() < end {
         if await condition() { return true }

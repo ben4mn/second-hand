@@ -167,7 +167,7 @@ func anthropicStreamMapsToEvents() async throws {
     let (usage, reason) = try #require(events.finish)
     #expect(reason == .completed)
     #expect(usage == TokenUsage(inputTokens: 12, outputTokens: 27, cachedInputTokens: 2048, cacheWriteInputTokens: 310))
-    #expect(events.firstIndex { if case .actionText = $0 { true } else { false } }! < events.count - 1, "text streams before the turn ends")
+    #expect((events.firstIndex { if case .actionText = $0 { true } else { false } } ?? .max) < events.count - 1, "text streams before the turn ends")
 }
 
 @Test(.timeLimit(.minutes(1)))

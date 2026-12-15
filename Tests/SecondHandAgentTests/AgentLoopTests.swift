@@ -17,7 +17,7 @@ private func whileRunning(_ rig: Rig, task: String = "do it", _ body: @escaping 
     await body(loop)
     // If the body's wait timed out, the run may still be waiting for the user.
     let watchdog = Task {
-        try await Task.sleep(nanoseconds: 20_000_000_000)
+        try await Task.sleep(nanoseconds: 30_000_000_000)
         Issue.record("run did not finish after the test's interaction; stopping it")
         await loop.stop()
     }

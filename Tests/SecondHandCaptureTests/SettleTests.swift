@@ -56,7 +56,7 @@ private func simulate(after: FrameID?, minQuietMs: Int, timeoutMs: Int, changeTi
     }
 
     @Test func continuousAnimationTimesOut() {
-        let frames = (1...200).map { (UInt64($0) * 33, true) }
+        let frames: [(UInt64, Bool)] = (1...200).map { (i: Int) -> (UInt64, Bool) in (UInt64(i) * 33, true) }
         let r = simulate(after: FrameID(10), minQuietMs: 120, timeoutMs: 1000, frames: frames)
         #expect(r.changed && r.timedOut && !r.settled)
         #expect(r.waitedNanoseconds == 1000 * ms)
@@ -114,7 +114,7 @@ private func simulate(after: FrameID?, minQuietMs: Int, timeoutMs: Int, changeTi
         let r2b = simulate(after: nil, minQuietMs: 120, timeoutMs: 3000, prior: busy, frames: [])
         #expect(!r2b.changed && !r2b.timedOut && r2b.waitedNanoseconds == 120 * ms)
         // Endless animation: times out.
-        let r3 = simulate(after: nil, minQuietMs: 120, timeoutMs: 400, prior: busy, frames: (1...100).map { (UInt64($0) * 20, true) })
+        let r3 = simulate(after: nil, minQuietMs: 120, timeoutMs: 400, prior: busy, frames: (1...100).map { (i: Int) -> (UInt64, Bool) in (UInt64(i) * 20, true) })
         #expect(r3.changed && r3.timedOut && r3.waitedNanoseconds == 400 * ms)
         // No baseline frame at the call: any change counts as changed.
         let noBaseline = SettleRequest(start: at(0), after: nil, minQuietMs: 10, timeoutMs: 400, baseline: nil)

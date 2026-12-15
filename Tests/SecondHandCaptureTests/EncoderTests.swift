@@ -22,7 +22,8 @@ func gray(_ image: CGImage, x: Int, y: Int, w: Int = 4, h: Int = 4) -> Double {
         for xx in x..<(x + w) {
             // CGContext memory is top-down for this bitmap.
             let o = (yy * image.width + xx) * 4
-            total += (Double(p[o]) + Double(p[o + 1]) + Double(p[o + 2])) / 3
+            let sum: Int = Int(p[o]) + Int(p[o + 1]) + Int(p[o + 2])
+            total += Double(sum) / 3
         }
     }
     return total / Double(w * h)
@@ -72,7 +73,8 @@ func gray(_ image: CGImage, x: Int, y: Int, w: Int = 4, h: Int = 4) -> Double {
 
     @Test func jpegQualityAffectsSize() throws {
         // A busy picture: stripes of many grays.
-        let rects = (0..<160).map { i in LumaRect(x: i * 8, y: (i * 37) % 700, w: 5, h: 100, luma: UInt8((i * 53) % 256)) }
+        var rects: [LumaRect] = []
+        for i in 0..<160 { rects.append(LumaRect(x: i * 8, y: (i * 37) % 700, w: 5, h: 100, luma: UInt8(truncatingIfNeeded: i * 53))) }
         let busy = Scene(width: 1280, height: 800, background: 128, rects: rects).render()
         let low = try encoder.encode(busy, as: .jpeg(quality: 0.2), maxLongSide: nil).data
         let high = try encoder.encode(busy, as: .jpeg(quality: 0.95), maxLongSide: nil).data

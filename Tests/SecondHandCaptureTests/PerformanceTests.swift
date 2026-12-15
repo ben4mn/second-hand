@@ -20,8 +20,10 @@ import Testing
     @Test(arguments: [(1120, 700), (1280, 800), (1568, 980)])
     func changeDetectionUnder1ms(w: Int, h: Int) {
         let geometry = DisplayGeometry(displayID: 1, frame: CGRect(x: 0, y: 0, width: 1440, height: 900), scale: 2)
-        let frames = (0..<24).map { i in
-            Scene(width: w, height: h, rects: [LumaRect(x: 40 + i * 20, y: 100 + i * 7, w: 300, h: 200, luma: UInt8(30 + i))]).render()
+        var frames: [CVPixelBuffer] = []
+        for i in 0..<24 {
+            let rect = LumaRect(x: 40 + i * 20, y: 100 + i * 7, w: 300, h: 200, luma: UInt8(truncatingIfNeeded: 30 + i))
+            frames.append(Scene(width: w, height: h, rects: [rect]).render())
         }
         let d = ChangeDetector()
         for f in frames.prefix(4) { _ = d.process(f, geometry: geometry) } // warm-up
@@ -41,7 +43,8 @@ import Testing
     /// Full ingest path (detection + ring insert + notify) on a source.
     @Test func ingestUnder1ms() {
         let (source, _, clock) = makeSource()
-        let frames = (0..<24).map { i in Scene(width: 1120, height: 700, rects: [LumaRect(x: i * 30, y: 200, w: 200, h: 200, luma: 0)]).render() }
+        var frames: [CVPixelBuffer] = []
+        for i in 0..<24 { frames.append(Scene(width: 1120, height: 700, rects: [LumaRect(x: i * 30, y: 200, w: 200, h: 200, luma: 0)]).render()) }
         for f in frames.prefix(4) { source.push(f, clock: clock) }
         var samples: [UInt64] = []
         for i in 0..<240 {
@@ -57,7 +60,8 @@ import Testing
     @Test(arguments: [(1022, 664), (1280, 800)])
     func jpegEncodeUnder15ms(w: Int, h: Int) throws {
         let encoder = FrameEncoder()
-        let rects = (0..<200).map { i in LumaRect(x: (i * 61) % w, y: (i * 37) % h, w: 40, h: 14, luma: UInt8((i * 53) % 256)) }
+        var rects: [LumaRect] = []
+        for i in 0..<200 { rects.append(LumaRect(x: (i * 61) % w, y: (i * 37) % h, w: 40, h: 14, luma: UInt8(truncatingIfNeeded: i * 53))) }
         let pb = Scene(width: w, height: h, background: 240, rects: rects).render()
         for _ in 0..<3 { _ = try encoder.encode(pb, as: .jpeg(quality: 0.8), maxLongSide: nil) } // warm-up (pipeline compile)
         var samples: [UInt64] = []

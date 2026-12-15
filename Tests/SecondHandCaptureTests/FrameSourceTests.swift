@@ -131,7 +131,7 @@ import Testing
         let base = source.push(blank, clock: clock)
         // A 60x60 px (77 pt) box appears around picture (730, 530) = screen (938, 681) pt.
         source.push(scene([LumaRect(x: 700, y: 500, w: 60, h: 60, luma: 0)]), clock: clock)
-        let k = 1440.0 / Double(W)
+        let k: Double = 1440.0 / Double(W)
         let center = CGPoint(x: 730 * k, y: 530 * k)
         #expect(source.hasChanged(since: base.id, near: nil, radius: 0))
         #expect(source.hasChanged(since: base.id, near: center, radius: 48))
@@ -148,7 +148,8 @@ import Testing
         let (source, _, clock) = makeSource()
         let field = LumaRect(x: 200, y: 300, w: 400, h: 24, luma: 255)
         let base = source.push(scene([field]), clock: clock)
-        let caretPt = CGPoint(x: 205 * 1440.0 / Double(W), y: 312 * 1440.0 / Double(W))
+        let k: Double = 1440.0 / Double(W)
+        let caretPt = CGPoint(x: 205 * k, y: 312 * k)
         for i in 0..<10 {
             let caret = LumaRect(x: 205, y: 303, w: 1, h: 18, luma: 0)
             source.push(scene(i % 2 == 0 ? [field, caret] : [field]), clock: clock)
@@ -160,7 +161,7 @@ import Testing
         let tip = LumaRect(x: 600, y: 200, w: 120, h: 30, luma: 40)
         source.push(scene([field, tip]), clock: clock)
         source.push(scene([field]), clock: clock)
-        let tipPt = CGPoint(x: 660 * 1440.0 / Double(W), y: 215 * 1440.0 / Double(W))
+        let tipPt = CGPoint(x: 660 * k, y: 215 * k)
         #expect(source.hasChanged(since: base.id, near: tipPt, radius: 20))
         #expect(!source.hasChanged(since: base.id, near: caretPt, radius: 20))
     }
@@ -191,7 +192,8 @@ import Testing
     /// One writer, many readers, Swift 6 strict concurrency, ring smaller than the run.
     @Test func ringUnderConcurrency() async throws {
         let (source, _, clock) = makeSource(CaptureConfiguration(ringCapacity: 16, pixelRetention: 3))
-        let frames = (0..<8).map { i in PixelBufferBox(Scene(width: 320, height: 200, rects: [LumaRect(x: i * 30, y: 50, w: 40, h: 40, luma: 0)]).render()) }
+        var frames: [PixelBufferBox] = []
+        for i in 0..<8 { frames.append(PixelBufferBox(Scene(width: 320, height: 200, rects: [LumaRect(x: i * 30, y: 50, w: 40, h: 40, luma: 0)]).render())) }
         let geometry = DisplayGeometry(displayID: 1, frame: CGRect(x: 0, y: 0, width: 320, height: 200), scale: 1)
         let writes = 400
         try await withThrowingTaskGroup(of: Int.self) { group in

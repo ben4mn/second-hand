@@ -1,0 +1,52 @@
+# Proving Ground app. Separate from the root SecondHand project on purpose.
+# Generate: cd Tools/ProvingGround && xcodegen generate
+name: ProvingGround
+options:
+  bundleIdPrefix: com.ben4mn
+  deploymentTarget:
+    macOS: "15.0"
+  createIntermediateGroups: true
+packages:
+  ProvingGroundKit:
+    path: .
+settings:
+  base:
+    MACOSX_DEPLOYMENT_TARGET: "15.0"
+targets:
+  ProvingGround:
+    type: application
+    platform: macOS
+    sources:
+      - path: App
+    dependencies:
+      - package: ProvingGroundKit
+        product: ProvingGroundKit
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Proving Ground
+        CFBundleName: Proving Ground
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        LSApplicationCategoryType: public.app-category.developer-tools
+        NSHumanReadableCopyright: Copyright 2026 Ben Foreman. Apache-2.0.
+        NSPrincipalClass: NSApplication
+    settings:
+      base:
+        PRODUCT_NAME: Proving Ground
+        PRODUCT_BUNDLE_IDENTIFIER: com.ben4mn.secondhand.provingground
+        PRODUCT_MODULE_NAME: ProvingGround
+        SWIFT_VERSION: "5.0"
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+        DEVELOPMENT_TEAM: ""
+        ENABLE_HARDENED_RUNTIME: NO
+        GENERATE_INFOPLIST_FILE: NO
+        COMBINE_HIDPI_IMAGES: YES
+schemes:
+  ProvingGround:
+    build:
+      targets:
+        ProvingGround: all
+    run:
+      config: Debug

@@ -45,7 +45,7 @@ Built app: `.derived/Build/Products/Debug/Second Hand.app`.
 
 ## Clean-room rule
 
-Second Hand is an independent project. Describe it generically as a "live computer-use agent". Do not name, reference, or compare against other companies' computer-use products in code, docs, or commits. Do not read, copy, or derive from reverse-engineered material of other products.
+Second Hand is an independent project. Describe it generically as a "live computer-use agent". Do not name, reference, or compare against other companies' computer-use products in code, docs, or commits, with one exception: the README, the site and the llms.txt files may say Second Hand is an open-source alternative to OpenAI's Skydive, so people searching for one can find it, always with the note that it is not affiliated with OpenAI. Never use another product's name as this project's name, and never claim it matches another product's speed or features. Do not read, copy, or derive from reverse-engineered material of other products.
 
 ## Secrets
 

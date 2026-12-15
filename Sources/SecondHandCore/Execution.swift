@@ -121,11 +121,27 @@ public struct ActionContext: Hashable, Sendable {
     public var frontmostBundleID: String?
     public var targetAXTitle: String?
     public var targetAXRole: String?
+    /// The element's AX description (trimmed). Added in Phase 2 (additive).
+    public var targetAXDescription: String?
+    /// The element's AX value as text (trimmed). Always nil for secure text fields.
+    public var targetAXValue: String?
+    /// True if the element is a secure (password) text field.
+    public var targetIsSecureTextField: Bool
 
-    public init(frontmostBundleID: String? = nil, targetAXTitle: String? = nil, targetAXRole: String? = nil) {
+    public init(
+        frontmostBundleID: String? = nil,
+        targetAXTitle: String? = nil,
+        targetAXRole: String? = nil,
+        targetAXDescription: String? = nil,
+        targetAXValue: String? = nil,
+        targetIsSecureTextField: Bool = false
+    ) {
         self.frontmostBundleID = frontmostBundleID
         self.targetAXTitle = targetAXTitle
         self.targetAXRole = targetAXRole
+        self.targetAXDescription = targetAXDescription
+        self.targetAXValue = targetAXValue
+        self.targetIsSecureTextField = targetIsSecureTextField
     }
 }
 

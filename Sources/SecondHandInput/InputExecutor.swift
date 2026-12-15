@@ -1,0 +1,517 @@
+import CoreGraphics
+import Foundation
+import SecondHandCore
+
+/// Hands: runs pointer and keyboard commands with synthetic `CGEvent`s.
+///
+/// Every event goes through `EventSink` and carries `EventTag.value`. Real user input
+/// (seen by `InputMonitor` and classified by `InputArbiter`) always wins: the in-flight
+/// command stops, queued commands are dropped, everything held is released, a
+/// `UserInterrupt` is published, and commands return `.interrupted` until the agent
+/// calls `abortAll` (or `resume`), then wait out the quiet period.
+public actor InputExecutor: ActionExecutor {
+    public struct Configuration: Hashable, Sendable {
+        /// Speed for `move` without a speed, and the approach before click/drag/scroll.
+        public var defaultSpeed: MoveSpeed = .fast
+        public var motion = MotionProfile()
+        /// Mouse down to up, key down to up.
+        public var pressDuration: Double = 0.012
+        /// Between the clicks of a multi-click (well under the double-click interval).
+        public var clickInterval: Double = 0.05
+        /// After the approach move, before the button goes down.
+        public var settleBeforePress: Double = 0.01
+        /// After a drag's button goes down, before the pointer moves (lets apps arm the drag).
+        public var dragHold: Double = 0.06
+        /// Speed of a drag's travel. `instant` still uses `motion.minSteps` steps.
+        public var dragSpeed: MoveSpeed = .fast
+        public var scrollMode: ScrollMode = .pixels(pointsPerNotch: 40)
+        public var scrollInterval: Double = 0.012
+        /// Notches beyond this are dropped (garbage protection).
+        public var maxScrollNotches = 200
+        /// Between typed chunks.
+        public var typingInterval: Double = 0.004
+        /// Between chords of one `key` command.
+        public var chordInterval: Double = 0.02
+        /// Longest wait for the user's quiet period before giving up with `.interrupted`.
+        public var maxQuietWait: Double = 3
+
+        public init() {}
+    }
+
+    public nonisolated let userInterrupts: AsyncStream<UserInterrupt>
+    private nonisolated let interruptContinuation: AsyncStream<UserInterrupt>.Continuation
+    public nonisolated let arbiter: InputArbiter
+    public let configuration: Configuration
+
+    private let sink: any EventSink
+    private let factory = EventFactory()
+    private let clock: any InputClock
+    private let layouts: any KeyboardLayoutProviding
+    private let locator: any PointerLocator
+    private let gate: InputGate?
+    private let contextProvider: (any ActionContextProvider)?
+    private var monitor: InputMonitor?
+
+    /// What Hands holds down right now.
+    public private(set) var held = HeldState()
+    private var pointer: CGPoint?
+    private var abortEpoch: UInt64 = 0
+    private var busy = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    public init(
+        sink: any EventSink,
+        arbiter: InputArbiter = InputArbiter(),
+        clock: any InputClock = SystemInputClock(),
+        layouts: any KeyboardLayoutProviding = FixedKeyboardLayoutProvider(),
+        pointer: any PointerLocator = SystemPointerLocator(),
+        gate: InputGate? = nil,
+        contextProvider: (any ActionContextProvider)? = nil,
+        configuration: Configuration = Configuration()
+    ) {
+        self.sink = sink
+        self.arbiter = arbiter
+        self.clock = clock
+        self.layouts = layouts
+        self.locator = pointer
+        self.gate = gate
+        self.contextProvider = contextProvider
+        self.configuration = configuration
+        (userInterrupts, interruptContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(64))
+        let cont = interruptContinuation
+        arbiter.setHandler { [weak self] interrupt in
+            cont.yield(interrupt)
+            guard let self else { return }
+            Task { await self.userTookOver() }
+        }
+    }
+
+    /// The real thing: posts to the HID stream, watches the user with an event tap,
+    /// reads the system keyboard layout. Throws (never silently degrades) if
+    /// Accessibility or Input Monitoring is missing or the tap cannot be created.
+    public static func live(
+        gate: InputGate? = nil,
+        contextProvider: (any ActionContextProvider)? = nil,
+        configuration: Configuration = Configuration(),
+        arbiterConfiguration: ArbiterConfiguration = ArbiterConfiguration(),
+        permissions: any HandsPermissionChecking = SystemHandsPermissions()
+    ) async throws(HandsError) -> InputExecutor {
+        do {
+            try permissions.verify()
+        } catch {
+            Log.input.error("Hands unavailable: \(error.description, privacy: .public)")
+            throw error
+        }
+        let arbiter = InputArbiter(configuration: arbiterConfiguration)
+        let monitor = InputMonitor(arbiter: arbiter)
+        try monitor.start(permissions: permissions)
+        let executor = InputExecutor(sink: SystemEventSink(), arbiter: arbiter, layouts: SystemKeyboardLayoutProvider(),
+                                     gate: gate, contextProvider: contextProvider, configuration: configuration)
+        await executor.attach(monitor)
+        return executor
+    }
+
+    private func attach(_ m: InputMonitor) { monitor = m }
+
+    /// Stops the event tap (live executors). The executor then fails closed:
+    /// nothing will notice the user, so call this only when tearing down.
+    public func shutdown() async {
+        monitor?.stop()
+        monitor = nil
+        await releaseAll()
+        interruptContinuation.finish()
+    }
+
+    // MARK: ActionExecutor
+
+    public func execute(_ command: ParsedCommand, mapper: CoordinateMapper) async -> Receipt {
+        let start = clock.now()
+        let epoch = abortEpoch
+        let generation = arbiter.generation
+        await acquire()
+        let outcome: ReceiptOutcome
+        if abortEpoch != epoch {
+            outcome = .failed(reason: "aborted")
+        } else if arbiter.generation != generation {
+            outcome = .interrupted
+        } else {
+            outcome = await run(command, mapper: mapper)
+        }
+        releaseLock()
+        if case .failed(let r) = outcome { Log.input.error("#\(command.seq) failed: \(r, privacy: .public)") }
+        return Receipt(seq: command.seq, outcome: outcome, startedAt: start, finishedAt: clock.now())
+    }
+
+    public func abortAll(reason: String) async {
+        abortEpoch &+= 1
+        await releaseAll()
+        arbiter.resume()
+        arbiter.disengage()
+        pointer = nil
+    }
+
+    /// Clears an interrupt without dropping anything (the agent handled it).
+    public func resume() {
+        arbiter.resume()
+    }
+
+    /// Releases every key and button Hands holds. Always leaves `held` empty, even if
+    /// posting fails, and never waits on arbitration (it must run during an interrupt).
+    public func releaseAll() async {
+        let p = currentPointer()
+        for b in held.buttons.reversed() {
+            if let e = factory.mouse(EventFactory.type(b, .up), at: p, button: b, clickState: 1, flags: held.flags) {
+                _ = sink.post(e)
+            }
+            held.release(button: b)
+        }
+        for code in held.keys.reversed() {
+            if let e = factory.key(code, down: false, flags: held.flags) { _ = sink.post(e) }
+            held.release(key: code)
+        }
+        for m in held.modifiers.reversed() {
+            held.release(modifier: m)
+            if let e = factory.modifier(m, flags: held.flags) { _ = sink.post(e) }
+        }
+        held = HeldState()
+    }
+
+    // MARK: Interrupts
+
+    private func userTookOver() async {
+        pointer = nil
+        arbiter.noteAgentPointer(nil)
+        await releaseAll()
+    }
+
+    // MARK: Serial execution
+
+    /// Commands waiting behind the one in flight.
+    public var pendingCount: Int { waiters.count }
+
+    private func acquire() async {
+        if !busy {
+            busy = true
+            return
+        }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    private func releaseLock() {
+        if waiters.isEmpty {
+            busy = false
+        } else {
+            waiters.removeFirst().resume()
+        }
+    }
+
+    // MARK: Running one command
+
+    private struct Interrupted: Error {}
+
+    private func run(_ parsed: ParsedCommand, mapper: CoordinateMapper) async -> ReceiptOutcome {
+        let command = parsed.command
+        switch command {
+        case .ask, .confirm:
+            return .needsUser
+        case .wait, .waitChange:
+            return .failed(reason: "unsupported: the agent loop runs wait and wait-change")
+        case .say, .done, .frame:
+            return .failed(reason: "unsupported: handled by the agent loop")
+        case .point, .circle, .arrow, .box, .label, .clear:
+            return .failed(reason: "unsupported: overlay commands go to the OverlayRenderer")
+        case .type where parsed.textAlreadyStreamed:
+            return .ok
+        default:
+            break
+        }
+
+        if let gate {
+            let anchor = command.anchor.map { mapper.screenPoint($0) }
+            let context = await contextProvider?.context(at: anchor) ?? ActionContext()
+            switch gate(parsed, context) {
+            case .allow: break
+            case .block(let reason): return .blocked(reason: reason)
+            case .confirm: return .needsUser
+            }
+        }
+
+        arbiter.engage()
+        let waitStart = clock.now()
+        while true {
+            switch arbiter.gate(at: clock.now()) {
+            case .ok:
+                break
+            case .latched:
+                return .interrupted
+            case .quiet(let until):
+                if clock.now().seconds(since: waitStart) >= configuration.maxQuietWait { return .interrupted }
+                await clock.sleep(seconds: min(max(until.seconds(since: clock.now()), 0.001), 0.05))
+                continue
+            case .userHolding:
+                if clock.now().seconds(since: waitStart) >= configuration.maxQuietWait { return .interrupted }
+                await clock.sleep(seconds: 0.05)
+                continue
+            }
+            break
+        }
+
+        let generation = arbiter.generation
+        let epoch = abortEpoch
+        do {
+            try await perform(command, mapper: mapper, token: (generation, epoch))
+            return .ok
+        } catch is Interrupted {
+            await releaseAll()
+            return abortEpoch != epoch ? .failed(reason: "aborted") : .interrupted
+        } catch let e as HandsError {
+            await releaseAll()
+            return .failed(reason: e.description)
+        } catch {
+            await releaseAll()
+            return .failed(reason: "\(error)")
+        }
+    }
+
+    private typealias Token = (generation: UInt64, epoch: UInt64)
+
+    private func checkpoint(_ t: Token) throws {
+        if arbiter.generation != t.generation || abortEpoch != t.epoch || arbiter.isLatched { throw Interrupted() }
+    }
+
+    private func post(_ event: CGEvent?, _ t: Token) throws {
+        try checkpoint(t)
+        guard let event else { throw HandsError.eventCreationFailed }
+        guard sink.post(event) else { throw HandsError.postFailed }
+    }
+
+    private func pause(_ seconds: Double, _ t: Token) async throws {
+        try checkpoint(t)
+        if seconds > 0 { await clock.sleep(seconds: seconds) }
+        try checkpoint(t)
+    }
+
+    private func currentPointer() -> CGPoint { pointer ?? locator.current() }
+
+    private func perform(_ command: Command, mapper: CoordinateMapper, token t: Token) async throws {
+        switch command {
+        case let .move(to, speed):
+            try await glide(to: mapper.screenPoint(to), speed: speed ?? configuration.defaultSpeed, t)
+
+        case let .click(at, button, count):
+            if held.isHolding(button: button) { throw HandsError.buttonHeld(button) }
+            if let at {
+                try await glide(to: mapper.screenPoint(at), speed: configuration.defaultSpeed, t)
+                try await pause(configuration.settleBeforePress, t)
+            }
+            let n = min(max(count, 1), 10)
+            for i in 1...n {
+                try await press(button, clickState: i, t)
+                if i < n { try await pause(configuration.clickInterval, t) }
+            }
+
+        case let .drag(from, to):
+            if held.isHolding(button: .left) { throw HandsError.buttonHeld(.left) }
+            try await glide(to: mapper.screenPoint(from), speed: configuration.defaultSpeed, t)
+            try await pause(configuration.settleBeforePress, t)
+            try buttonDown(.left, clickState: 1, t)
+            try await pause(configuration.dragHold, t)
+            var speed = configuration.dragSpeed
+            if speed == .instant { speed = .fast }
+            try await glide(to: mapper.screenPoint(to), speed: speed, t)
+            try await pause(configuration.settleBeforePress, t)
+            try buttonUp(.left, clickState: 1, t)
+
+        case let .scroll(dy, dx, at):
+            if let at {
+                try await glide(to: mapper.screenPoint(at), speed: configuration.defaultSpeed, t)
+            }
+            try await scroll(dy: dy, dx: dx, t)
+
+        case .type(let text), .typeDelta(let text):
+            try await typeText(text, t)
+
+        case .key(let chords):
+            let layout = await layouts.layout()
+            for (i, chord) in chords.enumerated() {
+                if i > 0 { try await pause(configuration.chordInterval, t) }
+                let steps = try ChordPlanner.plan(chord, held: held.modifierSet, layout: layout)
+                try await run(steps, t)
+            }
+
+        case .hold(let target):
+            switch target {
+            case .mouse(let b):
+                if !held.isHolding(button: b) { try buttonDown(b, clickState: 1, t) }
+            case .key(let key):
+                try await holdKey(key, t)
+            }
+
+        case .release(let target):
+            switch target {
+            case .all:
+                await releaseAll()
+            case .mouse(let b):
+                if held.isHolding(button: b) { try buttonUp(b, clickState: 1, t) }
+            case .key(let key):
+                try await releaseKey(key, t)
+            }
+
+        default:
+            break
+        }
+    }
+
+    // MARK: Pointer
+
+    private func glide(to target: CGPoint, speed: MoveSpeed, _ t: Token) async throws {
+        let from = currentPointer()
+        let steps = configuration.motion.steps(from: from, to: target, speed: speed)
+        var elapsed = 0.0
+        for step in steps {
+            if step.at > elapsed {
+                try await pause(step.at - elapsed, t)
+                elapsed = step.at
+            }
+            try checkpoint(t)
+            arbiter.noteAgentPointer(step.point)
+            pointer = step.point
+            try post(factory.move(to: step.point, dragging: held.dragButton, flags: held.flags), t)
+        }
+    }
+
+    private func press(_ b: MouseButton, clickState: Int, _ t: Token) async throws {
+        try buttonDown(b, clickState: clickState, t)
+        try await pause(configuration.pressDuration, t)
+        try buttonUp(b, clickState: clickState, t)
+    }
+
+    private func buttonDown(_ b: MouseButton, clickState: Int, _ t: Token) throws {
+        let p = currentPointer()
+        arbiter.noteAgentPointer(p)
+        pointer = p
+        try post(factory.mouse(EventFactory.type(b, .down), at: p, button: b, clickState: clickState, flags: held.flags), t)
+        held.press(button: b)
+    }
+
+    private func buttonUp(_ b: MouseButton, clickState: Int, _ t: Token) throws {
+        let p = currentPointer()
+        try post(factory.mouse(EventFactory.type(b, .up), at: p, button: b, clickState: clickState, flags: held.flags), t)
+        held.release(button: b)
+    }
+
+    private func scroll(dy: Int, dx: Int, _ t: Token) async throws {
+        let cap = configuration.maxScrollNotches
+        let ny = min(abs(dy), cap), nx = min(abs(dx), cap)
+        let sy = Int32(dy.signum()), sx = Int32(dx.signum())
+        let p = currentPointer()
+        for i in 0..<max(ny, nx) {
+            if i > 0 { try await pause(configuration.scrollInterval, t) }
+            // CGEvent wheel deltas are positive toward the top/left; the language's
+            // positive dy/dx reveal content below/right, so the signs flip.
+            let y: Int32 = i < ny ? -sy : 0
+            let x: Int32 = i < nx ? -sx : 0
+            switch configuration.scrollMode {
+            case .lines:
+                try post(factory.scroll(wheel1: y, wheel2: x, lines: true, at: p, flags: held.flags), t)
+            case .pixels(let per):
+                try post(factory.scroll(wheel1: y * Int32(per), wheel2: x * Int32(per), lines: false, at: p, flags: held.flags), t)
+            }
+        }
+    }
+
+    // MARK: Keyboard
+
+    private func typeText(_ text: String, _ t: Token) async throws {
+        for (i, piece) in TextChunker.pieces(text).enumerated() {
+            if i > 0 { try await pause(configuration.typingInterval, t) }
+            switch piece {
+            case .text(let s):
+                // The pair is posted back to back with no checkpoint between, so an
+                // interrupt can never leave a Unicode key down.
+                try checkpoint(t)
+                guard let down = factory.unicode(s, down: true), let up = factory.unicode(s, down: false) else {
+                    throw HandsError.eventCreationFailed
+                }
+                guard sink.post(down) else { throw HandsError.postFailed }
+                guard sink.post(up) else { throw HandsError.postFailed }
+            case .key(let k):
+                let code = KeyCodes.code(for: k)
+                try keyDown(code, flags: held.flags, t)
+                try post(factory.key(code, down: false, flags: held.flags), t)
+                held.release(key: code)
+            }
+        }
+    }
+
+    private func run(_ steps: [KeyStep], _ t: Token) async throws {
+        for step in steps {
+            switch step {
+            case let .modifier(k, down, flags):
+                try post(factory.modifier(k, flags: flags), t)
+                if down { held.press(modifier: k) } else { held.release(modifier: k) }
+            case let .key(code, down, flags):
+                if down {
+                    try keyDown(code, flags: flags, t)
+                } else {
+                    try await pause(configuration.pressDuration, t)
+                    try post(factory.key(code, down: false, flags: flags), t)
+                    held.release(key: code)
+                }
+            case .text(let s):
+                try await typeText(s, t)
+            }
+        }
+    }
+
+    /// Presses a key. If `hold` already holds it, it is let up first, so every down
+    /// keeps exactly one matching up.
+    private func keyDown(_ code: CGKeyCode, flags: CGEventFlags, _ t: Token) throws {
+        if held.isHolding(key: code) {
+            try post(factory.key(code, down: false, flags: flags), t)
+            held.release(key: code)
+        }
+        try post(factory.key(code, down: true, flags: flags), t)
+        held.press(key: code)
+    }
+
+    private func holdKey(_ key: Key, _ t: Token) async throws {
+        switch key {
+        case .named(let k) where k.modifier != nil:
+            guard !held.isHolding(modifier: k) else { return }
+            var mods = held.modifierSet
+            mods.insert(k.modifier!)
+            try post(factory.modifier(k, flags: KeyCodes.flags(for: mods)), t)
+            held.press(modifier: k)
+        default:
+            let (code, extra) = try await keyCode(for: key)
+            guard !held.isHolding(key: code) else { return }
+            try post(factory.key(code, down: true, flags: held.flags.union(extra)), t)
+            held.press(key: code)
+        }
+    }
+
+    private func releaseKey(_ key: Key, _ t: Token) async throws {
+        switch key {
+        case .named(let k) where k.modifier != nil:
+            guard held.isHolding(modifier: k) else { return }
+            held.release(modifier: k)
+            try post(factory.modifier(k, flags: held.flags), t)
+        default:
+            let (code, extra) = try await keyCode(for: key)
+            guard held.isHolding(key: code) else { return }
+            try post(factory.key(code, down: false, flags: held.flags.union(extra)), t)
+            held.release(key: code)
+        }
+    }
+
+    private func keyCode(for key: Key) async throws -> (CGKeyCode, CGEventFlags) {
+        switch key {
+        case .named(let k):
+            return (KeyCodes.code(for: k), KeyCodes.implicitFlags(for: k))
+        case .character(let c):
+            guard let s = await layouts.layout().stroke(for: c) else { throw HandsError.unmappableKey(String(c)) }
+            return (s.keyCode, [])
+        }
+    }
+}

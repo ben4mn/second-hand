@@ -121,17 +121,34 @@ public enum SetupGrader {
         grade(setup, catalog: catalog, measured: measured, thresholds: thresholds, recommend: true, weakPreset: false)
     }
 
-    /// Grades a catalog preset. Same as grading its setup, plus: a preset flagged
-    /// `weak` cannot show above C until a measurement replaces the catalog estimate.
+    /// Grades a catalog preset. Same as grading its setup, plus the preset's
+    /// end-to-end `taskResults` and its `weak` flag (always capped at C).
     public static func grade(preset: CatalogPreset, catalog: ModelCatalog, measured: ReadinessCheckResult? = nil,
                              thresholds: ReadinessThresholds = .standard) -> SetupReadiness {
         grade(preset.setup, catalog: catalog, measured: measured, thresholds: thresholds, recommend: true,
-              weakPreset: preset.weak == true)
+              weakPreset: preset.weak == true, tasks: preset.taskResults, presetRules: true)
     }
 
+    /// Pass rate at or above this, with measured latency, is the only way to grade A.
+    public static let taskPassA = 0.90
+    /// Pass rate below this caps the setup at C.
+    public static let taskPassB = 0.75
+
     private static func grade(_ setup: ModelSetup, catalog: ModelCatalog, measured: ReadinessCheckResult?,
-                              thresholds: ReadinessThresholds, recommend: Bool, weakPreset: Bool) -> SetupReadiness {
+                              thresholds: ReadinessThresholds, recommend: Bool, weakPreset: Bool,
+                              tasks: TaskResults? = nil, presetRules: Bool = false) -> SetupReadiness {
         var warnings = hardRuleWarnings(setup, catalog: catalog)
+        if weakPreset {
+            warnings.append(.init(.warning, role: .actor, "This preset is flagged as weak: it may be slow or inaccurate", caps: .C))
+        }
+        let taskRate: Double? = tasks.flatMap { $0.total > 0 ? Double($0.passed) / Double($0.total) : nil }
+        if let t = tasks, let rate = taskRate {
+            // Real-task evidence counts the same with or without a readiness check:
+            // a check does not run tasks, so it cannot hide failing ones.
+            let msg = "Passed \(t.passed) of \(t.total) test tasks"
+            if rate < taskPassB { warnings.append(.init(.warning, role: .actor, msg, caps: .C)) }
+            else if rate < taskPassA { warnings.append(.init(.info, role: .actor, msg, caps: .B)) }
+        }
 
         if let m = measured, m.setup == setup {
             if !m.basicFailures.isEmpty {
@@ -147,28 +164,46 @@ public enum SetupGrader {
                                           "Measured: first action after \(secs) s, \(pct)% of clicks on target", caps: g))
                 }
             }
+            // The check measures speed and clicks, not tasks: without passing task
+            // results it lifts "untested" to B at most.
+            if taskRate == nil, presetRules {
+                warnings.append(.init(.info, role: .actor, "No end-to-end test results yet; a readiness check alone cannot reach A", caps: .B))
+            }
             return finish(warnings, basis: .measured, catalog: catalog, setup: setup, thresholds: thresholds, recommend: recommend)
         }
 
-        // Catalog estimate for the actor.
         var untested = false
-        if weakPreset {
-            warnings.append(.init(.warning, role: .actor, "This preset is flagged as weak: it may be slow or inaccurate until measured", caps: .C))
-        }
-        if let actor = catalog.model(setup.actor) {
+        let actor = catalog.model(setup.actor)
+        if let rate = taskRate, let t = tasks {
+            if rate >= taskPassA {
+                // A needs measured first-command latency as well as the pass rate.
+                let latency: Double? = t.firstCommandP50Ms.map(Double.init)
+                    ?? (actor?.verified == true ? actor?.firstTokenMs.map { Double($0) + catalogOverheadMs } : nil)
+                if let l = latency {
+                    if l >= thresholds.gradeAMaxMs {
+                        let secs = String(format: "%.1f", l / 1000)
+                        warnings.append(.init(.info, role: .actor, "First action after \(secs) s on real tasks",
+                                              caps: l < thresholds.gradeBMaxMs ? .B : .C))
+                    }
+                } else {
+                    warnings.append(.init(.info, role: .actor, "First-command latency has not been measured", caps: .B))
+                }
+            }
+        } else if let actor {
+            // No task evidence: catalog numbers decide, never above B.
             if let ms = actor.firstTokenMs, let tier = actor.grounding {
                 let est = thresholds.grade(frameToFirstCommandMs: Double(ms) + catalogOverheadMs, grounding: groundingEstimate(tier, thresholds))
                 if est != .A {
                     warnings.append(.init(est == .C ? .warning : .info, role: .actor,
                                           "\(actor.displayName) is expected to be slow or imprecise for driving the screen", caps: est))
                 }
-                if !actor.verified {
-                    untested = true
-                    warnings.append(.init(.warning, role: .actor, "\(actor.displayName) is untested: its speed and click accuracy have not been measured; run the readiness check", caps: .C))
-                }
+            }
+            if actor.verified {
+                // Presets without task results never reach A; a bare setup has no place to keep them.
+                if presetRules { warnings.append(.init(.info, role: .actor, "No end-to-end test results yet", caps: .B)) }
             } else {
                 untested = true
-                warnings.append(.init(.warning, role: .actor, "No speed or accuracy data for \(actor.displayName); run the readiness check", caps: .C))
+                warnings.append(.init(.warning, role: .actor, "\(actor.displayName) is untested: its speed and click accuracy have not been measured; run the readiness check", caps: .C))
             }
         } else {
             untested = true // not in the catalog: hardRuleWarnings already capped it at C
@@ -226,7 +261,7 @@ public enum SetupGrader {
         var best: (ReadinessGrade, String)?
         for p in catalog.presets where p.setup != setup {
             let g = grade(p.setup, catalog: catalog, measured: nil, thresholds: thresholds, recommend: false,
-                          weakPreset: p.weak == true).grade
+                          weakPreset: p.weak == true, tasks: p.taskResults, presetRules: true).grade
             if best == nil || g < best!.0 { best = (g, p.id) }
         }
         return best?.1

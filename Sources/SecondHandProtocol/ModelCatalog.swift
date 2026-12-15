@@ -79,6 +79,28 @@ public struct CatalogModel: Hashable, Sendable, Codable {
     }
 }
 
+/// End-to-end evidence for a whole preset: how many real test tasks it passed.
+/// It belongs to the preset because it depends on every role together. Update it
+/// whenever the suite is rerun.
+public struct TaskResults: Hashable, Sendable, Codable {
+    /// Which suite, e.g. "proving-ground".
+    public var suite: String
+    public var passed: Int
+    public var total: Int
+    /// ISO date of the run, e.g. "2026-12-14".
+    public var date: String
+    /// Frame -> first command p50 over those runs, ms (nil: not measured).
+    public var firstCommandP50Ms: Int?
+
+    public init(suite: String, passed: Int, total: Int, date: String, firstCommandP50Ms: Int? = nil) {
+        self.suite = suite
+        self.passed = passed
+        self.total = total
+        self.date = date
+        self.firstCommandP50Ms = firstCommandP50Ms
+    }
+}
+
 /// A named, recommended setup.
 public struct CatalogPreset: Hashable, Sendable, Codable, Identifiable {
     public var id: String
@@ -89,14 +111,18 @@ public struct CatalogPreset: Hashable, Sendable, Codable, Identifiable {
     public var warning: String?
     /// Flagged as weak: graded at most C until a measurement replaces the catalog estimate.
     public var weak: Bool?
+    /// Optional end-to-end evidence; see `TaskResults`.
+    public var taskResults: TaskResults?
 
-    public init(id: String, name: String, summary: String, setup: ModelSetup, warning: String? = nil, weak: Bool? = nil) {
+    public init(id: String, name: String, summary: String, setup: ModelSetup, warning: String? = nil, weak: Bool? = nil,
+                taskResults: TaskResults? = nil) {
         self.id = id
         self.name = name
         self.summary = summary
         self.setup = setup
         self.warning = warning
         self.weak = weak
+        self.taskResults = taskResults
     }
 }
 

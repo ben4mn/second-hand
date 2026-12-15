@@ -43,16 +43,16 @@ More in [docs/brain.md](docs/brain.md#safety-secondhandsafety).
 
 Second Hand does the looking and the clicking. The thinking comes from a model you choose, with your own key or on your own hardware. A weak or slow model makes the whole thing feel broken, so the app grades your setup and warns you when it falls short.
 
-| Preset | Models | First action | Notes |
-|---|---|---|---|
-| Anthropic Fast | Claude Sonnet 5.5 acts, Haiku 5.5 watches and checks safety, Opus 5.5 plans | 0.58 s (Sonnet 5.5), 0.51 s (Haiku 5.5) | The default recommendation. Measured with five calls from a home connection. |
-| OpenAI | GPT-6.1 Terra acts, GPT-6 Luna watches | Not measured yet | |
-| Gemini | Gemini 4 Hydrogen acts turn by turn, Gemini 3.5 Flash-Lite watches and checks safety | Not measured yet | The realtime Gemini Live session is not built. |
-| Local (Ollama) | Holo-3.1-9B acts, Gemma 4 e4b watches | 0.9 s on an RTX 3080 | Your screen never leaves your machines. About 11 GB of VRAM for both. |
-| Local Budget (Ollama) | Holo-3.1-4B for every role | 0.57 s on an RTX 3080 | About 4 GB of VRAM. |
-| Budget | Gemini 3.5 Flash-Lite for every role | Not measured yet | Flagged as possibly slow or inaccurate. |
+| Preset | Models | First action | Notes | Grade |
+|---|---|---|---|---|
+| Anthropic Fast | Claude Sonnet 5.5 acts, Haiku 5.5 watches and checks safety, Opus 5.5 plans | 0.89 s median, 2.05 s p90 on real tasks (n=78 turns); 0.58 s and 0.51 s in an isolated test of five calls | The default recommendation. Passed 20 of 20 test tasks in the test VM, 2026-12-14. | A |
+| OpenAI | GPT-6.1 Terra acts, GPT-6 Luna watches | Not measured yet | No test tasks run yet. | C, untested |
+| Gemini | Gemini 4 Hydrogen acts turn by turn, Gemini 3.5 Flash-Lite watches and checks safety | Not measured yet | The realtime Gemini Live session is not built. | C, untested |
+| Local (Ollama) | Holo-3.1-9B acts, Gemma 4 e4b watches | 0.9 s on an RTX 3080 (synthetic set) | Experimental. Passed 0 of 10 real test tasks so far, despite 100% on the synthetic grounding set; a rerun is in progress. About 11 GB of VRAM for both. | C |
+| Local Budget (Ollama) | Holo-3.1-4B for every role | 0.57 s on an RTX 3080 (synthetic set) | No test tasks run yet. About 4 GB of VRAM. | B |
+| Budget | Gemini 3.5 Flash-Lite for every role | Not measured yet | Flagged as possibly slow or inaccurate. | C, untested |
 
-"First action" is the time from a captured frame to the first command the model writes. Any OpenAI-compatible endpoint also works, such as OpenRouter, LM Studio or vLLM. Method, raw data and caveats: [docs/model-setups.md](docs/model-setups.md) and [docs/benchmarks/](docs/benchmarks/).
+"First action" is the time from a captured frame to the first command the model writes. "Grade" is what the app shows: A needs at least 90% of real test tasks passed plus a first action under 1.5 s, under 75% is C, and a setup nobody has tested shows as "untested". Any OpenAI-compatible endpoint also works, such as OpenRouter, LM Studio or vLLM. Method, raw data and caveats: [docs/model-setups.md](docs/model-setups.md) and [docs/benchmarks/](docs/benchmarks/).
 
 ## Privacy
 
@@ -180,10 +180,10 @@ Second Hand is one. It is written entirely in Swift and licensed Apache-2.0. The
 
 ## Can I use a local model for computer use?
 
-Yes, through Ollama or any OpenAI-compatible server (LM Studio and vLLM also work). The app ships two local presets, measured on an RTX 3080 (10 GB):
+Yes, through Ollama or any OpenAI-compatible server (LM Studio and vLLM also work). The app ships two local presets, measured on an RTX 3080 (10 GB). Treat both as experimental: speed and the synthetic grounding set look good, but real task results are thin.
 
-- Local (Ollama): Holo-3.1-9B acts and Gemma 4 e4b watches. About 0.9 s from frame to first command, 100% on the synthetic grounding set, about 11 GB of VRAM for both models.
-- Local Budget (Ollama): Holo-3.1-4B for every role. About 0.57 s, about 4 GB of VRAM, with less accuracy at small picture sizes.
+- Local (Ollama): Holo-3.1-9B acts and Gemma 4 e4b watches. About 0.9 s from frame to first command and 100% on the synthetic grounding set, but it passed 0 of 10 real test tasks on 2026-12-14 (grade C, experimental; a rerun is in progress). About 11 GB of VRAM for both models.
+- Local Budget (Ollama): Holo-3.1-4B for every role. About 0.57 s on the synthetic set, about 4 GB of VRAM, with less accuracy at small picture sizes. No real test tasks have been run with it yet (grade B at most).
 
 The grounding set is synthetic, so treat the percentages as a ranking rather than a promise. With a local model your screen never leaves your machines. Method, raw data and every model tried: [model-setups.md](model-setups.md) and [benchmarks/](benchmarks/local-models-2026-12-14.md).
 
@@ -201,9 +201,9 @@ Your screen frames go to the model provider you pick, using your key, and nowher
 
 ## How fast is it?
 
-Measured on 2026-12-14 with five calls per model, a fresh session each, one synthetic picture, from a home connection: Claude Sonnet 5.5 took 0.58 s from frame to first command (p50) and Claude Haiku 5.5 took 0.51 s. Locally, Holo-3.1-9B took 0.9 s on an RTX 3080. OpenAI, Gemini and the Budget preset have not been measured yet.
+On real tasks in the test VM, the Anthropic Fast preset took 0.89 s from frame to first command at the median and 2.05 s at p90 (78 turns across 20 runs, all 20 passed, about $0.50 in total). In a much smaller isolated test on 2026-12-14 (five calls per model, a fresh session each, one synthetic button, from a home connection), Claude Sonnet 5.5 took 0.58 s and Claude Haiku 5.5 took 0.51 s. Locally, Holo-3.1-9B took 0.9 s on an RTX 3080, on the synthetic set. OpenAI, Gemini and the Budget preset have not been measured yet.
 
-Beyond the model, the speed comes from streaming commands line by line and running each as it arrives, waiting for the screen to settle instead of sleeping, and sending small frames. In a simulated test with a virtual clock, this finished a five-step task in 3.26 s against 7.46 s for the classic screenshot, think, act loop with the same models. That figure shows the pacing difference and is not a measurement against real models. See [model-setups.md](model-setups.md) and [brain.md](brain.md).
+Beyond the model, the speed comes from streaming commands line by line and running each as it arrives, waiting for the screen to settle instead of sleeping, and sending small frames. In a simulated test with a virtual clock, this finished a five-step task in 3.26 s against 7.46 s for the classic screenshot, think, act loop with the same models (2.29x). That figure shows the pacing difference and is not a measurement against real models. In matched real runs (form, grounding and wait-load tasks, two seeds each), streaming took 62.7 s in total against 68.2 s for classic, about 8% less time, with only six runs per mode. See [model-setups.md](model-setups.md) and [brain.md](brain.md).
 
 ## Does it work on Windows?
 
@@ -554,8 +554,11 @@ optional:
 
 The provider factory uses these over the provider defaults.
 
-**Every number is unverified** (`verified: false`) until SecondHandBench measures
-it; the bench will update the bundled file.
+**Every cloud number is unverified** (`verified: false`) until SecondHandBench measures
+it; the bench will update the bundled file. Model IDs and display names are a
+separate matter: see "Model ID sources".
+
+Preset field `weak` (optional bool): flagged as weak; graded at most C until measured.
 
 Model ids live only in this data and in user settings, never in logic.
 
@@ -589,12 +592,15 @@ Also in the catalog: `claude-fable-5-2` (planner, high cost) and `gemini-4-hydro
 SH_LIVE_RUNS=5`: a fresh session per call, the action-language prompt, one 640x400
 synthetic picture with a blue OK button, `effort: low`, from a home connection.
 
+Isolated test, not real tasks. On real tasks in the test VM, Anthropic Fast measured
+frame → first command p50 0.89 s and p90 2.05 s (n=78 turns, 20 runs, all passed).
+
 | Model | First token p50 | First command p50 | Hits |
 |---|---|---|---|
 | `claude-sonnet-5-5` | 502 ms | 580 ms | 5/5 |
 | `claude-haiku-5-5` | 505 ms | 511 ms | 5/5 |
 
-Five calls on one easy target: this sets `firstTokenMs`, not the grounding tier, and
+Five calls on one easy target (isolated): this sets `firstTokenMs`, not the grounding tier, and
 the entries stay `verified: false` until the proving ground measures grounding.
 
 ### Local models (measured 2026-12-14)
@@ -669,8 +675,38 @@ basis, recommendedPresetID}`. Grade = worst cap among the warnings (A if none).
 
 Estimated frame → first command = `firstTokenMs` + 300 ms overhead; estimated
 grounding = tier A → 90%, B → 75%, C → 0%. Graded with the thresholds below.
-Actor with no numbers → C ("run the readiness check"). Unverified numbers add an
-info note.
+Actor with no numbers → C ("run the readiness check").
+
+**End-to-end evidence decides the preset grade.** A preset may carry
+`taskResults: {suite, passed, total, date, firstCommandP50Ms?}`: how many real test
+tasks the whole setup passed (Proving Ground, in the test VM) and the frame → first
+command p50 over those runs. It belongs to the preset because it depends on every
+role together. Rules, applied by `SetupGrader.grade(preset:)`:
+
+| Evidence | Grade |
+|---|---|
+| Pass rate under 75% | C, reason "Passed N of M test tasks" |
+| 75% to under 90% | B at most |
+| 90% or more **and** measured first-command p50 under 1.5 s | A allowed |
+| 90% or more, latency unknown or over the limit | B (or C past 3 s) |
+| No task results, actor's latency and grounding both measured (`verified: true`) | B at most |
+| No task results, actor not measured | C, shown as "untested" |
+| `weak: true` | C, always |
+
+A readiness check (a user's own run) measures speed and clicks, not tasks. It can
+lift "untested" to B at most, and it cannot override failing task results. A bare
+setup (an edited preset, no preset at all) has no place to keep task results and is
+graded on catalog or measured numbers alone.
+
+Current evidence (update when a suite is rerun): Anthropic Fast 20 of 20, 2026-12-14,
+first command p50 0.89 s, p90 2.05 s (n=78 turns, 20 runs, about $0.50 total) → A.
+Local (Holo-3.1 9B) 0 of 10, 2026-12-14 (a rerun with a format fix is in progress)
+→ C, flagged experimental. Local Budget, OpenAI, Gemini Live: no task results.
+Budget: weak → C. The Local models' own numbers are real
+(`docs/benchmarks/local-models-2026-12-14.json`: Holo-3.1 9B first command p50
+0.90 s, 100% grounding at 1280 px on the synthetic set; Holo-3.1 4B 0.57 s,
+97.5%), and a test checks that, but a synthetic grounding set does not show a model
+can finish a task.
 
 ### Measured (readiness check, after Phase 3/4)
 
@@ -697,7 +733,33 @@ A result replaces the catalog estimate (hard rules still apply).
   explicitly.
 - All warnings listed under the grade; info notes in secondary text.
 - A "Run readiness check" button whenever the basis is "estimated" or the setup changed.
+- "untested" beside the grade whenever the actor was never measured and the preset has no task results.
 - Preset warnings (e.g. Budget's "may be slow or inaccurate") shown on the preset itself.
+
+## Model ID sources
+
+OpenAI and Gemini IDs and display names were checked against the providers' own
+model pages, accessed 2026-12-14. A model is kept only if its ID appears there.
+These checks confirm that the IDs exist and what the provider says each model is
+for; they do not measure latency or click accuracy.
+
+| Provider | ID | Display name | Source |
+|---|---|---|---|
+| OpenAI | `gpt-6.1-terra` | GPT-6.1 Terra | https://developers.openai.com/api/docs/models/gpt-6.1-terra |
+| OpenAI | `gpt-6.3-astra` | GPT-6.3 Astra | https://developers.openai.com/api/docs/models/gpt-6.3-astra |
+| OpenAI | `gpt-6-luna` | GPT-6 Luna | https://developers.openai.com/api/docs/models/gpt-6-luna |
+| Gemini | `gemini-4-live` | Gemini 4 Live | https://aistudio.google.com/docs/models/gemini-4-live |
+| Gemini | `gemini-4-hydrogen` | Gemini 4 Hydrogen | https://aistudio.google.com/docs/models/gemini-4-hydrogen |
+| Gemini | `gemini-3.5-flash-lite` | Gemini 3.5 Flash-Lite | https://aistudio.google.com/docs/models/gemini-3.5-flash-lite |
+
+Index pages: https://developers.openai.com/api/docs/models (platform.openai.com/docs/models
+redirects there) and https://aistudio.google.com/docs/models (ai.google.dev/gemini-api/docs/models
+redirects there). All six IDs are listed; none changed. Description corrections:
+Gemini 4 Hydrogen is a general-purpose model for everyday coding and agentic
+workflows (not "built for speed"); Gemini 3.5 Flash-Lite is a low-latency,
+cost-effective model for high-volume subagent work; Gemini 4 Live runs on the
+Live API. Anthropic IDs and local Ollama entries were verified earlier and are
+unchanged.
 
 ---
 
@@ -838,7 +900,9 @@ Return, new note, type text) then `done`.
 | One action per turn | 6.02 s | 9.82 s | 1.63x |
 
 These are simulated timings that show the pacing difference, not measurements
-against real models.
+against real models. In matched real runs (form, grounding and wait-load tasks, two
+seeds each) streaming took 62.7 s in total against 68.2 s for classic, about 8% less
+time, with only six runs per mode; the 2.29x above is the simulated figure.
 
 ## Safety (`SecondHandSafety`)
 

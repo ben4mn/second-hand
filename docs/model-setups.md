@@ -82,12 +82,15 @@ Also in the catalog: `claude-fable-5-2` (planner, high cost) and `gemini-4-hydro
 SH_LIVE_RUNS=5`: a fresh session per call, the action-language prompt, one 640x400
 synthetic picture with a blue OK button, `effort: low`, from a home connection.
 
+Isolated test, not real tasks. On real tasks in the test VM, Anthropic Fast measured
+frame → first command p50 0.89 s and p90 2.05 s (n=78 turns, 20 runs, all passed).
+
 | Model | First token p50 | First command p50 | Hits |
 |---|---|---|---|
 | `claude-sonnet-5-5` | 502 ms | 580 ms | 5/5 |
 | `claude-haiku-5-5` | 505 ms | 511 ms | 5/5 |
 
-Five calls on one easy target: this sets `firstTokenMs`, not the grounding tier, and
+Five calls on one easy target (isolated): this sets `firstTokenMs`, not the grounding tier, and
 the entries stay `verified: false` until the proving ground measures grounding.
 
 ### Local models (measured 2026-12-14)
@@ -164,14 +167,36 @@ Estimated frame → first command = `firstTokenMs` + 300 ms overhead; estimated
 grounding = tier A → 90%, B → 75%, C → 0%. Graded with the thresholds below.
 Actor with no numbers → C ("run the readiness check").
 
-**Untested cap.** While the catalog is the only basis, an actor with `verified:
-false` (speed or grounding never measured) caps the setup at C and is shown as
-"untested" next to the grade, so an estimate can never look like a measurement.
-A preset with `weak: true` (Budget) is capped at C the same way. A measured
-readiness check replaces the estimate and lifts both caps. Local presets stay A
-because their models are `verified: true`, backed by
-`docs/benchmarks/local-models-2026-12-14.json` (Holo-3.1 9B: first command p50
-0.90 s, 100% grounding at 1280 px; Holo-3.1 4B: 0.57 s, 97.5%); a test checks this.
+**End-to-end evidence decides the preset grade.** A preset may carry
+`taskResults: {suite, passed, total, date, firstCommandP50Ms?}`: how many real test
+tasks the whole setup passed (Proving Ground, in the test VM) and the frame → first
+command p50 over those runs. It belongs to the preset because it depends on every
+role together. Rules, applied by `SetupGrader.grade(preset:)`:
+
+| Evidence | Grade |
+|---|---|
+| Pass rate under 75% | C, reason "Passed N of M test tasks" |
+| 75% to under 90% | B at most |
+| 90% or more **and** measured first-command p50 under 1.5 s | A allowed |
+| 90% or more, latency unknown or over the limit | B (or C past 3 s) |
+| No task results, actor's latency and grounding both measured (`verified: true`) | B at most |
+| No task results, actor not measured | C, shown as "untested" |
+| `weak: true` | C, always |
+
+A readiness check (a user's own run) measures speed and clicks, not tasks. It can
+lift "untested" to B at most, and it cannot override failing task results. A bare
+setup (an edited preset, no preset at all) has no place to keep task results and is
+graded on catalog or measured numbers alone.
+
+Current evidence (update when a suite is rerun): Anthropic Fast 20 of 20, 2026-12-14,
+first command p50 0.89 s, p90 2.05 s (n=78 turns, 20 runs, about $0.50 total) → A.
+Local (Holo-3.1 9B) 0 of 10, 2026-12-14 (a rerun with a format fix is in progress)
+→ C, flagged experimental. Local Budget, OpenAI, Gemini Live: no task results.
+Budget: weak → C. The Local models' own numbers are real
+(`docs/benchmarks/local-models-2026-12-14.json`: Holo-3.1 9B first command p50
+0.90 s, 100% grounding at 1280 px on the synthetic set; Holo-3.1 4B 0.57 s,
+97.5%), and a test checks that, but a synthetic grounding set does not show a model
+can finish a task.
 
 ### Measured (readiness check, after Phase 3/4)
 
@@ -198,7 +223,7 @@ A result replaces the catalog estimate (hard rules still apply).
   explicitly.
 - All warnings listed under the grade; info notes in secondary text.
 - A "Run readiness check" button whenever the basis is "estimated" or the setup changed.
-- "untested" beside the grade whenever the actor was never measured.
+- "untested" beside the grade whenever the actor was never measured and the preset has no task results.
 - Preset warnings (e.g. Budget's "may be slow or inaccurate") shown on the preset itself.
 
 ## Model ID sources

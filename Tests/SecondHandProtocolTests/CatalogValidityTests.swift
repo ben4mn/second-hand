@@ -57,15 +57,59 @@ private let placeholderWords = ["todo", "tbd", "placeholder", "example", "lorem"
     #expect(ok.grade == .A && !ok.untested)
 }
 
-@Test func weakPresetIsCappedAtCEvenWithVerifiedModels() {
+@Test func weakPresetIsCappedAtCEvenWithVerifiedModelsAndAMeasurement() {
     let cat = testCatalog()
-    let weak = CatalogPreset(id: "weak", name: "Weak", summary: "s", setup: ModelSetup(actor: m("fast-a")), weak: true)
-    let r = SetupGrader.grade(preset: weak, catalog: cat)
-    #expect(r.grade == .C)
-    #expect(!r.untested)
-    // A measurement replaces the estimate and lifts the cap.
+    let weak = CatalogPreset(id: "weak", name: "Weak", summary: "s", setup: ModelSetup(actor: m("fast-a")), weak: true,
+                             taskResults: TaskResults(suite: "t", passed: 10, total: 10, date: "2026-12-14", firstCommandP50Ms: 800))
+    #expect(SetupGrader.grade(preset: weak, catalog: cat).grade == .C)
     let good = ReadinessCheckResult(setup: weak.setup, actorFirstTokenP50Ms: 500, frameToFirstCommandP50Ms: 900, groundingHits: 19, groundingTargets: 20)
-    #expect(SetupGrader.grade(preset: weak, catalog: cat, measured: good).grade == .A)
+    #expect(SetupGrader.grade(preset: weak, catalog: cat, measured: good).grade == .C)
+}
+
+private func preset(_ actor: String, _ tasks: TaskResults?) -> CatalogPreset {
+    CatalogPreset(id: "p", name: "P", summary: "s", setup: ModelSetup(actor: m(actor)), taskResults: tasks)
+}
+private func tasks(_ passed: Int, _ total: Int, ms: Int? = 900) -> TaskResults {
+    TaskResults(suite: "proving-ground", passed: passed, total: total, date: "2026-12-14", firstCommandP50Ms: ms)
+}
+
+@Test func taskEvidenceDecidesTheGrade() {
+    let cat = testCatalog()
+    // >= 90% with measured latency under the A limit: A, even if the model's own numbers are unverified.
+    #expect(SetupGrader.grade(preset: preset("unverified", tasks(20, 20)), catalog: cat).grade == .A)
+    #expect(SetupGrader.grade(preset: preset("fast-a", tasks(9, 10)), catalog: cat).grade == .A)
+    // 90%+ but latency unknown or too slow: B.
+    #expect(SetupGrader.grade(preset: preset("unverified", tasks(10, 10, ms: nil)), catalog: cat).grade == .B)
+    #expect(SetupGrader.grade(preset: preset("fast-a", tasks(10, 10, ms: 2000)), catalog: cat).grade == .B)
+    // 75-90%: B. Below 75%: C with the plain reason.
+    #expect(SetupGrader.grade(preset: preset("fast-a", tasks(8, 10)), catalog: cat).grade == .B)
+    let failing = SetupGrader.grade(preset: preset("fast-a", tasks(0, 10)), catalog: cat)
+    #expect(failing.grade == .C)
+    #expect(failing.warnings.first?.message == "Passed 0 of 10 test tasks")
+    #expect(SetupGrader.grade(preset: preset("fast-a", tasks(7, 10)), catalog: cat).grade == .C)
+}
+
+@Test func noTaskEvidenceCapsAtBOrC() {
+    let cat = testCatalog()
+    // Latency and grounding measured: B at most. Unmeasured: C and "untested".
+    let measured = SetupGrader.grade(preset: preset("fast-a", nil), catalog: cat)
+    #expect(measured.grade == .B && !measured.untested)
+    let untested = SetupGrader.grade(preset: preset("unverified", nil), catalog: cat)
+    #expect(untested.grade == .C && untested.untested)
+}
+
+@Test func readinessCheckLiftsUntestedToBAtMostAndCannotHideFailures() {
+    let cat = testCatalog()
+    let good = { (p: CatalogPreset) in
+        ReadinessCheckResult(setup: p.setup, actorFirstTokenP50Ms: 500, frameToFirstCommandP50Ms: 900, groundingHits: 20, groundingTargets: 20)
+    }
+    let none = preset("unverified", nil)
+    #expect(SetupGrader.grade(preset: none, catalog: cat, measured: good(none)).grade == .B)
+    let failing = preset("fast-a", tasks(0, 10))
+    let r = SetupGrader.grade(preset: failing, catalog: cat, measured: good(failing))
+    #expect(r.grade == .C && r.basis == .measured)
+    let passing = preset("fast-a", tasks(10, 10))
+    #expect(SetupGrader.grade(preset: passing, catalog: cat, measured: good(passing)).grade == .A)
 }
 
 @Test func untestedPresetNeverRecommendedAboveMeasuredOne() {
@@ -83,30 +127,44 @@ private let placeholderWords = ["todo", "tbd", "placeholder", "example", "lorem"
     #expect(r.untested)
 }
 
-@Test func everyUnmeasuredBundledPresetIsCappedAtC() throws {
+@Test func bundledPresetGrades() throws {
     let cat = try ModelCatalog.bundled()
+    func g(_ id: String) throws -> SetupReadiness { SetupGrader.grade(preset: try #require(cat.preset(id: id)), catalog: cat) }
+    #expect(try g("anthropic-fast").grade == .A)
+    // Local: fast and accurate on the synthetic set, but 0 of 10 real tasks passed.
+    let local = try g("local")
+    #expect(local.grade == .C)
+    #expect(local.warnings.contains { $0.message == "Passed 0 of 10 test tasks" })
+    #expect(try #require(cat.preset(id: "local")).warning?.contains("Experimental") == true)
+    // No task evidence yet: measured numbers cap at B, unmeasured cloud presets are C and untested.
+    #expect(try g("local-budget").grade == .B)
+    for id in ["openai", "gemini-live", "budget"] {
+        let r = try g(id)
+        #expect(r.grade >= .C && r.untested, "\(id)")
+    }
+    // Nothing claims A without real-task evidence of at least 90%.
     for p in cat.presets {
-        guard let actor = cat.model(p.setup.actor) else { continue }
-        let r = SetupGrader.grade(preset: p, catalog: cat)
-        if !actor.verified { #expect(r.grade >= .C, "\(p.id) must not exceed C while its actor is unmeasured") }
+        let rate = p.taskResults.map { Double($0.passed) / Double(max($0.total, 1)) }
+        if (rate ?? 0) < 0.9 { #expect(SetupGrader.grade(preset: p, catalog: cat).grade >= .B, "\(p.id) shows A without task evidence") }
     }
 }
 
-@Test func localPresetsAreGradeABackedByBenchmark() throws {
+@Test func localSyntheticBenchmarkBacksTheLocalNumbers() throws {
     let cat = try ModelCatalog.bundled()
     let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     let data = try Data(contentsOf: root.appending(path: "docs/benchmarks/local-models-2026-12-14.json"))
     let bench = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
     for id in ["local", "local-budget"] {
-        let p = try #require(cat.preset(id: id))
-        let actor = p.setup.actor
+        let actor = try #require(cat.preset(id: id)).setup.actor
         let entry = try #require(bench[actor.modelID] as? [String: Any], "\(actor.modelID) missing from the benchmark")
         let run = try #require(entry["actor_1280"] as? [String: Any])
         let latency = try #require((run["latency"] as? [String: Any])?["first_line_p50"] as? Double)
         let acc = try #require((run["acc_by_convention"] as? [String: Double])?.values.max())
         let t = ReadinessThresholds.standard
-        #expect(t.grade(frameToFirstCommandMs: latency * 1000 + SetupGrader.catalogOverheadMs, grounding: acc) == .A, "\(id) is not A by the measured numbers")
+        // The catalog numbers are real (speed and synthetic grounding)...
+        #expect(t.grade(frameToFirstCommandMs: latency * 1000 + SetupGrader.catalogOverheadMs, grounding: acc) == .A, "\(id)")
         #expect(cat.model(actor)?.verified == true)
-        #expect(SetupGrader.grade(preset: p, catalog: cat).grade == .A, "\(id)")
+        // ...but the synthetic set alone never earns the preset an A.
+        #expect(SetupGrader.grade(preset: try #require(cat.preset(id: id)), catalog: cat).grade >= .B, "\(id)")
     }
 }

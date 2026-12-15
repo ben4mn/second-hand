@@ -401,6 +401,7 @@
       "id": "anthropic-fast",
       "name": "Anthropic Fast",
       "summary": "Sonnet acts, Haiku watches and checks safety, Opus plans when needed.",
+      "taskResults": {"suite": "proving-ground", "passed": 20, "total": 20, "date": "2026-12-14", "firstCommandP50Ms": 890},
       "setup": {
         "actor": {
           "provider": "anthropic",
@@ -479,6 +480,7 @@
       "id": "local",
       "name": "Local (Ollama)",
       "summary": "Holo-3.1 9B acts on your own GPU, Gemma 4 E4B watches and checks safety. Nothing leaves your network.",
+      "taskResults": {"suite": "proving-ground", "passed": 0, "total": 10, "date": "2026-12-14", "firstCommandP50Ms": 900},
       "setup": {
         "actor": {
           "provider": "openAICompatible",
@@ -493,7 +495,7 @@
           "modelID": "gemma4:e4b"
         }
       },
-      "warning": "Needs an OpenAI-compatible Ollama server. Both models together need about 11 GB of VRAM; on a 10 GB card, use Holo-3.1 9B as the watcher too (98% at 0.43 s) so Ollama does not swap models."
+      "warning": "Experimental: passed 0 of 10 real test tasks so far (a rerun is in progress). Needs an OpenAI-compatible Ollama server. Both models together need about 11 GB of VRAM; on a 10 GB card, use Holo-3.1 9B as the watcher too (98% at 0.43 s) so Ollama does not swap models."
     },
     {
       "id": "local-budget",

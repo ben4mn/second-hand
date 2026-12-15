@@ -195,8 +195,8 @@ func grade(_ setup: ModelSetup, measured: ReadinessCheckResult? = nil) -> SetupR
 
 @Test func bundledPresetsGradeWell() throws {
     let cat = try ModelCatalog.bundled()
-    // Cloud models are unmeasured, so their presets read C ("untested") until the check runs.
+    // 20 of 20 real test tasks and measured first-command latency under 1.5 s: A.
     let fast = SetupGrader.grade(preset: try #require(cat.preset(id: "anthropic-fast")), catalog: cat)
-    #expect(fast.grade == .C && fast.untested)
-    #expect(fast.recommendedPresetID == "local")
+    #expect(fast.grade == .A && !fast.untested)
+    #expect(fast.recommendedPresetID == nil)
 }

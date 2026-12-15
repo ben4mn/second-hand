@@ -24,16 +24,26 @@ public struct ProviderCapabilities: Hashable, Sendable {
     public var maxImageLongSide: Int
     /// Provider supports prompt caching (keep the system prompt byte-stable).
     public var supportsPromptCaching: Bool
+    /// Set when the model answers in pixels of a picture its server resized
+    /// (`ModelCoordinateSpace.resizedPixels`). The agent maps pointer coordinates
+    /// against `modelPictureSize(for:)` instead of the size it sent.
+    public var modelImageResize: ImageResizeRule?
 
     public init(liveVideo: LiveVideo? = nil, liveAudioIn: Bool = false, audioOut: Bool = false,
                 preferredCoordinates: CoordinateSpace = .pixels, maxImageLongSide: Int = 1568,
-                supportsPromptCaching: Bool = false) {
+                supportsPromptCaching: Bool = false, modelImageResize: ImageResizeRule? = nil) {
         self.liveVideo = liveVideo
         self.liveAudioIn = liveAudioIn
         self.audioOut = audioOut
         self.preferredCoordinates = preferredCoordinates
         self.maxImageLongSide = maxImageLongSide
         self.supportsPromptCaching = supportsPromptCaching
+        self.modelImageResize = modelImageResize
+    }
+
+    /// The picture size the model's coordinates refer to, for a picture sent at `sent`.
+    public func modelPictureSize(for sent: CGSize) -> CGSize {
+        modelImageResize?.resized(sent) ?? sent
     }
 }
 
@@ -132,13 +142,19 @@ public struct AudioChunk: Hashable, Sendable {
 
 /// Token accounting for one turn.
 public struct TokenUsage: Hashable, Sendable {
+    /// Input tokens as the provider reports them (Anthropic: tokens after the last
+    /// cache breakpoint; OpenAI: all input tokens, cached ones included).
     public var inputTokens: Int
     public var outputTokens: Int
+    /// Input tokens read from the prompt cache.
     public var cachedInputTokens: Int
-    public init(inputTokens: Int = 0, outputTokens: Int = 0, cachedInputTokens: Int = 0) {
+    /// Input tokens written to the prompt cache (0 when the provider does not say).
+    public var cacheWriteInputTokens: Int
+    public init(inputTokens: Int = 0, outputTokens: Int = 0, cachedInputTokens: Int = 0, cacheWriteInputTokens: Int = 0) {
         self.inputTokens = inputTokens
         self.outputTokens = outputTokens
         self.cachedInputTokens = cachedInputTokens
+        self.cacheWriteInputTokens = cacheWriteInputTokens
     }
 }
 

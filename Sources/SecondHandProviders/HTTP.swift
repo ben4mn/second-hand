@@ -1,0 +1,169 @@
+import Foundation
+import SecondHandCore
+import SecondHandProtocol
+
+/// When and how often to retry a request that failed before any output arrived.
+public struct RetryPolicy: Hashable, Sendable {
+    /// Retries after the first attempt.
+    public var maxRetries: Int
+    /// First backoff, seconds; doubles each retry.
+    public var baseDelay: Double
+    /// Longest single wait, seconds (also caps `retry-after`).
+    public var maxDelay: Double
+    /// Random extra wait, 0...jitter × delay.
+    public var jitter: Double
+
+    public init(maxRetries: Int = 3, baseDelay: Double = 0.5, maxDelay: Double = 8, jitter: Double = 0.2) {
+        self.maxRetries = maxRetries
+        self.baseDelay = baseDelay
+        self.maxDelay = maxDelay
+        self.jitter = jitter
+    }
+
+    public static let none = RetryPolicy(maxRetries: 0)
+
+    /// Delay before retry number `attempt` (0-based), honoring a server `retry-after`.
+    public func delay(attempt: Int, retryAfter: Double?, random: Double = Double.random(in: 0...1)) -> Double {
+        if let r = retryAfter, r >= 0 { return min(r, maxDelay) }
+        let d = min(baseDelay * pow(2, Double(attempt)), maxDelay)
+        return d + d * jitter * random
+    }
+}
+
+/// Shared networking settings for provider sessions.
+public struct ProviderEnvironment: Sendable {
+    /// Base configuration for the session's `URLSession`. Tests add stub protocol classes.
+    public var configuration: URLSessionConfiguration
+    public var retry: RetryPolicy
+    /// Open the TLS/HTTP-2 connection at `start` with a cheap request, so the first
+    /// turn does not pay for the handshake.
+    public var prewarm: Bool
+    /// How the session waits between retries (injectable for tests).
+    public var sleep: @Sendable (Double) async throws -> Void
+
+    public init(configuration: URLSessionConfiguration = ProviderEnvironment.defaultConfiguration(),
+                retry: RetryPolicy = RetryPolicy(), prewarm: Bool = true,
+                sleep: @escaping @Sendable (Double) async throws -> Void = { try await Task.sleep(nanoseconds: UInt64(max(0, $0) * 1_000_000_000)) }) {
+        self.configuration = configuration
+        self.retry = retry
+        self.prewarm = prewarm
+        self.sleep = sleep
+    }
+
+    /// Ephemeral (no cookies or cache), HTTP/2-friendly settings.
+    public static func defaultConfiguration() -> URLSessionConfiguration {
+        let c = URLSessionConfiguration.ephemeral
+        c.timeoutIntervalForRequest = 60
+        c.timeoutIntervalForResource = 600
+        c.httpMaximumConnectionsPerHost = 4
+        c.waitsForConnectivity = false
+        c.requestCachePolicy = .reloadIgnoringLocalCacheData
+        c.urlCache = nil
+        c.httpCookieStorage = nil
+        c.httpShouldSetCookies = false
+        return c
+    }
+}
+
+/// Maps HTTP failures to `ModelError`, with any secret removed from the message.
+enum HTTPErrorMapper {
+    static func error(status: Int, body: Data, secrets: [String]) -> ModelError {
+        let detail = message(from: body)
+        let text = Redactor.redact("HTTP \(status)\(detail.map { ": \($0)" } ?? "")", secrets: secrets)
+        switch status {
+        case 401, 403: return ModelError(kind: .auth, message: text)
+        case 408: return ModelError(kind: .network, message: text, retryable: true)
+        case 429: return ModelError(kind: .rateLimited, message: text, retryable: true)
+        case 400, 404, 409, 413, 415, 422: return ModelError(kind: .invalidRequest, message: text)
+        case 500...599: return ModelError(kind: .provider, message: text, retryable: true)
+        default: return ModelError(kind: .provider, message: text)
+        }
+    }
+
+    /// Pulls `error.message` (or `message`, or `error` as text) out of a JSON error body.
+    static func message(from body: Data) -> String? {
+        guard !body.isEmpty else { return nil }
+        if let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
+            if let e = obj["error"] as? [String: Any] {
+                let type = (e["type"] as? String) ?? (e["code"] as? String) ?? (e["status"] as? String)
+                let msg = e["message"] as? String
+                return [type, msg].compactMap { $0 }.joined(separator: ": ")
+            }
+            if let m = obj["message"] as? String { return m }
+            if let e = obj["error"] as? String { return e }
+        }
+        let s = String(decoding: body.prefix(300), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return s.isEmpty ? nil : s
+    }
+
+    static func error(_ urlError: URLError, secrets: [String]) -> ModelError {
+        if urlError.code == .cancelled { return ModelError(kind: .cancelled, message: "Cancelled") }
+        let retryable: Set<URLError.Code> = [.timedOut, .networkConnectionLost, .cannotConnectToHost, .dnsLookupFailed, .cannotFindHost, .notConnectedToInternet]
+        return ModelError(kind: .network, message: Redactor.redact("Network error: \(urlError.localizedDescription)", secrets: secrets),
+                          retryable: retryable.contains(urlError.code))
+    }
+}
+
+/// Opens streaming HTTP requests with retry and backoff. Only failures before the
+/// response body starts are retried; once a stream is open, errors go to the caller.
+struct StreamingHTTPClient: Sendable {
+    let session: URLSession
+    let environment: ProviderEnvironment
+
+    init(environment: ProviderEnvironment) {
+        self.environment = environment
+        session = URLSession(configuration: environment.configuration)
+    }
+
+    /// Opens `request` and returns the body stream of a 2xx response.
+    /// Throws `ModelError` (never a raw error).
+    func open(_ request: URLRequest, secrets: [String]) async throws -> URLSession.AsyncBytes {
+        var attempt = 0
+        while true {
+            try checkCancelled()
+            let failure: ModelError
+            var retryAfter: Double?
+            do {
+                let (bytes, response) = try await session.bytes(for: request)
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                if (200..<300).contains(status) { return bytes }
+                var body = Data()
+                for try await b in bytes {
+                    body.append(b)
+                    if body.count >= 64 * 1024 { break }
+                }
+                failure = HTTPErrorMapper.error(status: status, body: body, secrets: secrets)
+                if let h = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "retry-after") {
+                    retryAfter = Double(h.trimmingCharacters(in: .whitespaces))
+                }
+            } catch let e as ModelError {
+                throw e
+            } catch let e as URLError {
+                failure = HTTPErrorMapper.error(e, secrets: secrets)
+            } catch is CancellationError {
+                throw ModelError(kind: .cancelled, message: "Cancelled")
+            } catch {
+                failure = ModelError(kind: .network, message: Redactor.redact("\(error)", secrets: secrets))
+            }
+            if failure.kind == .cancelled || Task.isCancelled { throw ModelError(kind: .cancelled, message: "Cancelled") }
+            guard failure.retryable, attempt < environment.retry.maxRetries else { throw failure }
+            let wait = environment.retry.delay(attempt: attempt, retryAfter: retryAfter)
+            Log.providers.info("retrying after \(failure.kind.rawValue, privacy: .public), attempt \(attempt + 1, privacy: .public), wait \(wait, privacy: .public)s")
+            do { try await environment.sleep(wait) } catch { throw ModelError(kind: .cancelled, message: "Cancelled") }
+            attempt += 1
+        }
+    }
+
+    /// Fire-and-forget HEAD to warm DNS, TLS and the HTTP/2 connection.
+    func prewarm(_ url: URL) {
+        var r = URLRequest(url: url)
+        r.httpMethod = "HEAD"
+        r.timeoutInterval = 10
+        let session = self.session
+        Task.detached(priority: .utility) { _ = try? await session.data(for: r) }
+    }
+
+    private func checkCancelled() throws {
+        if Task.isCancelled { throw ModelError(kind: .cancelled, message: "Cancelled") }
+    }
+}

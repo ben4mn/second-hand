@@ -1,0 +1,18 @@
+: OPENROUTER PROCESSING
+
+data: {"id":"gen-1","object":"chat.completion.chunk","created":1765000000,"model":"vendor/vision-model","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}
+
+data: {"id":"gen-1","object":"chat.completion.chunk","created":1765000000,"model":"vendor/vision-model","choices":[{"index":0,"delta":{"reasoning":"Looking at the button."},"finish_reason":null}]}
+
+data: {"id":"gen-1","object":"chat.completion.chunk","created":1765000000,"model":"vendor/vision-model","choices":[{"index":0,"delta":{"content":"frame 4\ncli"},"finish_reason":null}]}
+
+: keep-alive
+
+data: {"id":"gen-1","object":"chat.completion.chunk","created":1765000000,"model":"vendor/vision-model","choices":[{"index":0,"delta":{"content":"ck 500,300\n"},"finish_reason":null}]}
+
+data: {"id":"gen-1","object":"chat.completion.chunk","created":1765000000,"model":"vendor/vision-model","choices":[{"index":0,"delta":{"content":"done"},"finish_reason":"stop"}]}
+
+data: {"id":"gen-1","object":"chat.completion.chunk","created":1765000000,"model":"vendor/vision-model","choices":[],"usage":{"prompt_tokens":900,"completion_tokens":12,"total_tokens":912,"prompt_tokens_details":{"cached_tokens":512}}}
+
+data: [DONE]
+

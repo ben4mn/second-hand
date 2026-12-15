@@ -25,7 +25,24 @@ which job it does. Where each role runs and what it costs: docs/agent-loop.md.
 `ModelCatalog` = `models` + `presets`, JSON. Model entry fields: `provider`,
 `modelID`, `displayName`, `vision`, `liveVideo`, `liveAudio`, `streaming`,
 `firstTokenMs` (typical, nullable), `grounding` (`A`/`B`/`C`, nullable),
-`recommendedRoles`, `cost` (`low`/`medium`/`high`), `notes`, `verified`.
+`recommendedRoles`, `cost` (`low`/`medium`/`high`), `notes`, `verified`, and
+optional:
+
+- `coordinateSpace`: what the model actually answers in. `pixels` (of the picture
+  sent), `norm1000` (0-1000, x first) or `resizedPixels` (pixels of the picture
+  after the model's server resized it). Measured per model: Qwen3-VL, Holo-3.1 and
+  GUI-Owl answer in 0-1000 even when asked for pixels; Qwen2.5-VL-based models
+  (Qwen2.5-VL, UI-TARS-1.5, Holo1.5) answer in Ollama's resized picture.
+- `imageResize` (`factor`, `minPixels`, `maxPixels`): the resize rule for
+  `resizedPixels` (default: Qwen2.5-VL smart resize, factor 28, min 1024x28x28).
+  The agent maps clicks against the resized size and frame labels state it.
+- `maxImageLongSide`: largest picture side worth sending.
+- `liveOnly`: reachable only through a realtime session.
+- `extraParams`: extra top-level request parameters merged into every request
+  (they override the client's), e.g. `{"reasoning_effort": "none"}` for Gemma 4 on
+  Ollama, which otherwise spends its budget thinking and returns nothing.
+
+The provider factory uses these over the provider defaults.
 
 **Every number is unverified** (`verified: false`) until SecondHandBench measures
 it; the bench will update the bundled file.
@@ -46,12 +63,82 @@ must say so (do not silently fall back).
 | Preset | Actor | Watcher / safety | Planner | Note |
 |---|---|---|---|---|
 | Anthropic Fast | `claude-sonnet-5-5` | `claude-haiku-5-5` | `claude-opus-5-5` | Default recommendation. |
-| Gemini Live | `gemini-live-latest` (placeholder) | `gemini-flash-latest` | (actor) | Live video + audio. |
-| OpenAI | `gpt-5` (placeholder) | `gpt-5-mini` (placeholder) | (actor) | |
-| Budget | `gemini-flash-latest` for every role | | | Flagged "may be slow or inaccurate". |
+| Gemini Live | `gemini-4-live` | `gemini-3.5-flash-lite` | (actor) | Live API only (`liveOnly`); needs the live session, not built yet. |
+| OpenAI | `gpt-6.1-terra` | `gpt-6-luna` | `gpt-6.3-astra` | |
+| Budget | `gemini-3.5-flash-lite` for every role | | | Flagged "may be slow or inaccurate". |
 
-Placeholder ids must be replaced with the providers' current ids (override file or
-catalog PR) before release.
+| Local (Ollama) | `Holo-3.1-9B` | `gemma4:e4b` | (actor) | Measured. About 11 GB VRAM for both; on a 10 GB card use Holo-3.1-9B as watcher too. |
+| Local Budget (Ollama) | `Holo-3.1-4B` for every role | | | Measured. About 4 GB VRAM. |
+
+Also in the catalog: `claude-fable-5-2` (planner, high cost) and `gemini-4-hydrogen`
+(turn-based Gemini actor while the live session does not exist).
+
+### Anthropic live measurement (2026-12-14, n=small)
+
+`liveAnthropic` with `SH_LIVE_ANTHROPIC_MODELS=claude-sonnet-5-5,claude-haiku-5-5
+SH_LIVE_RUNS=5`: a fresh session per call, the action-language prompt, one 640x400
+synthetic picture with a blue OK button, `effort: low`, from a home connection.
+
+| Model | First token p50 | First command p50 | Hits |
+|---|---|---|---|
+| `claude-sonnet-5-5` | 502 ms | 580 ms | 5/5 |
+| `claude-haiku-5-5` | 505 ms | 511 ms | 5/5 |
+
+Five calls on one easy target: this sets `firstTokenMs`, not the grounding tier, and
+the entries stay `verified: false` until the proving ground measures grounding.
+
+### Local models (measured 2026-12-14)
+
+Ollama on an RTX 3080, synthetic grounding set, n = 40 (raw data and method:
+docs/benchmarks/). These entries are `verified: true`; `firstTokenMs` is the
+measured TTFT p50 at the entry's picture size.
+
+| Model (Ollama tag) | Space | First command p50 | Grounding | Watcher | VRAM | Role |
+|---|---|---|---|---|---|---|
+| `hf.co/mradermacher/Holo-3.1-9B-GGUF:Q4_K_M` | norm1000 | 0.90 s @1280 (0.53 s @768) | 100% (98% @768) | 98% @ 0.43 s | 6.1 GB | actor (Local) |
+| `hf.co/mradermacher/Holo-3.1-4B-GGUF:Q4_K_M` | norm1000 | 0.57 s @1280 | 98% (70% @768) | 98% @ 0.35 s | 3.6 GB | actor (Local Budget) |
+| `qwen3-vl:8b-instruct` | norm1000 | 0.94 s | 92% | 98% | 6.9 GB | borderline actor |
+| `qwen3-vl:4b-instruct` | norm1000 | 0.57 s | 92% | 95% | 4.5 GB | borderline actor |
+| `hf.co/mradermacher/GUI-Owl-1.5-8B-Instruct-GGUF:Q4_K_M` | norm1000 | 0.96 s | 95% | 98% | 6.5 GB | actor |
+| `qwen2.5vl:7b` | resizedPixels | 0.91 s @1280 | 92% | 100% | 6.6 GB | actor |
+| `gemma4:e4b` | norm1000 | (cannot ground) | 10-18% | 98% @ 0.16 s | 4.8 GB | watcher (Local); `reasoning_effort: none` |
+| `gemma4:12b` | norm1000 | (cannot ground) | 10-20% | 95% @ 0.28 s | 8.1 GB | watcher; `reasoning_effort: none` |
+| `minicpm-v:8b` | norm1000 | (cannot ground) | 8% | 95% @ 0.30 s | 5.5 GB | watcher |
+| `qwen3-vl:2b-instruct` | norm1000 | 0.44 s | 57-65% | 95% @ 0.42 s | 3.0 GB | watcher |
+
+Picture size: 768 px only helps Holo-3.1 (fewer tokens, faster) and the Gemma
+watchers. Qwen3-VL, GUI-Owl and Qwen2.5-VL cost the same at 768 because Ollama
+resizes to a fixed token budget, and Holo-3.1-4B loses accuracy, so actors are set to
+1280. UI-TARS-1.5 (88%) and Holo1.5 (80%) need their own prompt templates and are not
+in the catalog; Gemma 3 cannot ground or watch fast enough.
+
+### Model IDs and sources (checked 2026-12-14)
+
+The IDs below were read from each provider's current model list. **Latency
+(`firstTokenMs`) and grounding tiers are estimates, not measurements**: every entry
+stays `verified: false` until the readiness check or SecondHandBench measures it.
+Provider latency classes (Fast, Fastest, Moderate) are quoted in the notes.
+
+| Provider | IDs | Source |
+|---|---|---|
+| Anthropic | `claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5` (all vision) | https://platform.claude.com/docs/en/about-claude/models/overview |
+| OpenAI | `gpt-6.3-astra` (flagship), `gpt-6.2-sol`, `gpt-6.1-terra` (fast, visual reasoning), `gpt-6-luna` (most efficient); all text + image, Responses API | https://developers.openai.com/api/docs/models |
+| Gemini | `gemini-4-carbon`, `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-4-live` (Live API, WebSocket only), `gemini-3.8-flash`, `gemini-3.5-flash-lite` | https://aistudio.google.com/docs/models |
+
+API details the clients follow:
+
+- Anthropic Messages streaming, `anthropic-version: 2026-10-21`, `output_config.effort`,
+  `cache_control` breakpoints: https://platform.claude.com/docs/en/api/versioning,
+  https://platform.claude.com/docs/en/build-with-claude/streaming,
+  https://platform.claude.com/docs/en/build-with-claude/effort,
+  https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+- OpenAI Responses streaming events and prompt caching:
+  https://developers.openai.com/api/docs/guides/streaming-responses,
+  https://developers.openai.com/api/docs/guides/prompt-caching
+- Gemini runs through its OpenAI-compatible endpoint
+  (`https://generativelanguage.googleapis.com/v1beta/openai/`, Bearer key, streaming,
+  `image_url` data URIs): https://aistudio.google.com/docs/openai. A native Gemini
+  client and the Live API session are later work.
 
 ## Readiness grade
 

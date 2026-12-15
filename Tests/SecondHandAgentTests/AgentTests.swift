@@ -41,7 +41,7 @@ import Testing
     #expect(AgentState.idle.next(on: .userInterrupted(.mouse)) == nil)
 }
 
-@Test func loopPublishesStateChanges() async {
+@Test(.timeLimit(.minutes(1))) func loopPublishesStateChanges() async {
     let loop = AgentLoop(dependencies: AgentDependencies(
         frames: FakeFrameSource(), executor: RecordingExecutor(), overlay: RecordingOverlay(),
         model: ScriptedModelSession(turns: []), safety: AllowAllPolicy()))
@@ -57,21 +57,26 @@ import Testing
     #expect(seen == [.thinking, .idle])
 }
 
-@Test func latencyPercentiles() async {
-    let r = LatencyRecorder()
+@Test(.timeLimit(.minutes(1))) func latencyPercentiles() async {
+    let r = AgentLatency()
     for ms in [10, 20, 30, 40, 100] {
-        await r.record(LatencySample(stage: .commandToExecuted, nanoseconds: UInt64(ms) * 1_000_000))
+        r.record(LatencySample(stage: .commandToExecuted, nanoseconds: UInt64(ms) * 1_000_000))
     }
-    #expect(await r.percentile(50, of: .commandToExecuted) == 30)
-    #expect(await r.percentile(95, of: .commandToExecuted) == 100)
-    #expect(await r.percentile(50, of: .actionToSettle) == nil)
+    #expect(r.percentile(50, of: .commandToExecuted) == 30)
+    #expect(r.percentile(95, of: .commandToExecuted) == 100)
+    #expect(r.percentile(50, of: .actionToSettle) == nil)
+    #expect(r.recorder.summary("commandToExecuted")?.count == 5, "backed by Core's LatencyRecorder")
+    #expect(r.all().count == 5)
+    #expect(AgentLatency.percentile(50, [3, 1, 2]) == 2)
+    r.reset()
+    #expect(r.all().isEmpty && r.recorder.stageNames.isEmpty)
     let s = LatencySample(stage: .captureToEncoded, from: MonotonicInstant(nanoseconds: 5), to: MonotonicInstant(nanoseconds: 2))
     #expect(s.nanoseconds == 0)
 }
 
 // MARK: - Fakes
 
-@Test func fakeFrameSourceBehaves() async throws {
+@Test(.timeLimit(.minutes(1))) func fakeFrameSourceBehaves() async throws {
     let src = FakeFrameSource()
     let stream = src.frames
     src.push(FakeFrameSource.makeFrame(1))
@@ -99,7 +104,7 @@ import Testing
     src.stop()
 }
 
-@Test func recordingExecutorSimulatesInterrupt() async {
+@Test(.timeLimit(.minutes(1))) func recordingExecutorSimulatesInterrupt() async {
     let ex = RecordingExecutor()
     let mapper = CoordinateMapper(geometry: FakeFrameSource.makeFrame(1).geometry, pictureSize: CGSize(width: 1440, height: 900))
     let click = ParsedCommand(seq: 1, frame: FrameID(1), sourceLine: "click", command: .click(at: nil, button: .left, count: 1))
@@ -120,7 +125,7 @@ import Testing
 
 // MARK: - End to end: model stream -> parser -> executor
 
-@Test func streamingPipelineExecutesBeforeTurnEnds() async throws {
+@Test(.timeLimit(.minutes(1))) func streamingPipelineExecutesBeforeTurnEnds() async throws {
     let script = """
     I'll open the File menu and type the name.
     frame 1
@@ -188,7 +193,7 @@ import Testing
     await session.close()
 }
 
-@Test func scriptedSessionInterrupt() async throws {
+@Test(.timeLimit(.minutes(1))) func scriptedSessionInterrupt() async throws {
     let session = ScriptedModelSession(turns: [ScriptStep.chunked("click 1,1\n", size: 1, delay: .milliseconds(50))])
     try await session.start(SessionConfig(systemPrompt: "", modelID: "m", apiKey: APIKeyReference(keychainAccount: "k")))
     try await session.send(TurnInput())

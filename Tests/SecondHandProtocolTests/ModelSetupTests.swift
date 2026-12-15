@@ -35,7 +35,7 @@ let haiku = ModelChoice(provider: .anthropic, modelID: "claude-haiku-5-5")
     #expect(fast.planner?.modelID == "claude-opus-5-5")
     #expect(fast.watcher == haiku && fast.safety == haiku)
     #expect(cat.preset(id: "budget")?.warning?.contains("slow or inaccurate") == true)
-    #expect(cat.models.allSatisfy { !$0.verified }, "numbers stay unverified until the bench measures them")
+    #expect(cat.models.filter { $0.provider != .openAICompatible }.allSatisfy { !$0.verified }, "cloud numbers stay unverified until the bench measures them; local entries are measured")
 }
 
 @Test func overrideMergesByKey() throws {

@@ -1,0 +1,4 @@
+data: {"id":"gen-2","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"frame 1\n"},"finish_reason":null}]}
+
+data: {"error":{"code":429,"message":"Rate limited upstream"}}
+

@@ -36,7 +36,7 @@ let package = Package(
         .testTarget(name: "SecondHandProtocolTests", dependencies: ["SecondHandProtocol"]),
         .testTarget(name: "SecondHandCaptureTests", dependencies: ["SecondHandCapture"]),
         .testTarget(name: "SecondHandInputTests", dependencies: ["SecondHandInput"]),
-        .testTarget(name: "SecondHandProvidersTests", dependencies: ["SecondHandProviders"]),
+        .testTarget(name: "SecondHandProvidersTests", dependencies: ["SecondHandProviders"], resources: [.copy("Fixtures")]),
         .testTarget(name: "SecondHandSafetyTests", dependencies: ["SecondHandSafety"]),
         .testTarget(name: "SecondHandAgentTests", dependencies: ["SecondHandAgent", "SecondHandTesting"]),
         .testTarget(name: "SecondHandBenchTests", dependencies: ["SecondHandBench"]),

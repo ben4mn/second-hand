@@ -1,0 +1,15 @@
+retry: abc
+id: 5
+event:
+data: {not json
+
+garbage line without a colon
+:comment only
+
+data: {"choices":[{"index":0,"delta":{"content":"click 10,"},"finish_reason":null}]}
+data: 
+
+data: {"choices":[{"index":0,"delta":{"content":"20\n"},"finish_reason":"stop"}]}
+
+data:[DONE]
+

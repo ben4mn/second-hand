@@ -76,7 +76,8 @@ that you pick and pay for with your own key. Your choice changes how it feels.
 - **The one we suggest:** Claude Sonnet does the work and Claude Haiku checks it, with
   a key from Anthropic. It usually takes about a second from seeing your screen to its
   first move. That's one tick of the second hand.
-- **Also works with:** models from OpenAI and Google, with your own key.
+- **Built in, not yet tested:** Models from OpenAI and Google, with your own key. We
+  haven't run our test tasks on them yet.
 - **Private, but experimental:** you can run a model on your own computer with a gaming
   graphics card, and your screen stays on your own machines. It isn't reliable at whole
   tasks yet, so don't count on it for real work.

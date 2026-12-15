@@ -94,9 +94,17 @@ public protocol ActionExecutor: AnyObject, Sendable {
     /// anything queued. Safe to call at any time, repeatedly.
     func abortAll(reason: String) async
 
+    /// `abortAll`, and refuses every later command for good. Once this returns, nothing
+    /// but releases can be posted, even by a command that was already on its way.
+    func shutOff(reason: String) async
+
     /// Real user input detected while the agent is in control. Single stream for the
     /// executor's lifetime.
     var userInterrupts: AsyncStream<UserInterrupt> { get }
+}
+
+extension ActionExecutor {
+    public func shutOff(reason: String) async { await abortAll(reason: reason) }
 }
 
 /// Draws teaching and pointing marks on a click-through overlay. Never clicks.

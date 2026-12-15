@@ -20,6 +20,8 @@
 #                         --model-tunnel: reach an OpenAI-compatible server on
 #                         $SH_OLLAMA_SSH_HOST (user@host, required)'s 127.0.0.1:11434 (Ollama) from the VM at
 #                         127.0.0.1:11435 over SSH tunnels (VM -> VM host -> host); no ports open.
+#                         --stop-at <phase> (planner|actor|typing|watcher, repeatable): instead of
+#                         the scenarios, send SIGINT in that phase and time the stop.
 # Options: --keep (leave the clone for debugging; delete with `tart delete`)
 #          --no-regrant (skip per-run TCC grants; tests the golden pre-grants)
 # In the VM the command runs as admin with $RESULTS (write files there) and
@@ -30,7 +32,7 @@ root="$(cd "$here/../.." && pwd)"
 . "$here/common.sh"
 
 apps=(); cmd=""; keep=""; noregrant=""; pg=""; seeds=(); livetests=""; suites=()
-agent=""; setup=""; scenarios=(); classic=""; baseurl=""; maxturns=""; tunnel=""
+agent=""; setup=""; scenarios=(); classic=""; baseurl=""; maxturns=""; tunnel=""; stops=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --app) apps+=("${2%/}"); shift 2 ;;
@@ -53,11 +55,12 @@ while [ $# -gt 0 ]; do
     --classic) classic=1; shift ;;
     --base-url) baseurl="$2"; shift 2 ;;
     --max-turns) maxturns="$2"; shift 2 ;;
+    --stop-at) stops+=("$2"); shift 2 ;;   # planner, actor, typing or watcher
     --model-tunnel)
       tunnel="${SH_OLLAMA_SSH_HOST:-}"
       [ -n "$tunnel" ] || die "--model-tunnel needs SH_OLLAMA_SSH_HOST=user@host (the machine running Ollama)"
       shift ;;
-    -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
     *) die "unknown arg $1" ;;
   esac
 done
@@ -130,6 +133,9 @@ if [ -n "$agent" ]; then
   [ -z "$tunnel" ] || [ -n "$baseurl" ] || baseurl="http://127.0.0.1:$tport/v1"
   cmd="SCENARIOS='${scenarios[*]}' SEEDS='${seeds[*]}' SETUP='$guestsetup' CLASSIC='$classic' BASE_URL='$baseurl' MAX_TURNS='$maxturns' REACTION_TRIALS='${REACTION_TRIALS:-5}' GROUNDING_TRIALS='${GROUNDING_TRIALS:-3}'
 $(cat "$here/e2e/agent.sh")"
+  # Stop test instead of the scenarios: SIGINT in each phase, timed.
+  [ ${#stops[@]} -eq 0 ] || cmd="STOP_PHASES='${stops[*]}' SETUP='$guestsetup' BASE_URL='$baseurl'
+$(cat "$here/e2e/stop.sh")"
 fi
 [ -n "$cmd" ] || die "need --cmd, --cmd-file, --smoke, --proving-ground, --live-tests or --agent"
 
@@ -200,5 +206,9 @@ if [ -n "$secret" ]; then
   fi
   secret=""
 fi
-if [ -n "$agent" ] && [ -d "$out/agent" ]; then python3 "$here/e2e/agent-summary.py" "$out" || true; fi
+if [ ${#stops[@]} -gt 0 ]; then
+  python3 "$here/e2e/stop-summary.py" "$out" || rc=${rc/#0/1}
+elif [ -n "$agent" ] && [ -d "$out/agent" ]; then
+  python3 "$here/e2e/agent-summary.py" "$out" || true
+fi
 exit $rc

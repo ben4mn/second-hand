@@ -241,7 +241,8 @@ public actor Session {
             w.resume(returning: .stop)
         }
         guard let loop else { return }
-        await hands?.abortAll(reason: "stopped")
+        // First, and for good: nothing can be typed or clicked once this returns.
+        await hands?.shutOff(reason: "stopped")
         await loop.stop()
         // `AgentLoop.run` resets its stop flag when it starts. If the stop landed just
         // before that, stop it again once it is running.

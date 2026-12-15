@@ -99,6 +99,10 @@ and sent as `NAME=value` on stdin: `run-e2e.sh` → `host-run.sh` (`SECRETS_STDI
 It is never an argument, a file or a log line, and `run-e2e.sh` greps the returned
 results for it (fails and deletes them if found). The clone is deleted after the run.
 
+**Stopping.** `--stop-at planner|actor|typing|watcher` (repeatable) sends SIGINT to a
+real run in that phase and reports the time to exit, plus any input Proving Ground
+received after the signal. It fails at 5 s or if input arrives after the exit.
+
 **Local models.** `--model-tunnel` needs `SH_OLLAMA_SSH_HOST=user@host`, the SSH
 login of the machine running Ollama (set it in your shell; there is no default, and
 it does not belong in the repo). It starts a throwaway ssh-agent with this

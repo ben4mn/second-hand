@@ -1,0 +1,188 @@
+import ApplicationServices
+import CoreGraphics
+import Foundation
+
+/// Parsed `secondhand` command line.
+public enum CLICommand: Hashable, Sendable {
+    case run(RunArguments)
+    case checkSetup(CheckArguments)
+    case permissions
+    case help
+}
+
+/// What to do when the agent asks for a confirmation and nobody is there to answer.
+public enum ConfirmAnswer: String, Hashable, Sendable {
+    case deny, approve
+}
+
+public struct RunArguments: Hashable, Sendable {
+    public var task: String
+    public var setup: String
+    public var maxTurns: Int?
+    public var timeoutSeconds: Double?
+    public var classic = false
+    public var latencyJSON: String?
+    public var audit: String?
+    public var baseURL: String?
+    public var runAnyway = false
+    public var showOverlay = true
+    public var onConfirm: ConfirmAnswer = .deny
+    public var quiet = false
+
+    public init(task: String, setup: String) {
+        self.task = task
+        self.setup = setup
+    }
+}
+
+public struct CheckArguments: Hashable, Sendable {
+    public var setup: String
+    /// Run the synthetic readiness probes against the real model (needs a key).
+    public var measure = false
+    public var baseURL: String?
+
+    public init(setup: String) { self.setup = setup }
+}
+
+public struct CLIUsageError: Error, Hashable, Sendable, CustomStringConvertible {
+    public var message: String
+    public init(_ message: String) { self.message = message }
+    public var description: String { message }
+}
+
+public enum CLIParser {
+    /// Exit code for bad arguments (sysexits EX_USAGE), apart from the run outcomes 0...4.
+    public static let usageExitCode: Int32 = 64
+
+    public static let usage = """
+    Usage:
+      secondhand run "<task>" --setup <preset|path.json> [--max-turns N] [--timeout seconds]
+                     [--classic] [--latency-json out.json] [--audit out.jsonl] [--base-url URL]
+                     [--run-anyway] [--no-overlay] [--on-confirm deny|approve] [--quiet]
+      secondhand check-setup <preset|path.json> [--measure] [--base-url URL]
+      secondhand permissions
+
+    Keys come from ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY and
+    SH_OPENAI_COMPAT_API_KEY, or else the Keychain (the app's Settings).
+
+    Exit codes (run): 0 done, 1 failed, 2 timeout, 3 stopped by user, 4 setup grade F.
+    """
+
+    /// Parses arguments without the program name.
+    public static func parse(_ args: [String]) throws(CLIUsageError) -> CLICommand {
+        guard let verb = args.first else { return .help }
+        var rest = Array(args.dropFirst())
+        switch verb {
+        case "help", "-h", "--help":
+            return .help
+        case "permissions":
+            guard rest.isEmpty else { throw CLIUsageError("permissions takes no arguments") }
+            return .permissions
+        case "check-setup":
+            var positional: [String] = []
+            var check = CheckArguments(setup: "")
+            while !rest.isEmpty {
+                let a = rest.removeFirst()
+                switch a {
+                case "--measure": check.measure = true
+                case "--base-url": check.baseURL = try value(a, &rest)
+                case "--setup": positional.append(try value(a, &rest))
+                default:
+                    if a.hasPrefix("--") { throw CLIUsageError("Unknown option \(a)") }
+                    positional.append(a)
+                }
+            }
+            guard positional.count == 1 else { throw CLIUsageError("check-setup needs exactly one preset or setup file") }
+            check.setup = positional[0]
+            return .checkSetup(check)
+        case "run":
+            var task: String?
+            var setup: String?
+            var run = RunArguments(task: "", setup: "")
+            while !rest.isEmpty {
+                let a = rest.removeFirst()
+                switch a {
+                case "--setup": setup = try value(a, &rest)
+                case "--max-turns":
+                    let v = try value(a, &rest)
+                    guard let n = Int(v), n > 0 else { throw CLIUsageError("--max-turns needs a positive whole number, got \(v)") }
+                    run.maxTurns = n
+                case "--timeout":
+                    let v = try value(a, &rest)
+                    guard let s = Double(v), s > 0, s.isFinite else { throw CLIUsageError("--timeout needs a positive number of seconds, got \(v)") }
+                    run.timeoutSeconds = s
+                case "--classic": run.classic = true
+                case "--latency-json": run.latencyJSON = try value(a, &rest)
+                case "--audit": run.audit = try value(a, &rest)
+                case "--base-url":
+                    let v = try value(a, &rest)
+                    guard let u = URL(string: v), u.scheme == "http" || u.scheme == "https", u.host() != nil else {
+                        throw CLIUsageError("--base-url needs an http(s) URL, got \(v)")
+                    }
+                    run.baseURL = v
+                case "--run-anyway": run.runAnyway = true
+                case "--no-overlay": run.showOverlay = false
+                case "--quiet", "-q": run.quiet = true
+                case "--on-confirm":
+                    let v = try value(a, &rest)
+                    guard let c = ConfirmAnswer(rawValue: v) else { throw CLIUsageError("--on-confirm is deny or approve, got \(v)") }
+                    run.onConfirm = c
+                case "--":
+                    if task == nil, !rest.isEmpty { task = rest.removeFirst() }
+                default:
+                    if a.hasPrefix("--") { throw CLIUsageError("Unknown option \(a)") }
+                    guard task == nil else { throw CLIUsageError("Only one task: put it in quotes") }
+                    task = a
+                }
+            }
+            guard let task, !task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw CLIUsageError("run needs a task in quotes") }
+            guard let setup else { throw CLIUsageError("run needs --setup <preset|path.json>") }
+            run.task = task
+            run.setup = setup
+            return .run(run)
+        default:
+            throw CLIUsageError("Unknown command \(verb)")
+        }
+    }
+
+    private static func value(_ flag: String, _ rest: inout [String]) throws(CLIUsageError) -> String {
+        guard let v = rest.first, !v.hasPrefix("--") else { throw CLIUsageError("\(flag) needs a value") }
+        rest.removeFirst()
+        return v
+    }
+}
+
+// MARK: - Permissions
+
+/// TCC status as this process sees it.
+public struct PermissionReport: Hashable, Sendable {
+    public var screenRecording: Bool
+    public var accessibility: Bool
+    public var postEvents: Bool
+    public var inputMonitoring: Bool
+
+    public init(screenRecording: Bool, accessibility: Bool, postEvents: Bool, inputMonitoring: Bool) {
+        self.screenRecording = screenRecording
+        self.accessibility = accessibility
+        self.postEvents = postEvents
+        self.inputMonitoring = inputMonitoring
+    }
+
+    public static func current() -> PermissionReport {
+        PermissionReport(screenRecording: CGPreflightScreenCaptureAccess(), accessibility: AXIsProcessTrusted(),
+                         postEvents: CGPreflightPostEventAccess(), inputMonitoring: CGPreflightListenEventAccess())
+    }
+
+    /// Everything a run needs.
+    public var allGranted: Bool { screenRecording && accessibility && postEvents && inputMonitoring }
+
+    public var lines: [String] {
+        func mark(_ b: Bool) -> String { b ? "granted" : "MISSING" }
+        return [
+            "Screen Recording   \(mark(screenRecording))   (see the screen)",
+            "Accessibility      \(mark(accessibility))   (read controls, drive input)",
+            "Post events        \(mark(postEvents))   (send synthetic mouse and keyboard)",
+            "Input Monitoring   \(mark(inputMonitoring))   (notice the user taking over)",
+        ]
+    }
+}

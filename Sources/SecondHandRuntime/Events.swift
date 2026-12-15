@@ -1,0 +1,116 @@
+import SecondHandAgent
+import SecondHandCore
+import SecondHandProtocol
+
+/// What the session is waiting on the user for.
+public enum SessionPrompt: Hashable, Sendable {
+    /// A safety confirmation or a `confirm` command: Allow / Deny.
+    case confirm(String)
+    /// An `ask` command: the user types an answer.
+    case question(String)
+}
+
+/// Why a session paused.
+public enum PauseInfo: Hashable, Sendable {
+    /// Real user input took over (mouse or keyboard).
+    case userTookOver(UserInterrupt.Kind)
+    /// `Session.pause()` was called (for example the HUD's pause button).
+    case requested
+    /// The loop paused on an error (provider failure, turn limit).
+    case error(String)
+}
+
+/// How a session ended. Maps one to one onto the CLI's exit codes.
+public enum SessionOutcome: Hashable, Sendable {
+    /// `done` ran. `verified` is the watcher's verdict when one was given.
+    case done(summary: String, verified: Bool?)
+    /// Setup, permission, provider or loop error.
+    case failed(String)
+    /// The run took longer than its timeout and was stopped.
+    case timedOut
+    /// Stopped by the user: Stop button, double Escape, or taking over with no one to resume.
+    case stopped
+    /// Grade F setup without "Run anyway".
+    case blockedByReadiness(String)
+
+    /// Process exit code for the CLI: 0 done, 1 failed, 2 timeout, 3 stopped by user, 4 setup grade F.
+    public var exitCode: Int32 {
+        switch self {
+        case .done: 0
+        case .failed: 1
+        case .timedOut: 2
+        case .stopped: 3
+        case .blockedByReadiness: 4
+        }
+    }
+
+    /// One line for logs and the HUD.
+    public var summary: String {
+        switch self {
+        case .done(let s, let v):
+            let text = s.isEmpty ? "Done" : "Done: \(s)"
+            return v == false ? "\(text) (not verified)" : text
+        case .failed(let m): return "Failed: \(m)"
+        case .timedOut: return "Timed out"
+        case .stopped: return "Stopped"
+        case .blockedByReadiness(let r): return "Blocked: \(r)"
+        }
+    }
+}
+
+/// Everything a UI (or the CLI) needs to follow a session. Delivered in order on
+/// `Session.events`; `.finished` is always the last event.
+public enum SessionEvent: Hashable, Sendable {
+    /// The setup's grade and whether the task may start. First event of every run.
+    case readiness(SetupReadiness, StartDecision)
+    /// Building capture, input and model sessions.
+    case preparing
+    /// Components are up and the task was handed to the agent loop.
+    case started(task: String)
+    /// Agent loop state change.
+    case state(AgentState)
+    case turnStarted(Int)
+    case thought(String)
+    case say(String)
+    /// An input or overlay command is about to run.
+    case command(ParsedCommand)
+    case receipt(Receipt)
+    /// The agent waits for the user (confirmation or question).
+    case prompt(SessionPrompt)
+    case paused(PauseInfo)
+    case resumed
+    case warning(String)
+    case plan(String)
+    case watcher(String)
+    /// Latency summaries after each turn (and once more at the end).
+    case latency([StageSummary])
+    /// Teardown finished. `issues` lists components that threw while shutting down.
+    case teardown(issues: [String])
+    case finished(SessionOutcome)
+}
+
+extension SessionEvent {
+    /// Short tag, for tests and logs.
+    public var tag: String {
+        switch self {
+        case .readiness: "readiness"
+        case .preparing: "preparing"
+        case .started: "started"
+        case .state: "state"
+        case .turnStarted: "turnStarted"
+        case .thought: "thought"
+        case .say: "say"
+        case .command: "command"
+        case .receipt: "receipt"
+        case .prompt: "prompt"
+        case .paused: "paused"
+        case .resumed: "resumed"
+        case .warning: "warning"
+        case .plan: "plan"
+        case .watcher: "watcher"
+        case .latency: "latency"
+        case .teardown: "teardown"
+        case .finished: "finished"
+        }
+    }
+}

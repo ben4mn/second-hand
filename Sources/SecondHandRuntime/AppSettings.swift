@@ -1,0 +1,212 @@
+import Foundation
+import SecondHandCore
+import SecondHandProtocol
+import SecondHandProviders
+
+/// A global shortcut: a virtual key code plus modifiers. Default ⌥Space.
+public struct HotkeySpec: Codable, Hashable, Sendable {
+    /// macOS virtual key code (`kVK_*`).
+    public var keyCode: UInt32
+    public var modifiers: KeyModifiers
+    /// What the key is called on screen ("Space", "K", "F5").
+    public var keyLabel: String
+
+    public init(keyCode: UInt32, modifiers: KeyModifiers, keyLabel: String) {
+        self.keyCode = keyCode
+        self.modifiers = modifiers
+        self.keyLabel = keyLabel
+    }
+
+    public static let space: UInt32 = 49
+    public static let `default` = HotkeySpec(keyCode: space, modifiers: [.opt], keyLabel: "Space")
+
+    /// Menu-style text in Apple's order: ⌃⌥⇧⌘ then the key.
+    public var display: String {
+        var s = ""
+        if modifiers.contains(.ctrl) { s += "⌃" }
+        if modifiers.contains(.opt) { s += "⌥" }
+        if modifiers.contains(.shift) { s += "⇧" }
+        if modifiers.contains(.cmd) { s += "⌘" }
+        return s + keyLabel
+    }
+
+    /// A global shortcut needs ⌘, ⌃ or ⌥ (shift alone would steal plain typing).
+    /// Function keys may stand alone.
+    public var isValid: Bool {
+        if keyLabel.count >= 2, keyLabel.hasPrefix("F"), Int(keyLabel.dropFirst()) != nil { return true }
+        return !modifiers.intersection([.cmd, .ctrl, .opt]).isEmpty
+    }
+}
+
+/// Everything the app remembers. API keys are never here: they live in the Keychain.
+public struct AppSettings: Codable, Hashable, Sendable {
+    public var presetID: String
+    /// Per-role model overrides, keyed by `ModelRole.rawValue`.
+    public var roleOverrides: [String: ModelChoice]
+    /// Base URL of the OpenAI-compatible server (Ollama by default).
+    public var compatibleBaseURL: String
+    public var hotkey: HotkeySpec
+    public var cursorSpeed: MoveSpeed
+    /// Extra bundle ids the agent must never operate.
+    public var blockedApps: [String]
+    /// Audit log directory; nil uses `~/Library/Application Support/SecondHand/Audit`.
+    public var auditDirectory: String?
+    public var showOverlay: Bool
+    /// Readiness checks the user ran, newest per setup.
+    public var measuredChecks: [ReadinessCheckResult]
+    public var onboardingDone: Bool
+
+    public init(presetID: String = "anthropic-fast", roleOverrides: [String: ModelChoice] = [:],
+                compatibleBaseURL: String = RuntimeCatalog.localBaseURL.absoluteString, hotkey: HotkeySpec = .default,
+                cursorSpeed: MoveSpeed = .fast, blockedApps: [String] = [], auditDirectory: String? = nil,
+                showOverlay: Bool = true, measuredChecks: [ReadinessCheckResult] = [], onboardingDone: Bool = false) {
+        self.presetID = presetID
+        self.roleOverrides = roleOverrides
+        self.compatibleBaseURL = compatibleBaseURL
+        self.hotkey = hotkey
+        self.cursorSpeed = cursorSpeed
+        self.blockedApps = blockedApps
+        self.auditDirectory = auditDirectory
+        self.showOverlay = showOverlay
+        self.measuredChecks = measuredChecks
+        self.onboardingDone = onboardingDone
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case presetID, roleOverrides, compatibleBaseURL, hotkey, cursorSpeed, blockedApps, auditDirectory, showOverlay, measuredChecks, onboardingDone
+    }
+
+    /// Missing fields take their defaults, so older settings keep loading.
+    public init(from decoder: any Decoder) throws {
+        let d = AppSettings()
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        presetID = try c.decodeIfPresent(String.self, forKey: .presetID) ?? d.presetID
+        roleOverrides = try c.decodeIfPresent([String: ModelChoice].self, forKey: .roleOverrides) ?? d.roleOverrides
+        compatibleBaseURL = try c.decodeIfPresent(String.self, forKey: .compatibleBaseURL) ?? d.compatibleBaseURL
+        hotkey = try c.decodeIfPresent(HotkeySpec.self, forKey: .hotkey) ?? d.hotkey
+        cursorSpeed = try c.decodeIfPresent(MoveSpeed.self, forKey: .cursorSpeed) ?? d.cursorSpeed
+        blockedApps = try c.decodeIfPresent([String].self, forKey: .blockedApps) ?? d.blockedApps
+        auditDirectory = try c.decodeIfPresent(String.self, forKey: .auditDirectory)
+        showOverlay = try c.decodeIfPresent(Bool.self, forKey: .showOverlay) ?? d.showOverlay
+        measuredChecks = (try? c.decodeIfPresent([ReadinessCheckResult].self, forKey: .measuredChecks)) ?? d.measuredChecks
+        onboardingDone = try c.decodeIfPresent(Bool.self, forKey: .onboardingDone) ?? d.onboardingDone
+    }
+
+    // MARK: Setup
+
+    /// The preset (falling back to the first runnable one) with role overrides applied.
+    public func setup(catalog: ModelCatalog) -> ModelSetup {
+        var s = preset(catalog: catalog)?.setup
+            ?? ModelSetup(actor: ModelChoice(provider: .anthropic, modelID: "claude-sonnet-5-5"))
+        for role in ModelRole.allCases {
+            guard let o = roleOverrides[role.rawValue] else { continue }
+            switch role {
+            case .actor: s.actor = o
+            case .planner: s.planner = o
+            case .watcher: s.watcher = o
+            case .safety: s.safety = o
+            }
+        }
+        return s
+    }
+
+    public func preset(catalog: ModelCatalog) -> CatalogPreset? {
+        catalog.preset(id: presetID) ?? catalog.presets.first { RuntimeCatalog.isRunnable($0, catalog: catalog) }
+    }
+
+    public func override(for role: ModelRole) -> ModelChoice? { roleOverrides[role.rawValue] }
+
+    public mutating func setOverride(_ choice: ModelChoice?, for role: ModelRole) {
+        roleOverrides[role.rawValue] = choice
+    }
+
+    /// Picking a preset clears the overrides (they belonged to the old one).
+    public mutating func selectPreset(_ id: String) {
+        guard id != presetID else { return }
+        presetID = id
+        roleOverrides = [:]
+    }
+
+    /// The measured check for exactly this setup, if any.
+    public func measured(for setup: ModelSetup) -> ReadinessCheckResult? {
+        measuredChecks.last { $0.setup == setup }
+    }
+
+    public mutating func record(_ result: ReadinessCheckResult) {
+        measuredChecks.removeAll { $0.setup == result.setup }
+        measuredChecks.append(result)
+        if measuredChecks.count > 20 { measuredChecks.removeFirst(measuredChecks.count - 20) }
+    }
+
+    public func readiness(catalog: ModelCatalog) -> SetupReadiness {
+        let s = setup(catalog: catalog)
+        return SetupGrader.grade(s, catalog: catalog, measured: measured(for: s))
+    }
+
+    /// Providers the current setup needs keys for (local servers need none).
+    public func providersNeedingKeys(catalog: ModelCatalog) -> [ProviderKind] {
+        var out: [ProviderKind] = []
+        for c in setup(catalog: catalog).distinctChoices where !out.contains(c.provider) {
+            if c.provider == .openAICompatible, let url = URL(string: compatibleBaseURL), OpenAICompatibleOptions.isLocal(url) { continue }
+            out.append(c.provider)
+        }
+        return out
+    }
+
+    // MARK: Paths and wiring
+
+    public var auditURL: URL {
+        auditDirectory.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) } ?? AuditLogLocation.defaultDirectory
+    }
+
+    public func liveConfiguration(catalog: ModelCatalog, keys: any APIKeyResolver = KeychainKeyResolver()) -> LiveConfiguration {
+        LiveConfiguration(catalog: catalog, keys: keys, compatibleBaseURL: URL(string: compatibleBaseURL),
+                          cursorSpeed: cursorSpeed,
+                          blockedBundleIDs: Set(blockedApps.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }),
+                          auditLocation: auditURL, showOverlay: showOverlay)
+    }
+}
+
+/// Where the audit log goes by default.
+public enum AuditLogLocation {
+    public static var defaultDirectory: URL { URL.applicationSupportDirectory.appending(path: "SecondHand/Audit") }
+}
+
+/// Loads and saves `AppSettings`.
+public protocol SettingsStore: Sendable {
+    func load() -> AppSettings
+    func save(_ settings: AppSettings)
+}
+
+/// JSON in `UserDefaults` under one key.
+public struct UserDefaultsSettingsStore: SettingsStore, @unchecked Sendable {
+    public let defaults: UserDefaults
+    public let key: String
+
+    public init(defaults: UserDefaults = .standard, key: String = "settings.v1") {
+        self.defaults = defaults
+        self.key = key
+    }
+
+    public func load() -> AppSettings {
+        guard let data = defaults.data(forKey: key), let s = try? JSONDecoder().decode(AppSettings.self, from: data) else {
+            return AppSettings()
+        }
+        return s
+    }
+
+    public func save(_ settings: AppSettings) {
+        if let data = try? JSONEncoder().encode(settings) { defaults.set(data, forKey: key) }
+    }
+}
+
+/// In memory, for tests and previews.
+public final class MemorySettingsStore: SettingsStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: AppSettings
+    public private(set) var saveCount = 0
+
+    public init(_ value: AppSettings = AppSettings()) { self.value = value }
+    public func load() -> AppSettings { lock.withLock { value } }
+    public func save(_ settings: AppSettings) { lock.withLock { value = settings; saveCount += 1 } }
+}

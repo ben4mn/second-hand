@@ -1,0 +1,399 @@
+import Foundation
+import SecondHandAgent
+import SecondHandCore
+import SecondHandProtocol
+import SecondHandSafety
+import Synchronization
+
+/// What the session does when the agent loop pauses.
+public enum PausePolicy: Hashable, Sendable {
+    /// Wait for `resume(note:)` or `stop()` (the app: "Paused, you took over. Resume?").
+    case waitForUser
+    /// End the run: a user takeover counts as stopped, an error as failed (the CLI).
+    case end
+}
+
+/// Options for one run.
+public struct SessionOptions: Sendable {
+    public var agent: AgentSettings
+    public var pausePolicy: PausePolicy
+    /// A measured readiness check for this setup, if the user ran one.
+    public var measured: ReadinessCheckResult?
+    /// Longest wait for the first screen frame after capture starts.
+    public var firstFrameTimeoutMs: Int
+
+    public init(agent: AgentSettings = AgentSettings(), pausePolicy: PausePolicy = .waitForUser,
+                measured: ReadinessCheckResult? = nil, firstFrameTimeoutMs: Int = 5000) {
+        self.agent = agent
+        self.pausePolicy = pausePolicy
+        self.measured = measured
+        self.firstFrameTimeoutMs = firstFrameTimeoutMs
+    }
+}
+
+/// Runs one task end to end: readiness gate, components, model sessions, the agent
+/// loop, pause/resume, confirmations, and a teardown that always runs.
+///
+/// One `Session` per task. Follow it on `events` (single consumer); `.finished` is
+/// always last and the stream ends after it.
+public actor Session {
+    public nonisolated let events: AsyncStream<SessionEvent>
+    private nonisolated let continuation: AsyncStream<SessionEvent>.Continuation
+    public nonisolated let setup: ModelSetup
+    private let environment: any SessionEnvironment
+    private let catalog: ModelCatalog
+    private let options: SessionOptions
+
+    private var used = false
+    private var components: SessionComponents?
+    private var hands: ObservingExecutor?
+    private var loop: AgentLoop?
+    private var forwarders: [Task<Void, Never>] = []
+    private nonisolated let activity = ActivityCounter()
+    private var teardownDone = false
+
+    private enum StopCause { case user, timeout }
+    private var stopCause: StopCause?
+    private var pauseRequested = false
+    private var pauseWait: CheckedContinuation<PauseDecision, Never>?
+    private enum PauseDecision { case resume(String?), stop }
+
+    /// Latency of the run (empty until the loop exists).
+    public private(set) var latency: AgentLatency?
+    public private(set) var outcome: SessionOutcome?
+    /// True while the loop is paused and waiting for `resume` or `stop`.
+    public private(set) var isPaused = false
+
+    public init(setup: ModelSetup, catalog: ModelCatalog, environment: any SessionEnvironment, options: SessionOptions = SessionOptions()) {
+        self.setup = setup
+        self.catalog = catalog
+        self.environment = environment
+        self.options = options
+        (events, continuation) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
+    }
+
+    /// The grade this session's setup gets (catalog estimate, or the measured check).
+    public nonisolated func readiness() -> SetupReadiness {
+        AgentReadiness.evaluate(setup, catalog: catalog, measured: options.measured)
+    }
+
+    // MARK: - Running
+
+    /// Runs `task` to the end. `runAnyway` overrides a grade F block. `timeout` stops the
+    /// run and reports `.timedOut`.
+    public func run(task: String, runAnyway: Bool = false, timeout: Duration? = nil) async -> SessionOutcome {
+        guard !used else { return .failed("A session runs one task; create a new one") }
+        used = true
+
+        let readiness = readiness()
+        let decision = AgentReadiness.decide(readiness, runAnyway: runAnyway)
+        emit(.readiness(readiness, decision))
+        if case .blocked(let reason) = decision {
+            return finish(.blockedByReadiness(reason))
+        }
+
+        var timer: Task<Void, Never>?
+        if let timeout {
+            timer = Task { [weak self] in
+                try? await Task.sleep(for: timeout)
+                if !Task.isCancelled { await self?.stop(cause: .timeout) }
+            }
+        }
+        defer { timer?.cancel() }
+
+        emit(.preparing)
+        let result = await prepareAndRun(task: task, readiness: readiness, runAnyway: runAnyway)
+        await teardown()
+        return finish(result)
+    }
+
+    private func prepareAndRun(task: String, readiness: SetupReadiness, runAnyway: Bool) async -> SessionOutcome {
+        let c: SessionComponents
+        do {
+            c = try await environment.makeComponents(for: setup)
+        } catch {
+            return .failed(Self.message(error))
+        }
+        components = c
+        if let stopped = stoppedOutcome() { return stopped }
+
+        guard let actor = c.sessions[.actor] else { return .failed("The setup has no actor model") }
+        for role in ModelRole.allCases {
+            guard let rs = c.sessions[role] else { continue }
+            do {
+                try await rs.session.start(rs.config)
+            } catch {
+                return .failed("Could not start the \(role.rawValue) model (\(rs.config.modelID)): \(Self.message(error))")
+            }
+            if let stopped = stoppedOutcome() { return stopped }
+        }
+
+        do {
+            try await c.lifecycle.startCapture()
+        } catch {
+            return .failed("Could not start screen capture: \(Self.message(error))")
+        }
+        guard await waitForFirstFrame(c.frames) else {
+            if let stopped = stoppedOutcome() { return stopped }
+            return .failed("No screen frames arrived. Check the Screen Recording permission.")
+        }
+        if let stopped = stoppedOutcome() { return stopped }
+
+        let emit = self.emitter
+        let hands = ObservingExecutor(inner: c.executor, emit: emit)
+        self.hands = hands
+        var roles: [ModelRole: any ModelSession] = [:]
+        for (role, rs) in c.sessions where role != .actor { roles[role] = rs.session }
+        let deps = AgentDependencies(frames: c.frames, executor: hands, overlay: ObservingOverlay(inner: c.overlay, emit: emit),
+                                     model: actor.session, safety: c.safety, context: c.context, clock: c.clock,
+                                     roles: roles, audit: c.audit)
+        let loop = AgentLoop(dependencies: deps, settings: options.agent)
+        self.loop = loop
+        latency = loop.latency
+        startForwarding(loop)
+
+        emit(.started(task: task))
+        var result = await loop.run(task: task, readiness: readiness, runAnyway: runAnyway)
+        while true {
+            if let stopped = stoppedOutcome() { return stopped }
+            switch result {
+            case .done(let summary, let verified):
+                return .done(summary: summary, verified: verified)
+            case .stopped:
+                return .stopped
+            case .blockedByReadiness(let reason):
+                return .blockedByReadiness(reason)
+            case .paused(let reason):
+                let info: PauseInfo
+                switch reason {
+                case .userInterrupt(let kind): info = pauseRequested ? .requested : .userTookOver(kind)
+                case .error(let m): info = .error(m)
+                }
+                pauseRequested = false
+                if options.pausePolicy == .end {
+                    if case .error(let m) = info { return .failed(m) }
+                    return .stopped
+                }
+                await drain()
+                emit(.paused(info))
+                isPaused = true
+                let decision = await withCheckedContinuation { pauseWait = $0 }
+                isPaused = false
+                switch decision {
+                case .stop:
+                    return .stopped
+                case .resume(let note):
+                    if let stopped = stoppedOutcome() { return stopped }
+                    await hands.clearPause()
+                    emit(.resumed)
+                    result = await loop.resume(note: note ?? Self.resumeNote(info))
+                }
+            }
+        }
+    }
+
+    private static func resumeNote(_ info: PauseInfo) -> String? {
+        switch info {
+        case .userTookOver: "The user used the mouse or keyboard and has handed control back. Look at the screen again before you continue."
+        case .requested: "The user paused the task and has now resumed it. Look at the screen again before you continue."
+        case .error: nil
+        }
+    }
+
+    private func stoppedOutcome() -> SessionOutcome? {
+        switch stopCause {
+        case .timeout: .timedOut
+        case .user: .stopped
+        case nil: nil
+        }
+    }
+
+    private func waitForFirstFrame(_ frames: any FrameSource) async -> Bool {
+        let deadline = ContinuousClock.now + .milliseconds(options.firstFrameTimeoutMs)
+        while ContinuousClock.now < deadline {
+            if frames.latest() != nil { return true }
+            if stopCause != nil { return false }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return frames.latest() != nil
+    }
+
+    // MARK: - Control
+
+    /// Stops the run: aborts input, interrupts the model, ends any wait. Safe to call
+    /// at any time and more than once.
+    public func stop() async {
+        await stop(cause: .user)
+    }
+
+    private func stop(cause: StopCause) async {
+        if stopCause == nil { stopCause = cause }
+        if let w = pauseWait {
+            pauseWait = nil
+            w.resume(returning: .stop)
+        }
+        guard let loop else { return }
+        await hands?.abortAll(reason: "stopped")
+        await loop.stop()
+        // `AgentLoop.run` resets its stop flag when it starts. If the stop landed just
+        // before that, stop it again once it is running.
+        Task { [weak self] in
+            for _ in 0..<20 {
+                try? await Task.sleep(for: .milliseconds(50))
+                guard let self, await self.outcome == nil else { return }
+                let state = await loop.state
+                if state.isActive || { if case .waitingForUser = state { true } else { false } }() {
+                    await loop.stop()
+                } else if state == .idle {
+                    return
+                }
+            }
+        }
+    }
+
+    /// Pauses an active run, as if the user took over. Ignored unless the agent is
+    /// thinking or acting.
+    public func pause() async {
+        guard let loop, let hands, await loop.state.isActive else { return }
+        pauseRequested = true
+        await hands.requestPause()
+    }
+
+    /// Continues a paused run with a fresh frame.
+    public func resume(note: String? = nil) {
+        guard let w = pauseWait else { return }
+        pauseWait = nil
+        w.resume(returning: .resume(note))
+    }
+
+    /// Answers a pending confirmation.
+    public func confirm(_ approved: Bool) async {
+        await loop?.confirm(approved)
+    }
+
+    /// Answers a pending `ask`.
+    public func answer(_ text: String) async {
+        await loop?.answer(text)
+    }
+
+    /// The agent loop's state (idle before the loop exists).
+    public var agentState: AgentState {
+        get async { await loop?.state ?? .idle }
+    }
+
+    // MARK: - Teardown
+
+    /// Releases input, hides the overlay, stops capture, closes model sessions and the
+    /// audit log. Every step runs even if an earlier one throws.
+    private func teardown() async {
+        guard !teardownDone else { return }
+        teardownDone = true
+        var issues: [String] = []
+        if let c = components {
+            let attempts: [String?] = [
+                await Self.attempt("input") {
+                    await c.executor.abortAll(reason: "teardown")
+                    try await c.lifecycle.releaseInput()
+                },
+                await Self.attempt("overlay") {
+                    await c.overlay.clear()
+                    try await c.lifecycle.hideOverlay()
+                },
+                await Self.attempt("capture") { try await c.lifecycle.stopCapture() },
+            ]
+            issues += attempts.compactMap { $0 }
+            for role in ModelRole.allCases {
+                guard let rs = c.sessions[role] else { continue }
+                if let i = await Self.attempt("model.\(role.rawValue)", { await rs.session.close() }) { issues.append(i) }
+            }
+            if let i = await Self.attempt("audit", { try await c.lifecycle.closeAudit() }) { issues.append(i) }
+        }
+        await drain()
+        if let latency { emit(.latency(latency.recorder.summaries())) }
+        for f in forwarders { f.cancel() }
+        forwarders = []
+        await hands?.finish()
+        emit(.teardown(issues: issues))
+    }
+
+    private func finish(_ outcome: SessionOutcome) -> SessionOutcome {
+        self.outcome = outcome
+        emit(.finished(outcome))
+        continuation.finish()
+        return outcome
+    }
+
+    // MARK: - Events
+
+    private nonisolated var emitter: @Sendable (SessionEvent) -> Void {
+        let cont = continuation
+        let activity = activity
+        return { e in
+            activity.bump()
+            cont.yield(e)
+        }
+    }
+
+    private nonisolated func emit(_ e: SessionEvent) { emitter(e) }
+
+    private func startForwarding(_ loop: AgentLoop) {
+        let emit = emitter
+        let latency = loop.latency
+        forwarders.append(Task {
+            for await s in loop.stateChanges {
+                emit(.state(s))
+            }
+        })
+        forwarders.append(Task {
+            for await u in loop.updates {
+                switch u {
+                case .turnStarted(let n): emit(.turnStarted(n))
+                case .thought(let t): emit(.thought(t))
+                case .say(let s): emit(.say(s))
+                case .question(let q): emit(.prompt(.question(q)))
+                case .confirmationNeeded(let r): emit(.prompt(.confirm(r)))
+                case .receipt(let r): emit(.receipt(r))
+                case .warning(let w): emit(.warning(w))
+                case .plan(let p): emit(.plan(p))
+                case .watcher(let w): emit(.watcher(w))
+                case .turnFinished: emit(.latency(latency.recorder.summaries()))
+                }
+            }
+        })
+    }
+
+    /// Lets the forwarders catch up with everything the loop has emitted so far.
+    private func drain() async {
+        var last = activity.value
+        var quiet = 0
+        for _ in 0..<100 {
+            await Task.yield()
+            try? await Task.sleep(for: .milliseconds(5))
+            let now = activity.value
+            if now == last { quiet += 1 } else { quiet = 0; last = now }
+            if quiet >= 3 { return }
+        }
+    }
+
+    private static func attempt(_ name: String, _ body: @Sendable () async throws -> Void) async -> String? {
+        do {
+            try await body()
+            return nil
+        } catch {
+            return "\(name): \(message(error))"
+        }
+    }
+
+    static func message(_ error: any Error) -> String {
+        if let e = error as? RuntimeError { return e.message }
+        if let e = error as? ModelError { return e.message }
+        return String(describing: error)
+    }
+}
+
+/// Counts emitted events, so `drain` can tell when forwarding has gone quiet.
+final class ActivityCounter: Sendable {
+    private let count = Mutex<UInt64>(0)
+    func bump() { count.withLock { $0 &+= 1 } }
+    var value: UInt64 { count.withLock { $0 } }
+}

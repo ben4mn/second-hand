@@ -1,0 +1,130 @@
+# Test VM
+
+A disposable macOS 15 VM on the Mac mini where Second Hand (and later the
+Proving Ground test app) runs with Screen Recording, Accessibility, Input
+Monitoring, Post Event and Microphone already granted. Every test run clones a
+golden image, boots it headless, runs one command over SSH, copies the results
+back to the Air and deletes the clone. Nothing touches a real desktop.
+
+## Files
+
+| File | Runs on | What |
+|---|---|---|
+| `setup-host.sh` | mini | Install Tart, pull the base image into `/Volumes/Dev/tart`, make the VM SSH key. Idempotent. |
+| `make-golden.sh` | mini | Build `sh-golden`: base clone, SSH key, TCC pre-grants, quiet desktop. About 70 s, no manual steps. |
+| `run-e2e.sh` | Air | One test run: sync, clone, boot, install apps, grant, run, collect, delete. |
+| `host-run.sh` | mini | The mini-side half of `run-e2e.sh`. |
+| `vmssh.sh` | mini | `ssh` into a running VM by name with the dedicated key. |
+| `guest/grant-tcc.sh` | VM (root) | Writes TCC.db rows for an app bundle, bundle id or binary path. |
+| `smoke/` | Air | Smoke app: SCK frame to PNG, synthetic click and typing into TextEdit, AX and file readback. |
+| `common.sh` | both | Defaults (host alias, paths, VM size). Override with env vars. |
+
+## One-time setup
+
+```sh
+# from the Air
+rsync -a scripts/vm/ mini:/Volumes/Dev/tart/second-hand/scripts/
+ssh mini /Volumes/Dev/tart/second-hand/scripts/setup-host.sh     # ~20 min, mostly the 25 GB pull
+ssh mini /Volumes/Dev/tart/second-hand/scripts/make-golden.sh    # ~70 s; --force to rebuild
+```
+
+## Daily use
+
+```sh
+scripts/vm/run-e2e.sh --smoke                     # build and run the smoke test (~55 s)
+scripts/vm/run-e2e.sh --app ".derived/Build/Products/Debug/Second Hand.app" \
+  --cmd 'open -W -a "Second Hand" --args --selftest "$RESULTS"'
+scripts/vm/run-e2e.sh --app A.app --app ProvingGround.app --cmd-file tests/e2e/x.sh
+```
+
+- The command runs in the VM as `admin`, inside the auto-login GUI session, so
+  `open` works. `$RESULTS` is the folder to write into. `$APPS` lists the
+  installed paths.
+- Results land in `.derived/e2e/<timestamp>/`: everything in `$RESULTS`, plus
+  `screenshot-final.png`, `timings.txt`, `cmd.out`, `grant.log`, `vm.log`.
+- The exit status is the command's exit status.
+- `--keep` leaves the clone running for debugging. Then
+  `ssh mini '/Volumes/Dev/tart/second-hand/scripts/vmssh.sh sh-e2e-<ts>'`,
+  and `tart stop` / `tart delete` it after.
+- `--no-regrant` skips the per-run grant and relies only on the golden rows.
+
+Measured on the M1 mini (8 GB, VM at 4 CPU / 4 GB): clone 0-1 s (APFS
+copy-on-write), boot to SSH plus GUI session 14-25 s, whole smoke run about
+45-55 s from the Air. Disk: about 33 GB on `/Volumes/Dev` for the base image.
+The golden image and each clone share its blocks.
+
+## Why these choices
+
+- **Tart.** It runs on Virtualization.framework, keeps VMs as plain directories
+  under `TART_HOME`, clones by APFS copy-on-write (0 s), and its Cirrus images
+  come ready for automation: auto-login as `admin`/`admin`, Remote Login on, a
+  guest agent (`tart exec`), passwordless sudo. Installed only through
+  Homebrew; `setup-host.sh` checks the Cirrus Labs Developer ID signature.
+  Tart's formula now lives in the `openai/tools` tap (the `cirruslabs/cli` tap
+  README says so). The formula depends on `softnet`, which only builds on
+  macOS 26, so on the mini's macOS 15 it installs with
+  `--ignore-dependencies`. We use the default NAT network, which does not
+  need softnet.
+- **Base image `ghcr.io/cirruslabs/macos-sequoia-base`.** The guest can't run a
+  newer macOS than the host, and the mini runs 15.7. The image is 15.7.7.
+- **TCC by writing TCC.db.** The Cirrus base image already ships with **SIP
+  disabled**, so the system and user TCC.db are writable as root and no
+  recovery-mode step is needed. This is what works on macOS 15 in a VM:
+  - `kTCCServiceScreenCapture`, `kTCCServiceAccessibility`,
+    `kTCCServiceListenEvent` and `kTCCServicePostEvent` rows go in
+    `/Library/Application Support/com.apple.TCC/TCC.db`, and
+    `kTCCServiceMicrophone` goes in the user's TCC.db. Each row has
+    `auth_value=2` and the client's code requirement as the `csreq` blob
+    (`csreq -r- -b`). Then `killall tccd`.
+  - Grants survive shutdown, clone and boot. A negative control (rows deleted)
+    makes every preflight return false and brings up the screen-recording
+    prompt, so the rows really are what grants access.
+  - The macOS 15 periodic screen-recording re-prompt didn't appear in testing.
+    `grant-tcc.sh` also writes a far-future date to `ScreenCaptureApprovals.plist`
+    for each app it grants by path, as a guard.
+  - A PPPC profile was not needed. On macOS 15 one only applies through MDM,
+    and it can't grant Screen Recording anyway. Clicking through System
+    Settings over VNC was not needed either.
+- **Signing and grants: two layers.**
+  1. The golden image pre-grants `com.ben4mn.secondhand`, `.smoke` and
+     `.provingground` with the **Apple Development** designated requirement
+     (bundle id plus certificate CN, Apple anchor). That requirement stays the
+     same across builds and across copies to another Mac, so any build signed on
+     the Air with that identity matches without re-granting. The smoke test
+     passes with `--no-regrant`, which proves it.
+  2. Each run also re-grants from the installed bundle's **actual** signature.
+     That covers ad-hoc builds (`CODE_SIGNING_ALLOWED=NO`, or "Sign to Run
+     Locally"), whose requirement is a per-build cdhash, and any new bundle id.
+     The current Debug build of Second Hand is ad-hoc signed, and in the VM it
+     shows all four permissions as Granted this way.
+  So either signing works. Apple Development is the robust choice for tests
+  that must not depend on the per-run grant.
+- **Copying apps in.** `rsync` Air to mini, then the run folder is shared into
+  the VM (`tart run --dir`) and `ditto`'d into `/Applications`. Copying keeps
+  the signature, so the requirement is unchanged. Results go back the same way.
+- **Audio.** The VM has an "Apple Virtual Sound Device" with an input. The
+  microphone is authorized, but there's no real sound source: the mini has no
+  mic and runs headless. Tests that need speech should inject audio from a
+  file (a test hook in the app that reads a WAV instead of the input device),
+  not depend on the VM mic.
+
+## If a future base image ships with SIP on
+
+`make-golden.sh` stops and prints the steps. The recovery Terminal needs a GUI
+on the mini's own screen:
+
+```sh
+tart run sh-golden-build --recovery
+# Options > Continue > admin/admin > Utilities > Terminal
+csrutil disable   # y, admin/admin
+shutdown -h now
+```
+
+## Housekeeping
+
+- Everything lives in `/Volumes/Dev/tart` (`TART_HOME`): images, VMs, the key
+  in `second-hand/ssh`, and the scratch run folders in `second-hand/runs`,
+  which `run-e2e.sh` deletes after each run.
+- List the VMs: `ssh mini 'TART_HOME=/Volumes/Dev/tart /opt/homebrew/bin/tart list'`.
+  Leftover `sh-e2e-*` clones are safe to delete.
+- Free the space: `tart delete sh-golden`, then `tart prune --entries caches`.

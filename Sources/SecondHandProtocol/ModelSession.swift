@@ -1,0 +1,211 @@
+import Foundation
+import SecondHandCore
+
+// Contracts for Brain (SecondHandProviders implements `ModelSession`).
+
+/// What a provider/model combination can do. The agent loop adapts to it.
+public struct ProviderCapabilities: Hashable, Sendable {
+    /// Continuous video input (`LiveModelSession.pushFrame`), with its max frame rate.
+    public struct LiveVideo: Hashable, Sendable {
+        public var maxFps: Double
+        public init(maxFps: Double) { self.maxFps = maxFps }
+    }
+
+    /// nil: frames only travel inside `TurnInput`.
+    public var liveVideo: LiveVideo?
+    /// Accepts streamed microphone audio (`LiveModelSession.pushAudio`).
+    public var liveAudioIn: Bool
+    /// Produces speech (`ModelEvent.speech`).
+    public var audioOut: Bool
+    /// Coordinate space the model is most accurate in. The agent configures the parser
+    /// prompt and `CoordinateMapper` to match.
+    public var preferredCoordinates: CoordinateSpace
+    /// Largest image side worth sending; frames are downscaled to fit.
+    public var maxImageLongSide: Int
+    /// Provider supports prompt caching (keep the system prompt byte-stable).
+    public var supportsPromptCaching: Bool
+
+    public init(liveVideo: LiveVideo? = nil, liveAudioIn: Bool = false, audioOut: Bool = false,
+                preferredCoordinates: CoordinateSpace = .pixels, maxImageLongSide: Int = 1568,
+                supportsPromptCaching: Bool = false) {
+        self.liveVideo = liveVideo
+        self.liveAudioIn = liveAudioIn
+        self.audioOut = audioOut
+        self.preferredCoordinates = preferredCoordinates
+        self.maxImageLongSide = maxImageLongSide
+        self.supportsPromptCaching = supportsPromptCaching
+    }
+}
+
+/// Names a Keychain item holding an API key. Holds the account name only, never
+/// the key; its description is safe to log.
+public struct APIKeyReference: Hashable, Sendable, CustomStringConvertible {
+    /// Keychain account, e.g. `ProviderKind.keychainAccount` (`apikey.anthropic`).
+    public let keychainAccount: String
+    public init(keychainAccount: String) { self.keychainAccount = keychainAccount }
+    public var description: String { "keychain:\(keychainAccount)" }
+}
+
+/// Everything a session needs to start.
+public struct SessionConfig: Hashable, Sendable {
+    /// Full system prompt, normally built around `ActionLanguagePrompt.render`.
+    public var systemPrompt: String
+    /// Provider model id, e.g. a model name string from the provider's docs.
+    public var modelID: String
+    public var apiKey: APIKeyReference
+    /// The job this session does. Actor sessions get frames and write commands;
+    /// watcher and safety sessions are short classifier calls.
+    public var role: ModelRole
+    /// Coordinate space the prompt told the model to use.
+    public var coordinateSpace: CoordinateSpace
+    /// Optional cap on output tokens per turn.
+    public var maxOutputTokens: Int?
+
+    public init(systemPrompt: String, modelID: String, apiKey: APIKeyReference, role: ModelRole = .actor,
+                coordinateSpace: CoordinateSpace = .pixels, maxOutputTokens: Int? = nil) {
+        self.systemPrompt = systemPrompt
+        self.modelID = modelID
+        self.apiKey = apiKey
+        self.role = role
+        self.coordinateSpace = coordinateSpace
+        self.maxOutputTokens = maxOutputTokens
+    }
+}
+
+/// A frame as sent to a model: the image plus its capture metadata.
+public struct SentFrame: Hashable, Sendable {
+    public let encoded: EncodedFrame
+    public let info: FrameInfo
+    public init(encoded: EncodedFrame, info: FrameInfo) {
+        self.encoded = encoded
+        self.info = info
+    }
+}
+
+/// Out-of-band facts the agent tells the model at the start of a turn.
+public enum TurnNote: Hashable, Sendable {
+    /// The user took over the mouse or keyboard; remaining commands were dropped.
+    case userInterrupted(UserInterrupt.Kind)
+    /// The user answered an `ask`.
+    case userAnswered(String)
+    /// The user approved or declined a `confirm`.
+    case confirmation(approved: Bool)
+    /// Lines the parser could not use (so the model can correct itself).
+    case parseIssues([ParseIssue])
+    /// Anything else, as plain text.
+    case text(String)
+}
+
+/// One turn's input. Providers render it into their own message format.
+public struct TurnInput: Hashable, Sendable {
+    /// New text from the user (typed or transcribed), if any.
+    public var userText: String?
+    /// Frames for this turn, oldest first. Commands should bind to the last one.
+    public var frames: [SentFrame]
+    /// Receipts for commands executed since the previous turn.
+    public var receipts: [Receipt]
+    public var notes: [TurnNote]
+
+    public init(userText: String? = nil, frames: [SentFrame] = [], receipts: [Receipt] = [], notes: [TurnNote] = []) {
+        self.userText = userText
+        self.frames = frames
+        self.receipts = receipts
+        self.notes = notes
+    }
+}
+
+/// Raw PCM audio.
+public struct AudioChunk: Hashable, Sendable {
+    public enum SampleFormat: String, Hashable, Sendable { case int16, float32 }
+    public var pcm: Data
+    public var sampleRate: Double
+    public var channels: Int
+    public var format: SampleFormat
+
+    public init(pcm: Data, sampleRate: Double, channels: Int = 1, format: SampleFormat = .int16) {
+        self.pcm = pcm
+        self.sampleRate = sampleRate
+        self.channels = channels
+        self.format = format
+    }
+}
+
+/// Token accounting for one turn.
+public struct TokenUsage: Hashable, Sendable {
+    public var inputTokens: Int
+    public var outputTokens: Int
+    public var cachedInputTokens: Int
+    public init(inputTokens: Int = 0, outputTokens: Int = 0, cachedInputTokens: Int = 0) {
+        self.inputTokens = inputTokens
+        self.outputTokens = outputTokens
+        self.cachedInputTokens = cachedInputTokens
+    }
+}
+
+/// Why a turn ended.
+public enum StopReason: String, Hashable, Sendable {
+    case completed, interrupted, maxTokens, error
+}
+
+/// A provider failure, safe to show the user (never contains the key).
+public struct ModelError: Error, Hashable, Sendable {
+    public enum Kind: String, Hashable, Sendable {
+        case auth, rateLimited, network, invalidRequest, provider, cancelled
+    }
+    public var kind: Kind
+    public var message: String
+    /// True if retrying the same request may succeed.
+    public var retryable: Bool
+
+    public init(kind: Kind, message: String, retryable: Bool = false) {
+        self.kind = kind
+        self.message = message
+        self.retryable = retryable
+    }
+}
+
+/// Events from a model session.
+public enum ModelEvent: Hashable, Sendable {
+    /// Text not meant for the parser (reasoning summary, transcript of speech). Show only.
+    case textDelta(String)
+    /// Model output for the action channel. Feed it to `ActionStreamParser` unchanged,
+    /// prose included: the parser picks out command lines.
+    case actionText(String)
+    /// Synthesized speech to play.
+    case speech(AudioChunk)
+    /// The turn ended. Always sent once per `send`, also after `interrupt()` or an error.
+    case turnFinished(TokenUsage, StopReason)
+    case error(ModelError)
+}
+
+/// Brain: one conversation with one model, implemented by every provider.
+///
+/// Lifecycle: `start` once, then any number of `send` calls (one turn at a time:
+/// wait for `.turnFinished` before the next `send`), then `close`.
+public protocol ModelSession: AnyObject, Sendable {
+    var capabilities: ProviderCapabilities { get }
+
+    /// All events for the session's lifetime. Single consumer; finishes after `close()`.
+    var events: AsyncStream<ModelEvent> { get }
+
+    /// Opens the session (resolves the key from the Keychain, connects if live).
+    func start(_ config: SessionConfig) async throws
+
+    /// Starts a turn. Returns once the request is sent; output arrives on `events`.
+    func send(_ input: TurnInput) async throws
+
+    /// Stops the current turn as fast as possible. The provider still emits
+    /// `.turnFinished(_, .interrupted)`.
+    func interrupt() async
+
+    /// Ends the session and finishes `events`.
+    func close() async
+}
+
+/// A session that also takes continuous input (realtime providers, Phase 5).
+public protocol LiveModelSession: ModelSession {
+    /// Pushes a frame outside a turn, at most `capabilities.liveVideo.maxFps`.
+    func pushFrame(_ frame: SentFrame) async
+    /// Pushes microphone audio.
+    func pushAudio(_ pcm: AudioChunk) async
+}

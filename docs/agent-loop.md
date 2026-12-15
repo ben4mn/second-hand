@@ -1,0 +1,107 @@
+# Agent loop (outline)
+
+Phase 1 freezes the shape; Phase 4 implements `AgentLoop.run`. Code:
+`Sources/SecondHandAgent` (`AgentState`, `AgentEvent`, `AgentLoop`, `LatencyStage`).
+
+The loop only talks to protocols (`FrameSource`, `ActionExecutor`,
+`OverlayRenderer`, `ModelSession`, `SafetyPolicy`, `ActionContextProvider`), so
+it never imports Capture or Input. The app wires concrete types into
+`AgentDependencies`.
+
+## States
+
+| State | Meaning |
+|---|---|
+| `idle` | No task. |
+| `thinking` | A turn was sent; no command from it yet. |
+| `acting` | Commands are executing. The model may still be streaming this turn. |
+| `waitingForUser(question\|confirmation)` | Blocked on `ask`, `confirm`, or a policy confirmation. |
+| `paused(userInterrupt\|error)` | Stopped; resumes only when the user asks. |
+
+## Transitions (`AgentState.next(on:)`)
+
+| From | Event | To |
+|---|---|---|
+| any | `stop` | `idle` |
+| `idle`, `paused` | `userMessage` | `thinking` |
+| `paused` | `resume` | `thinking` |
+| `thinking`, `acting`, `waitingForUser` | `userMessage` | `thinking` (current turn is interrupted) |
+| `thinking` | `firstCommand` | `acting` |
+| `thinking`, `acting` | `turnDrained(done: true)` | `idle` |
+| `thinking`, `acting` | `turnDrained(done: false)` | `thinking` (next turn: fresh frame + receipts) |
+| `thinking`, `acting` | `needsUser(w)` | `waitingForUser(w)` |
+| `waitingForUser(question)` | `userAnswered` | `thinking` |
+| `waitingForUser(confirmation)` | `userConfirmed(true)` | `acting` (queue continues) |
+| `waitingForUser(confirmation)` | `userConfirmed(false)` | `thinking` (queue dropped, model told) |
+| `thinking`, `acting` | `userInterrupted(k)` | `paused(userInterrupt(k))` |
+| `waitingForUser` | `userInterrupted(doubleEscape)` | `paused` (other keys answer the prompt) |
+| `thinking`, `acting`, `waitingForUser` | `failed(m)` | `paused(error(m))` |
+
+Anything else is ignored (`next` returns nil).
+
+## Event flow of one turn (Phase 4)
+
+```
+user text ──► idle→thinking
+  frames.latest() ─► frames.encode(id, maxLongSide: caps.maxImageLongSide)      [capture→encoded]
+  model.send(TurnInput{text, [SentFrame], receipts, notes})
+  parser = ActionStreamParser(initialFrame: sent frame id)
+
+model.events:
+  .actionText(t) ─► parser.feed(t) ─► each ParsedCommand, in order:             [send→first token]
+     first one ─► thinking→acting                                                [first token→first command]
+     .binding   ─► nothing (parser already rebound)
+     .pointer/.keyboard:
+        mapper  = CoordinateMapper(frameInfo(cmd.frame).geometry, sent pixel size, session space)
+        stale   = frames.hasChanged(since: cmd.frame, near: mapper(anchor), radius: 48pt)
+                  ─► receipt .skippedStale, drop the rest of this turn's input commands
+        context = contextProvider.context(at: mapped anchor)
+        verdict = safety.review(cmd, context)     (+ safety role model for risky ones, below)
+                  .block ─► receipt .blocked;  .confirm ─► waitingForUser(confirmation)
+        overlay.showIntent(cmd); executor.execute(cmd, mapper) ─► Receipt         [command→executed]
+     .timing:  wait ─► sleep (capped);  wait-change ─► frames.waitForSettle(after: latest)  [action→settle]
+     .overlay: overlay.draw(cmd, mapper)
+     .user:    say ─► UI/TTS; ask/confirm ─► waitingForUser; done ─► remember done
+  .textDelta ─► UI only;  .speech ─► audio out
+  .turnFinished ─► parser.finish() (run the rest) ─► turnDrained(done:)
+
+executor.userInterrupts ─► executor.abortAll, model.interrupt() ─► paused
+                           next turn carries TurnNote.userInterrupted(kind)
+```
+
+Commands run strictly in `seq` order, one at a time. Parsing never waits for
+execution: the parser buffers, the executor drains. Receipts accumulate and go
+out with the next turn.
+
+## Model roles in the loop
+
+See docs/model-setups.md for the setups. Unset roles fall back to the actor.
+
+| Role | Called when | On the critical path? | Latency cost |
+|---|---|---|---|
+| actor | Every turn: frames in, commands out. | Yes, always. | Full turn: first token (catalog estimate 0.5–1.5 s) plus streaming. Sets the grade. |
+| planner | Task start for multi-step tasks, and after 2 failed turns in a row (stale/failed receipts, no progress). | Only on those turns. | One stronger-model call, ~1–3 s, then its plan goes into the actor's next turn as a note. |
+| watcher | After `wait-change` settles on a turn without `done` ("did it work? is the task done?"); on user speech ("interrupt or new instruction?"); when a new window/dialog appears ("important?"). | No: runs in parallel with the next actor turn; its answer can cancel that turn (`model.interrupt()`). | Short classifier call (~0.3–0.6 s), hidden behind the actor. |
+| safety | Before input commands that the rule-based `SafetyPolicy` marks risky (send, delete, pay, post, settings). | Yes, but only for those commands. | One classifier call (~0.3–0.6 s) before the command; plain clicks and typing skip it. |
+
+Each role gets its own `ModelSession` with `SessionConfig.role` set.
+
+## Latency stages (`LatencyStage`)
+
+| Stage | From → to |
+|---|---|
+| `captureToEncoded` | `FrameInfo.capturedAt` → `EncodedFrame.encodedAt` |
+| `sendToFirstToken` | `model.send` called → first `actionText`/`textDelta` |
+| `firstTokenToFirstCommand` | first token → first `ParsedCommand` out of the parser |
+| `commandToExecuted` | command parsed → its `Receipt.finishedAt` |
+| `actionToSettle` | receipt `finishedAt` → `waitForSettle` returns |
+
+`LatencyRecorder` stores samples (monotonic ns) and gives nearest-rank
+percentiles; SecondHandBench reports p50/p95 per stage. Frame → first command
+(the readiness headline) is `captureToEncoded + encode→send + sendToFirstToken +
+firstTokenToFirstCommand`.
+
+## Defaults (`AgentSettings`)
+
+`wait-change` timeout 3000 ms, settle quiet period 120 ms, max `wait` 10 s, stale
+radius 48 pt, JPEG quality 0.7.

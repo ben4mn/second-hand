@@ -1,0 +1,192 @@
+# Second Hand website copy
+
+Source of truth for the words on `index.html` and `how-it-works.html`.
+Facts come only from the brief, README and docs. No dates, user counts or quotes.
+
+---
+
+## Hero
+
+**H1:** A second pair of hands for your Mac.
+
+**Subhead:** Tell it what you need done. Second Hand does it on your screen while you
+watch, and lets go the moment you reach for the mouse.
+
+**Status line:** Free and open source. Early days: not ready to download yet.
+
+**Clock caption (the name):** A clock's second hand keeps watch. A second pair of
+hands does the work.
+
+## Demo (illustration)
+
+Label: Illustration. Not a recording.
+
+Task typed: Rename these photos by the date they were taken.
+
+Steps, one caption at a time:
+1. You type the job and press Return.
+2. It looks at your screen.
+3. It reads the date on the first photo.
+4. It renames it.
+5. Then the next one.
+6. You moved the mouse, so it paused and is waiting for you.
+
+## What you can ask it
+
+**H2:** What you can ask it
+
+Anything you would do yourself with a mouse and keyboard, if you had the time.
+Say it the way you'd say it to a friend sitting next to you.
+
+- Rename these 40 photos by the date they were taken.
+- Fill in this form with the details from that email.
+- Find the cheapest flight in these three tabs.
+- Copy the totals from these receipts into my budget spreadsheet.
+- Make a folder for each student and move their essays into it.
+- Change every slide in this deck to the same font.
+
+For now you type the request. Talking to it comes later. It's early software, so
+short, clear jobs go best.
+
+## You stay in charge
+
+**H2:** You stay in charge
+
+It's your computer. Second Hand behaves like a careful guest.
+
+- **Touch the mouse and it pauses.** Move the mouse or press a key and it lets go
+  straight away. It waits until you tell it to carry on.
+- **Press Esc twice and it stops.** Two quick taps of the Escape key end the task,
+  whatever it's in the middle of.
+- **It asks before anything risky.** Before it sends, deletes, pays, buys or posts
+  anything, it stops and asks you. Nothing happens until you say yes.
+- **Some places are off limits.** It won't type into password managers, the
+  Terminal, or the privacy and security settings. It won't type into password
+  boxes anywhere.
+- **It writes down everything it does.** Every click and every keystroke goes into
+  a log on your Mac, so you can look back at what happened.
+
+## Bring your own brain
+
+**H2:** Bring your own brain
+
+Second Hand does the looking and the clicking. The thinking comes from an AI model
+that you pick: one you pay for with your own key, or a free one you run yourself.
+Your choice changes how it feels.
+
+- **Fast and good:** Claude Sonnet and Haiku, with a key from Anthropic. About half
+  a second from seeing your screen to its first move, which is half a tick of the
+  second hand. This is the one we suggest.
+- **Free and private:** a local model (Holo-3.1) on a computer with a gaming
+  graphics card. About 0.9 seconds, and your screen stays on your own machines.
+- **Also works with** models from OpenAI and Google, with your own key.
+
+A fair warning: cheap models will feel slow and miss clicks. If Second Hand seems
+clumsy, try a better model before you give up on it.
+
+## Privacy
+
+**H2:** Your screen is your business
+
+To do the work, Second Hand sends pictures of your screen to the model you picked,
+using your own key. That's the only place they go. If the model runs on your own
+computer, they don't go anywhere at all.
+
+Nothing comes to us. There's no account, no sign-up and no tracking, on this website
+either. Your keys stay in your Mac's Keychain.
+
+## Get it
+
+**H2:** Get it
+
+Second Hand isn't ready to download yet. When it is, it'll be on GitHub.
+
+Button: Releases on GitHub
+
+Homebrew (coming soon): `brew install --cask second-hand`
+
+You'll need:
+- A Mac with Apple silicon (M1 or newer)
+- macOS 15 or later
+- A key from Anthropic, OpenAI or Google, or a local model
+
+## Questions
+
+**Can it go rogue?**
+It only acts while you've given it a job, and you can watch every move. Your mouse
+and keyboard always win, Esc twice stops it, and it asks before sending, deleting or
+paying for anything. It can still get things wrong, like clicking the wrong button,
+so keep an eye on it.
+
+**What does it cost?**
+The app is free. You pay your AI provider for what you use, at their prices. A local
+model costs nothing but electricity.
+
+**Does it work on Windows?**
+Not yet. It's built for the Mac first.
+
+**Is my data used for training?**
+That depends on the provider you pick, not on us. Here are their policies:
+Anthropic, OpenAI, Google. A local model sends nothing anywhere.
+
+**Why does it ask for so many permissions?**
+It needs Screen Recording to see the screen and Accessibility to move the pointer and
+type. macOS asks you for each one, and you can take them back any time in System
+Settings.
+
+**Is it finished?**
+No. It's early and hasn't been released. You can follow along on GitHub.
+
+## Footer
+
+Second Hand is open source under the Apache 2.0 license. Source code on GitHub.
+How it works.
+
+---
+
+## How it works (second page)
+
+**H1:** How it works
+
+For the curious. You don't need any of this to use it.
+
+- **It watches all the time.** It keeps a live, small copy of your screen, rather
+  than taking a screenshot only when asked.
+- **It acts while the model is still thinking.** The model writes its plan one short
+  line at a time. Each line becomes a click or a keystroke as soon as it arrives.
+- **It waits for the screen to settle.** After a click it watches until the screen
+  stops changing, instead of sleeping for a fixed time.
+- **Every action knows which picture it came from.** If that part of the screen has
+  changed since, the action is skipped rather than clicking blind.
+- **Your input always wins.** It notices your own mouse and keyboard and lets go.
+
+Numbers: about 0.5 s from seeing the screen to its first action with Claude Sonnet
+and Haiku. About 0.9 s with Holo-3.1 on a gaming graphics card.
+
+Testing: a proving ground of 10 scenarios, each run in a throwaway virtual Mac.
+
+Built with: native Swift, macOS first. Apache 2.0.
+
+---
+
+## Line-by-line critique (pass 1, before the final copy above)
+
+Earlier drafts and what changed:
+
+| Draft line | Problem | Now |
+|---|---|---|
+| "Your new AI assistant that actually uses your computer." | "AI assistant" is the category everyone uses; "actually" is filler. | "A second pair of hands for your Mac." Uses the name, says what it is. |
+| "...and stops the moment you touch the mouse." | Fine, but "stops" clashes with "Esc twice stops it". Touch only pauses. | "lets go the moment you reach for the mouse." |
+| "Fast. Private. Yours." | Rule-of-three slogan. Banned. | Cut. |
+| "Second Hand works with the apps you already use" | Marketing filler, and not something we've measured. | Cut. |
+| "It's like a polite houseguest" | Close, but "polite" is vague. | "a careful guest": careful is the point. |
+| "It keeps a diary." | Cute, but makes the log sound informal. | "It writes down everything it does." |
+| "Lightning fast: 0.5 s." | Hype word, number without context. | "About half a second ... half a tick of the second hand." The one joke, and it's true. |
+| "Your data never leaves your Mac." | False for cloud models. | Says exactly where pictures go: the provider you chose, or nowhere. |
+| "Download now" | It isn't downloadable. | "isn't ready to download yet" plus a "Releases on GitHub" button. |
+| "We'll never train on your data." | Not ours to promise. | "That depends on the provider you pick," with links. |
+| "Coming soon to Windows." | A promise. | "Not yet." |
+| "AI agent", "computer-use agent" on the main page | Jargon for a parent or teacher. | Main page says "AI model" once, where you must choose one. Jargon lives on How it works. |
+
+Read aloud: every sentence is under 25 words, has no em dashes and no exclamation
+marks, and none of the banned words.

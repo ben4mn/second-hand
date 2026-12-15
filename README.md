@@ -1,30 +1,60 @@
 # Second Hand
 
-A live computer-use agent for macOS, written in Swift.
+Second Hand is an open-source computer use agent for macOS: an AI that controls your Mac by watching the screen live and working with its own cursor while you watch. You bring your own API key (Claude, GPT, Gemini) or run a local LLM through Ollama. Written in Swift, licensed Apache-2.0.
 
-Second Hand watches the screen continuously, listens to the microphone, and drives the Mac with synthetic input while you watch. You bring your own API key (Anthropic, OpenAI, Gemini, or any OpenAI-compatible endpoint such as OpenRouter).
+[![License: Apache-2.0](https://img.shields.io/github/license/ben4mn/second-hand)](LICENSE)
+[![CI](https://img.shields.io/github/actions/workflow/status/ben4mn/second-hand/ci.yml?branch=main&label=CI)](https://github.com/ben4mn/second-hand/actions/workflows/ci.yml)
+[![macOS 15+](https://img.shields.io/badge/macOS-15%2B-blue)](#install)
+[![Swift 6](https://img.shields.io/badge/Swift-6-orange)](Package.swift)
 
-The name means a clock's second hand (it watches live) and a second pair of hands.
+The name has two meanings: a clock's second hand (it keeps watch live) and a second pair of hands (it does the work).
 
-Its speed comes from client plumbing rather than a special model:
+## What you can ask it
 
-- streams actions line by line as the model writes them
-- waits for the screen to settle instead of sleeping
-- ties each command to the captured frame it was issued against
-- sends small frames
-- your own mouse and keyboard always win
+Anything you would do yourself with a mouse and keyboard, if you had the time. Type the job the way you would say it to a friend sitting next to you.
 
-## Status
+- Rename these 40 photos by the date they were taken.
+- Fill in this form with the details from that email.
+- Find the cheapest flight in these three tabs.
+- Copy the totals from these receipts into my budget spreadsheet.
+- Make a folder for each student and move their essays into it.
 
-**Pre-alpha. Not usable yet.** Phase 0 is a scaffold: a menu bar app with a permissions window and an API key settings pane. See [docs/ROADMAP.md](docs/ROADMAP.md).
+It is early software, so short, clear jobs go best. You type the request for now; talking to it is planned (see [Status](#status-and-roadmap)).
+
+## You stay in charge
+
+- **Your mouse and keyboard always win.** Touch either and the agent lets go at once, then waits until you say to carry on.
+- **Press Escape twice to stop.** It ends the task, including while it waits for an answer.
+- **It asks before anything risky.** Clicking or pressing Return on a control labelled send, delete, pay, buy, post, publish, transfer and similar stops for your yes. Typing that looks like a credential asks too.
+- **Some places are off limits.** It will not type into password managers, terminals, secure text fields or the privacy and security panes of System Settings.
+- **It keeps a log.** Every input command is written to a JSON lines audit log in `~/Library/Application Support/SecondHand/Audit/`, with credential-looking text replaced by `[redacted]`.
+
+More in [docs/brain.md](docs/brain.md#safety-secondhandsafety).
+
+## Bring your own model
+
+Second Hand does the looking and the clicking. The thinking comes from a model you choose, with your own key or on your own hardware. A weak or slow model makes the whole thing feel broken, so the app grades your setup and warns you when it falls short.
+
+| Preset | Models | First action | Notes |
+|---|---|---|---|
+| Anthropic Fast | Claude Sonnet 5.5 acts, Haiku 5.5 watches and checks safety, Opus 5.5 plans | 0.58 s (Sonnet 5.5), 0.51 s (Haiku 5.5) | The default recommendation. Measured with five calls from a home connection. |
+| OpenAI | GPT-6.1 Terra acts, GPT-6 Luna watches | Not measured yet | |
+| Gemini | Gemini 4 Hydrogen acts turn by turn, Gemini 3.5 Flash-Lite watches and checks safety | Not measured yet | The realtime Gemini Live session is not built. |
+| Local (Ollama) | Holo-3.1-9B acts, Gemma 4 e4b watches | 0.9 s on an RTX 3080 | Your screen never leaves your machines. About 11 GB of VRAM for both. |
+| Local Budget (Ollama) | Holo-3.1-4B for every role | 0.57 s on an RTX 3080 | About 4 GB of VRAM. |
+| Budget | Gemini 3.5 Flash-Lite for every role | Not measured yet | Flagged as possibly slow or inaccurate. |
+
+"First action" is the time from a captured frame to the first command the model writes. Any OpenAI-compatible endpoint also works, such as OpenRouter, LM Studio or vLLM. Method, raw data and caveats: [docs/model-setups.md](docs/model-setups.md) and [docs/benchmarks/](docs/benchmarks/).
 
 ## Privacy
 
-Second Hand sends screen frames, and audio when voice is on, to the model provider **you** pick, using **your** key. Nothing goes anywhere else. Your provider's data policy applies to what you send them. API keys are stored in the macOS Keychain.
+Second Hand sends pictures of your screen to the model provider you pick, using your key. Nowhere else. If the model runs on your own machine, they go nowhere. Your provider's data policy applies to what you send. API keys live in the macOS Keychain and are never logged.
 
-## Build
+## Install
 
-Requirements: macOS 15+, Xcode 16+ (Swift 6), [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
+Pre-release. There is no signed download yet. Build from source:
+
+Requirements: macOS 15 or later, Xcode 16 or later (Swift 6), [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
 
 ```sh
 scripts/test.sh        # swift test for the core modules
@@ -33,8 +63,36 @@ scripts/build.sh       # build the app into .derived/
 open ".derived/Build/Products/Debug/Second Hand.app"
 ```
 
-Signing uses a local "Apple Development" identity so macOS privacy grants survive rebuilds. To build with your own identity, change `DEVELOPMENT_TEAM` in `project.yml`, or build unsigned with `scripts/build.sh Debug CODE_SIGNING_ALLOWED=NO`.
+Signing uses a local "Apple Development" identity so macOS privacy grants survive rebuilds. To use your own, change `DEVELOPMENT_TEAM` in `project.yml`, or build unsigned with `scripts/build.sh Debug CODE_SIGNING_ALLOWED=NO`.
+
+On first launch the app asks for Screen Recording, Accessibility, Input Monitoring and Microphone permissions, lets you pick a preset and paste a key, then runs a small test task.
+
+There is also a command line tool: `swift build -c release --product secondhand`, then `secondhand run "<task>" --setup <preset>`. See [docs/app.md](docs/app.md).
+
+## How it works
+
+Its speed comes from client plumbing rather than a special model:
+
+- It streams actions line by line and runs each one as it arrives, while the model is still writing ([action language](docs/action-language.md)).
+- It waits for the screen to settle instead of sleeping ([eyes](docs/eyes.md)).
+- It ties every command to the captured frame it was written for, and drops a click if the target changed since ([agent loop](docs/agent-loop.md)).
+- It sends small frames.
+- Synthetic input carries a tag, so your real input always wins ([hands](docs/hands.md)).
+
+Modules and boundaries are in [AGENTS.md](AGENTS.md) and [docs/adr/0001-architecture.md](docs/adr/0001-architecture.md). Tests run against fakes, against a deterministic test app called [Proving Ground](Tools/ProvingGround/README.md), and inside a disposable macOS VM ([scripts/vm/README.md](scripts/vm/README.md)). Common questions: [docs/faq.md](docs/faq.md).
+
+## Status and roadmap
+
+Pre-release, not ready for everyday use. Built so far: the action language, screen capture with settle detection, synthetic input with the overlay, the Anthropic, OpenAI and OpenAI-compatible clients, the agent loop with safety checks and the audit log, the menu bar app and the `secondhand` command line tool. Still ahead: voice and realtime model sessions, a public task benchmark and a signed, notarized release. See [docs/ROADMAP.md](docs/ROADMAP.md).
+
+## Contributing
+
+Issues and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) first; they cover module boundaries, branches and the rule that no secrets go in the repo. Security reports: [SECURITY.md](SECURITY.md). Community conduct: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+## Also known as
+
+Computer-use agent, desktop automation, AI agent for Mac, GUI agent, screen agent, vision-language model agent, bring your own key (BYOK), local LLM, MCP-free (it drives the screen directly instead of going through tool servers).

@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+message: "If you use Second Hand in research or writing, please cite it as below."
+title: "Second Hand"
+type: software
+abstract: >-
+  Second Hand is an open-source computer use agent for macOS, written in Swift.
+  It watches the screen live and does tasks with its own cursor while the user
+  watches. The user brings their own model: Claude, GPT, Gemini or a local
+  model through Ollama.
+authors:
+  - given-names: Ben
+    alias: ben4mn
+repository-code: "https://github.com/ben4mn/second-hand"
+license: Apache-2.0
+keywords:
+  - computer-use agent
+  - macOS
+  - desktop automation
+  - GUI agent
+  - vision-language model
+  - Swift
+  - local LLM

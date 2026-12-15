@@ -1,0 +1,54 @@
+name: Bug report
+description: Something did not work, or Second Hand did the wrong thing.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Remove API keys, passwords and anything private before you paste logs or screenshots.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you asked it to do, what it did, and what you expected.
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+      placeholder: "macOS 15.2"
+    validations:
+      required: true
+  - type: input
+    id: preset
+    attributes:
+      label: Model preset
+      description: The preset or models you used, and the grade the app showed for it.
+      placeholder: "Anthropic Fast, grade A"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Second Hand version or commit
+      placeholder: "main at abc1234"
+  - type: textarea
+    id: audit
+    attributes:
+      label: Audit log excerpt
+      description: >-
+        The relevant lines from the newest file in ~/Library/Application Support/SecondHand/Audit/.
+        Take out anything private first. Typed credentials are already written as [redacted], but check anyway.
+      render: json
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you send
+      options:
+        - label: I removed API keys and other secrets from everything I pasted.
+          required: true

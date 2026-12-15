@@ -447,9 +447,13 @@ public actor AgentLoop {
         let startFrame = sent.info.id
         let input = TurnInput(userText: pendingUserText, frames: [sent.frame], receipts: pendingReceipts, notes: pendingNotes)
 
-        // Send
+        // Send (unless stop arrived while encoding or waiting for the session)
         let channel = channel(for: dependencies.model)
         await channel.acquire()
+        if stopRequested {
+            await channel.release()
+            return TurnResult(end: .continue)
+        }
         let sendAt = clock.now()
         do {
             try await dependencies.model.send(input)
@@ -465,6 +469,7 @@ public actor AgentLoop {
 
         let state = TurnState(number: number, sentFrame: sent.frame)
         turn = state
+        if stopRequested { await abortTurn(.stopped) }
         let (items, itemSink) = AsyncStream<TurnItem>.makeStream()
         let finishedFlag = state.modelFinished
         let reader = Task { [settings, clock = dependencies.clock] in

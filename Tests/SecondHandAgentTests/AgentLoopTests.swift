@@ -15,24 +15,21 @@ private func whileRunning(_ rig: Rig, task: String = "do it", _ body: @escaping 
     let loop = rig.loop
     async let outcome = loop.run(task: task)
     await body(loop)
-    // If the body's wait timed out, the run may still be waiting for the user.
-    let watchdog = Task {
-        try await Task.sleep(nanoseconds: 30_000_000_000)
-        Issue.record("run did not finish after the test's interaction; stopping it")
-        await loop.stop()
-    }
-    let result = await outcome
-    watchdog.cancel()
-    return result
+    return await outcome
 }
 
 private func waitForConfirmation(_ loop: AgentLoop) async -> String? {
-    var reason: String?
-    _ = await eventually {
-        if case .waitingForUser(.confirmation(let r)) = await loop.state { reason = r; return true }
-        return false
+    await waitForState(loop) { if case .waitingForUser(.confirmation(let r)) = $0 { r } else { nil } }
+}
+
+/// Waits, event-driven, for the loop to enter a state. `stateChanges` buffers every
+/// transition from the loop's creation, so nothing is missed and no wall clock is
+/// involved; a run that ends first returns nil.
+private func waitForState<T>(_ loop: AgentLoop, _ match: (AgentState) -> T?) async -> T? {
+    for await state in loop.stateChanges {
+        if let m = match(state) { return m }
     }
-    return reason
+    return nil
 }
 
 /// Virtual-clock tests run one at a time: each clock advances when the process is
@@ -49,6 +46,7 @@ struct AgentLoopTests {
         let records = await rig.hands.records
         #expect(cmds(records) == [.click(at: ActionPoint(100, 100), button: .left, count: 1), .key([KeyChord(.cmd, .character("s"))])])
         let finished = try #require(await rig.actor.finishedAt.first)
+        try #require(records.count == 2)
         #expect(records[0].finishedAt < finished, "the click ran before the model finished its turn")
         // 1440-pixel picture of a 1440-point display: pixels map 1:1 to points.
         #expect(records[0].mapper.screenPoint(ActionPoint(100, 100)) == CGPoint(x: 100, y: 100))
@@ -181,6 +179,7 @@ struct AgentLoopTests {
         _ = await rig.loop.run(task: "x")
         let records = await rig.hands.records
         let finished = try #require(await rig.actor.finishedAt.first)
+        try #require(records.count == 2)
         #expect(records[0].startedAt >= finished, "classic runs nothing until the reply is complete")
         let gap = records[1].startedAt.seconds(since: records[0].finishedAt) * 1000
         #expect(abs(gap - 1000) < 1, "wait-change is a fixed 1 s pause in classic mode (\(gap))")
@@ -235,7 +234,7 @@ struct AgentLoopTests {
     func stopEndsTheRun() async {
         let rig = Rig(turns: [VM.turn(ttftMs: 5000, ["click 1,1"])])
         let outcome = await whileRunning(rig) { loop in
-            _ = await eventually { await rig.actor.sent.count == 1 }
+            _ = await waitForState(loop) { $0 == .thinking ? true : nil }
             await loop.stop()
         }
         #expect(outcome == .stopped)
@@ -418,7 +417,7 @@ struct AgentLoopTests {
     func askWaitsForTheAnswerAndSendsIt() async throws {
         let rig = Rig(turns: [VM.turn(["ask \"Which folder?\"", "click 1,1"]), VM.turn(["done \"ok\""])])
         let outcome = await whileRunning(rig) { loop in
-            _ = await eventually { if case .waitingForUser(.question("Which folder?")) = await loop.state { true } else { false } }
+            #expect(await waitForState(loop) { if case .waitingForUser(.question(let q)) = $0 { q } else { nil } } == "Which folder?")
             await loop.answer("Desktop")
         }
         #expect(outcome == .done(summary: "ok", verified: nil))

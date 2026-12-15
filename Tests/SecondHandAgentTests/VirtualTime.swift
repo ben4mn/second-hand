@@ -19,10 +19,11 @@ final class VirtualClock: AgentClock, @unchecked Sendable {
     private var cancelled: Set<UInt64> = []
     private var nextID: UInt64 = 0
     private var activity: UInt64 = 0
-    private var driver: Task<Void, Never>?
+    private var driverRunning = false
 
     func now() -> MonotonicInstant {
         lock.lock(); defer { lock.unlock() }
+        activity &+= 1 // a task reading the time is running: not quiet yet
         return MonotonicInstant(nanoseconds: current)
     }
 
@@ -85,15 +86,23 @@ final class VirtualClock: AgentClock, @unchecked Sendable {
     }
 
     /// Advances time whenever the system is quiet: the clock saw no activity for
-    /// `stablePolls` polls of 1 ms real time and someone is sleeping.
+    /// `stablePolls` real-time polls and someone is sleeping. The driver runs on its
+    /// own thread, outside the Swift concurrency pool, so a busy or narrow pool on a
+    /// small CI runner cannot starve it.
     func startAutoAdvance(stablePolls: Int = VirtualClock.defaultStablePolls) {
-        guard driver == nil else { return }
-        driver = Task.detached { [weak self] in
+        let started: Bool = lock.withLock {
+            if driverRunning { return false }
+            driverRunning = true
+            return true
+        }
+        guard started else { return }
+        let poll = VirtualClock.pollNanoseconds
+        let thread = Thread { [weak self] in
             var stable = 0
             var last: UInt64 = .max
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: VirtualClock.pollNanoseconds)
-                guard let self else { return }
+            while true {
+                Thread.sleep(forTimeInterval: Double(poll) / 1_000_000_000)
+                guard let self, self.isDriving else { return }
                 let s = self.snapshot
                 if s.activity == last, s.sleepers > 0 { stable += 1 } else { stable = 0 }
                 last = s.activity
@@ -103,7 +112,11 @@ final class VirtualClock: AgentClock, @unchecked Sendable {
                 }
             }
         }
+        thread.name = "VirtualClock driver"
+        thread.start()
     }
+
+    private var isDriving: Bool { lock.withLock { driverRunning } }
 
     /// Quiet polls before time jumps. Slow CI machines need a longer quiet window, or
     /// time can jump while a woken task is still waiting for a thread.
@@ -111,11 +124,8 @@ final class VirtualClock: AgentClock, @unchecked Sendable {
     static let pollNanoseconds: UInt64 = ProcessInfo.processInfo.environment["CI"] == nil ? 1_000_000 : 3_000_000
 
     func stopAutoAdvance() {
-        driver?.cancel()
-        driver = nil
+        lock.withLock { driverRunning = false }
     }
-
-    deinit { driver?.cancel() }
 }
 
 // MARK: - Model

@@ -187,9 +187,10 @@ role together. Rules, applied by `SetupGrader.grade(preset:)`:
 | `weak: true` | C, always |
 
 A readiness check (a user's own run) measures speed and clicks, not tasks. It can
-lift "untested" to B at most, and it cannot override failing task results. A bare
-setup (an edited preset, no preset at all) has no place to keep task results and is
-graded on catalog or measured numbers alone.
+lift "untested" to B at most, and it cannot override failing task results. A setup
+that is exactly a catalog preset's is graded as that preset, so a run and the picker
+agree. Any other setup (an edited preset, no preset at all) has no place to keep task
+results and is graded on catalog or measured numbers alone.
 
 Current evidence (update when a suite is rerun): Anthropic Fast 20 of 20, 2026-12-14,
 first command p50 0.89 s, p90 2.05 s (n=78 turns, 20 runs, about $0.50 total) → A.

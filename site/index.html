@@ -28,7 +28,7 @@
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="icon" href="favicon.png" type="image/png" sizes="64x64">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=0.1.1">
 <script>document.documentElement.classList.add('js')</script>
 </head>
 <body>
@@ -69,73 +69,31 @@
         <p class="status">Free and open source. Early days: <a href="#get">version 0.1 is here</a>.</p>
       </div>
 
-      <figure class="demo" aria-labelledby="demo-label">
+      <figure class="demo">
         <div class="demo-head">
-          <span id="demo-label">Illustration, not a recording</span>
+          <span>A real recording, at real speed</span>
           <button type="button" class="motion-toggle" id="motion" aria-pressed="false" hidden>Pause animations</button>
         </div>
-        <div class="screen" id="screen" data-state="idle" aria-hidden="true">
-          <div class="menubar"><svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.6"/><path d="M16 19.5V6" stroke="var(--red)" stroke-width="2.4" stroke-linecap="round"/></svg><span class="mbtime">9:41</span></div>
-          <div class="win">
-            <div class="win-bar"><i></i><i></i><i></i><b>Summer photos</b></div>
-            <div class="cols"><span></span><span>Name</span><span>Date taken</span></div>
-            <div class="row" data-date="2026-06-14" data-say="14 June"><span class="thumb" style="background:#9fb7c9"></span><span class="name">IMG_4012.jpg</span><span class="date">14 Jun 2026</span></div>
-            <div class="row" data-date="2026-06-15" data-say="15 June"><span class="thumb" style="background:#c9b48f"></span><span class="name">IMG_4013.jpg</span><span class="date">15 Jun 2026</span></div>
-            <div class="row" data-date="2026-06-15 (2)"><span class="thumb" style="background:#8fae94"></span><span class="name">IMG_4019.jpg</span><span class="date">15 Jun 2026</span></div>
-            <div class="row"><span class="thumb" style="background:#c79a94"></span><span class="name">IMG_4027.jpg</span><span class="date">21 Jun 2026</span></div>
-            <div class="row"><span class="thumb" style="background:#a3a0c4"></span><span class="name">IMG_4031.jpg</span><span class="date">22 Jun 2026</span></div>
-            <div class="row"><span class="thumb" style="background:#b9c49a"></span><span class="name">IMG_4036.jpg</span><span class="date">23 Jun 2026</span></div>
-            <div class="row"><span class="thumb" style="background:#94b2b8"></span><span class="name">IMG_4040.jpg</span><span class="date">23 Jun 2026</span></div>
-            <div class="row"><span class="thumb" style="background:#c4a9c0"></span><span class="name">IMG_4044.jpg</span><span class="date">28 Jun 2026</span></div>
-          </div>
-          <div class="panel">
-            <div class="panel-title"><svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="14" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M16 19.5V5" stroke="var(--red)" stroke-width="2" stroke-linecap="round"/></svg>Second Hand</div>
-            <p class="panel-task" id="task"></p>
-            <div class="panel-state" id="pstate">Ready</div>
-            <p class="log-title">Activity log</p>
-            <ol class="panel-log" id="log"></ol>
-          </div>
-          <span class="ring" id="ring"></span>
-          <svg class="cursor agent" id="agent" viewBox="0 0 16 22"><path d="M1 1v17l4.5-4.2 3 6.7 2.6-1.2-3-6.6H14z" stroke-width="1.3" stroke-linejoin="round"/></svg>
-          <svg class="cursor user" id="user" viewBox="0 0 16 22"><path d="M1 1v17l4.5-4.2 3 6.7 2.6-1.2-3-6.6H14z" stroke-width="1.3" stroke-linejoin="round"/></svg>
-        </div>
-        <figcaption>
-          <p class="caption" id="caption" aria-hidden="true"><span class="steps" id="step"><i></i><i></i><i></i><i></i><i></i><i></i></span><span id="say"></span></p>
-          <ol class="demo-static">
-            <li>You type: “Rename these photos by the date they were taken.”</li>
-            <li>It looks at your screen and reads the date on the first photo.</li>
-            <li>It renames the photo to that date, then moves on to the next one.</li>
-            <li>You move the mouse, so it pauses and waits for you.</li>
-          </ol>
-        </figcaption>
+        <video class="clip" src="rename-photos.mp4" poster="rename-photos.jpg" width="1200" height="750" muted loop playsinline preload="metadata" controls aria-label="Screen recording: Second Hand renames three photos in Finder to the dates they were last changed."></video>
+        <figcaption>We asked: “Rename the three photos in the open Finder window to the date in their Date Modified column.” It took 10 seconds. It spends the first few planning, then the red pointer does the work. Claude Sonnet, in a test Mac, cropped but not sped up.</figcaption>
       </figure>
     </section>
 
     <section class="section" id="ask" aria-labelledby="ask-h" data-name="What you can ask it">
       <div class="section-text">
         <h2 id="ask-h">What you can ask it</h2>
-        <p class="intro">Anything you would do yourself with a mouse and keyboard, if you had the time. Say it the way you’d say it to a friend sitting next to you.</p>
-        <ul class="asks" id="asks">
-          <li>Rename these 40 photos by the date they were taken.</li>
-          <li>Fill in this form with the details from that email.</li>
-          <li>Find the cheapest flight in these three tabs.</li>
-          <li>Copy the totals from these receipts into my budget spreadsheet.</li>
-          <li>Make a folder for each student and move their essays into it.</li>
-          <li>Change every slide in this deck to the same font.</li>
-        </ul>
+        <p class="intro">Small jobs you’d do yourself with a mouse and keyboard. Say it the way you’d say it to a friend sitting next to you.</p>
+        <p>Here we asked for a packing list for a weekend at the beach, with a bold title. It wrote the list, picked out the title and made it bold in 11 seconds.</p>
+        <p>We’ve also tested filling in forms, answering pop-up questions, scrolling to find things and dragging them into place.</p>
         <p class="note">For now you type the request. Talking to it comes later. It’s early software, so short, clear jobs go best.</p>
       </div>
-      <div class="asker" id="asker" aria-hidden="true">
-        <div class="cmdbar"><svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.6"/><path d="M16 19.5V6" stroke="var(--red)" stroke-width="2.4" stroke-linecap="round"/></svg><span class="cmd-text" id="cmd-text"></span><span class="caret"></span></div>
-        <div class="ba">
-          <div class="ba-card"><p class="ba-label">Before</p><div class="ba-body" id="before"></div></div>
-          <svg class="ba-arrow" viewBox="0 0 40 16"><path d="M2 8h34M30 3l6 5-6 5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          <div class="ba-card after"><p class="ba-label">After</p><div class="ba-body" id="after"></div></div>
-        </div>
-      </div>
+      <figure class="demo">
+        <video class="clip" src="packing-list.mp4" poster="packing-list.jpg" width="1200" height="750" muted loop playsinline preload="metadata" controls aria-label="Screen recording: Second Hand types a packing list in TextEdit and makes the title bold."></video>
+        <figcaption>Another real recording at real speed, in TextEdit on the same test Mac.</figcaption>
+      </figure>
     </section>
 
-    <section class="section flip" id="charge" aria-labelledby="charge-h" data-name="You stay in charge">
+    <section class="section wide" id="charge" aria-labelledby="charge-h" data-name="You stay in charge">
       <div class="section-text">
         <h2 id="charge-h">You stay in charge</h2>
         <p class="intro">It’s your computer. Second Hand behaves like a careful guest.</p>
@@ -143,29 +101,8 @@
           <div><dt>Touch the mouse and it pauses.</dt><dd>Move the mouse or press a key and it lets go straight away. It waits until you tell it to carry on.</dd></div>
           <div><dt>Press <kbd>Esc</kbd> <kbd>Esc</kbd> and it stops.</dt><dd>Two quick taps of the Escape key end the task, whatever it’s in the middle of.</dd></div>
           <div><dt>It asks before anything risky.</dt><dd>Before it sends, deletes, pays, buys or posts anything, it stops and asks you. Nothing happens until you say yes.</dd></div>
-          <div><dt>Some places are off limits.</dt><dd>It won’t type into password managers, the Terminal, or the privacy and security settings. It won’t type into password boxes anywhere.</dd></div>
           <div><dt>It writes down everything it does.</dt><dd>Every click and every keystroke goes into a log on your Mac, so you can look back at what happened.</dd></div>
-        </dl>
-      </div>
-      <div class="charge-visual">
-        <p class="try" id="try"><span class="for-mouse">Try it. Move your mouse onto the picture, or press <kbd>Esc</kbd> twice.</span><span class="for-touch">Try it. Tap the picture.</span></p>
-        <div class="scene" id="scene" tabindex="0" aria-label="Try-it scene: Second Hand replying to an email. Move your mouse here or press a key to pause it, press Escape twice to stop it.">
-          <div class="mail" aria-hidden="true">
-            <div class="win-bar"><i></i><i></i><i></i><b>Re: Thursday</b></div>
-            <div class="mail-head"><span>To</span><b>Sam</b></div>
-            <div class="mail-body"><span id="mail-text"></span><span class="caret" id="mail-caret"></span></div>
-            <div class="mail-foot"><span class="fake-btn" id="send-btn">Send</span></div>
-          </div>
-          <div class="scene-log" aria-hidden="true"><p class="log-title">Activity log</p><ol id="scene-log"></ol></div>
-          <svg class="cursor agent" id="s-agent" viewBox="0 0 16 22" aria-hidden="true"><path d="M1 1v17l4.5-4.2 3 6.7 2.6-1.2-3-6.6H14z" stroke-width="1.3" stroke-linejoin="round"/></svg>
-          <div class="ask-card" id="ask-card" hidden>
-            <p><b>Send this email to Sam?</b><br>It waits for your answer.</p>
-            <div class="ask-actions"><button type="button" id="deny">Don’t send</button><button type="button" id="allow" class="primary">Send</button></div>
-          </div>
-          <div class="scene-banner" id="banner" hidden><p id="banner-text"></p><button type="button" id="banner-btn"></button></div>
-          <p class="sr-only" id="scene-status" aria-live="polite"></p>
-        </div>
-        <figure class="offlimits">
+          <div><dt>Some places are off limits.</dt><dd>It won’t type into password managers, the Terminal, or the privacy and security settings. It won’t type into password boxes anywhere.<figure class="offlimits">
           <svg viewBox="0 0 420 96" role="img" aria-label="Drawing: password managers, the Terminal and the Privacy and Security settings, each crossed through in red.">
             <g class="ol-tile"><rect x="6" y="6" width="120" height="60" rx="9"/><path d="M54 34v-6a12 12 0 0 1 24 0v6" fill="none"/><rect x="48" y="34" width="36" height="24" rx="4"/><line class="ol-x" x1="12" y1="62" x2="120" y2="10"/></g>
             <g class="ol-tile"><rect x="150" y="6" width="120" height="60" rx="9"/><path d="M178 26l12 10-12 10M196 48h22" fill="none"/><line class="ol-x" x1="156" y1="62" x2="264" y2="10"/></g>
@@ -174,14 +111,15 @@
             <text x="210" y="88" text-anchor="middle">Terminal</text>
             <text x="354" y="88" text-anchor="middle">Privacy &amp; Security</text>
           </svg>
-        </figure>
+        </figure></dd></div>
+        </dl>
       </div>
     </section>
 
     <section class="section" id="brain" aria-labelledby="brain-h" data-name="Bring your own brain">
       <div class="section-text">
         <h2 id="brain-h">Bring your own brain</h2>
-        <p class="intro">Second Hand does the looking and the clicking. The thinking comes from an AI model that you pick and pay for with your own key. Your choice changes how it feels.</p>
+        <p class="intro">Second Hand does the looking and the clicking. The thinking comes from an AI model that you pick and pay for with your own key. Your choice decides how fast and how accurate it is.</p>
         <dl class="models">
           <div><dt>The one we suggest</dt><dd>Claude Sonnet does the work and Claude Haiku checks it, with a key from Anthropic. It usually takes about a second from seeing your screen to its first move. That’s one tick of the second hand.</dd></div>
           <div><dt>Built in, not yet tested</dt><dd>Models from OpenAI and Google, with your own key. We haven’t run our test tasks on them yet.</dd></div>
@@ -193,10 +131,9 @@
         <figure class="race" id="race">
           <div class="lanes" id="lanes">
             <div class="lane" data-t="0.9"><p class="lane-name">Claude Sonnet, with Haiku checking <span>Measured</span></p></div>
-            <div class="lane slow" data-t="3"><p class="lane-name">A slow model <span>Made up, to show the feel</span></p></div>
           </div>
           <div class="race-foot">
-            <figcaption>Time from seeing the screen to the first move. Each red hand goes round once a second. The top time is the middle one of 78 on our test tasks, and one in ten took 2 seconds or more. The bottom one isn’t a real model.</figcaption>
+            <figcaption>Time from seeing the screen to the first move. The red hand goes round once a second. This is the middle result of 78 on our test tasks, and one in ten took 2 seconds or more.</figcaption>
             <button type="button" id="race-btn" hidden>Run it again</button>
           </div>
         </figure>
@@ -258,7 +195,7 @@
         <h2 id="get-h">Get it</h2>
         <p class="intro">This is the first version, so expect rough edges. Open the download, then drag Second Hand into Applications.</p>
         <div class="get-row">
-          <a class="button" href="https://github.com/ben4mn/second-hand/releases/download/v0.1.0/Second-Hand-0.1.0.dmg"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>Download for Mac</a>
+          <a class="button" href="https://github.com/ben4mn/second-hand/releases/download/v0.1.1/Second-Hand-0.1.1.dmg"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>Download for Mac</a>
           <p class="brew">Or with Homebrew:<br><code>brew install --cask ben4mn/second-hand/second-hand</code></p>
         </div>
         <div class="first-open">
@@ -312,6 +249,6 @@
   </nav>
 </div></footer>
 
-<script src="site.js" defer></script>
+<script src="site.js?v=0.1.1" defer></script>
 </body>
 </html>

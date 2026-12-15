@@ -90,7 +90,7 @@ func testCatalog() -> ModelCatalog {
         CatalogModel(provider: .anthropic, modelID: "nodata", displayName: "No data", vision: true),
     ], presets: [
         CatalogPreset(id: "slow", name: "Slow", summary: "", setup: ModelSetup(actor: m("slow-c"))),
-        CatalogPreset(id: "good", name: "Good", summary: "", setup: ModelSetup(actor: m("fast-a"))),
+        CatalogPreset(id: "good", name: "Good", summary: "", setup: ModelSetup(actor: m("fast-a")), taskResults: TaskResults(suite: "t", passed: 10, total: 10, date: "2026-12-14", firstCommandP50Ms: 700)),
     ])
 }
 
@@ -156,7 +156,7 @@ func grade(_ setup: ModelSetup, measured: ReadinessCheckResult? = nil) -> SetupR
 }
 
 @Test func measuredResultsOverrideEstimates() {
-    let setup = ModelSetup(actor: m("slow-c"))
+    let setup = ModelSetup(actor: m("slow-c"), watcher: m("fast-a")) // not a preset: no task results needed for A
     let fast = ReadinessCheckResult(setup: setup, actorFirstTokenP50Ms: 700, frameToFirstCommandP50Ms: 1200, groundingHits: 19, groundingTargets: 20)
     let r = grade(setup, measured: fast)
     #expect(r.basis == .measured)

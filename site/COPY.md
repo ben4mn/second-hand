@@ -17,33 +17,30 @@ watch, and lets go the moment you reach for the mouse.
 **Clock caption (the name):** A clock's second hand keeps watch. A second pair of
 hands does the work.
 
-## Demo (illustration)
+## Recording (hero)
 
-Label: Illustration. Not a recording.
+Nothing on this site is staged or made up. Both videos are real runs at real speed.
 
-Task typed: Rename these photos by the date they were taken.
+Label: A real recording, at real speed
 
-Steps, one caption at a time:
-1. You type the job and press Return.
-2. It looks at your screen.
-3. It reads the date on the first photo.
-4. It renames it.
-5. Then the next one.
-6. You moved the mouse, so it paused and is waiting for you.
+We asked: "Rename the three photos in the open Finder window to the date in their Date
+Modified column." It took 10 seconds. It spends the first few planning, then the red
+pointer does the work. Claude Sonnet, in a test Mac, cropped but not sped up.
 
 ## What you can ask it
 
 **H2:** What you can ask it
 
-Anything you would do yourself with a mouse and keyboard, if you had the time.
-Say it the way you'd say it to a friend sitting next to you.
+Small jobs you'd do yourself with a mouse and keyboard. Say it the way you'd say it to
+a friend sitting next to you.
 
-- Rename these 40 photos by the date they were taken.
-- Fill in this form with the details from that email.
-- Find the cheapest flight in these three tabs.
-- Copy the totals from these receipts into my budget spreadsheet.
-- Make a folder for each student and move their essays into it.
-- Change every slide in this deck to the same font.
+Here we asked for a packing list for a weekend at the beach, with a bold title. It wrote
+the list, picked out the title and made it bold in 11 seconds.
+
+We've also tested filling in forms, answering pop-up questions, scrolling to find things
+and dragging them into place.
+
+Video caption: Another real recording at real speed, in TextEdit on the same test Mac.
 
 For now you type the request. Talking to it comes later. It's early software, so
 short, clear jobs go best.
@@ -71,7 +68,8 @@ It's your computer. Second Hand behaves like a careful guest.
 **H2:** Bring your own brain
 
 Second Hand does the looking and the clicking. The thinking comes from an AI model
-that you pick and pay for with your own key. Your choice changes how it feels.
+that you pick and pay for with your own key. Your choice decides how
+fast and how accurate it is.
 
 - **The one we suggest:** Claude Sonnet does the work and Claude Haiku checks it, with
   a key from Anthropic. It usually takes about a second from seeing your screen to its
@@ -216,56 +214,19 @@ marks, and none of the banned words.
 
 # v2 additions
 
-## Hero demo narration (a person watching, in sync with the cursor)
-
-1. It reads what you asked for.
-2. It looks over the folder: eight photos, all called IMG-something.
-3. It checks the date on the first one. 14 June.
-4. It clicks the name and types the new one.
-5. Done. Next photo, 15 June.
-6. You reached for your mouse, so it let go at once. It's waiting for you.
-
-## What you can ask it: before and after
-
-The command bar types each request, then shows a small drawn before and after.
-
-| Request | Before | After |
-|---|---|---|
-| Rename these 40 photos by the date they were taken. | IMG_4012.jpg … | 2026-06-14.jpg … |
-| Fill in this form with the details from that email. | An email from Dana with an address | The form, filled in |
-| Find the cheapest flight in these three tabs. | Three tabs: $412, $389, $455 | Tab 2, $389 |
-| Copy the totals from these receipts into my budget spreadsheet. | Three receipts | Three rows and a total |
-| Make a folder for each student and move their essays into it. | Loose essays | One folder each |
-| Change every slide in this deck to the same font. | Three fonts | One font |
-
-Labels: "Before", "After". Pick one: the list items are buttons.
-
-## You stay in charge: the try-it scene
-
-Task in the scene: Reply to Sam that Thursday works, then send it.
-
-- Hint (mouse): Try it. Move your mouse onto the picture, or press Esc twice.
-- Hint (touch): Try it. Tap the picture.
-- Paused: Paused. You took over. Button: Carry on
-- Stopped: Stopped. Esc twice ends the task. Button: Start again
-- After one Esc: Once more to stop.
-- Ask card: Send this email to Sam? Buttons: Don't send / Send
-- After Send: Sent, because you said yes.
-- After Don't send: Not sent. It'll ask what to do instead.
-- Log lines: Clicked Reply. Typed the reply. Asked before sending. You said yes: sent. You said no: not sent. Paused: you moved the mouse. Stopped: Esc pressed twice.
+## You stay in charge: the drawing
 
 Off-limits drawing labels: Password managers. Terminal. Privacy & Security settings.
 
 ## Bring your own brain: the race
 
-Button: Run it again. Each dial is a stopwatch; its red hand goes round once a second.
+Button: Run it again. The dial is a stopwatch; its red hand goes round once a second.
 
 - Claude Sonnet, with Haiku checking: 0.9 s. Measured.
-- A slow model: 3 s. Made up, to show the feel.
 
-Caption: Time from seeing the screen to the first move. Each red hand goes round once a
-second. The top time is the middle one of 78 on our test tasks, and one in ten took 2
-seconds or more. The bottom one isn't a real model.
+Caption: Time from seeing the screen to the first move. The red hand goes round once a
+second. This is the middle result of 78 on our test tasks, and one in ten took 2 seconds
+or more.
 
 ## Privacy diagram
 

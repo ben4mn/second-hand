@@ -11,13 +11,12 @@ The name has two meanings: a clock's second hand (it keeps watch live) and a sec
 
 ## What you can ask it
 
-Anything you would do yourself with a mouse and keyboard, if you had the time. Type the job the way you would say it to a friend sitting next to you.
+Small jobs you would do yourself with a mouse and keyboard. Type them the way you would say them to a friend sitting next to you. These two ran in real apps, and the recordings are at real speed:
 
-- Rename these 40 photos by the date they were taken.
-- Fill in this form with the details from that email.
-- Find the cheapest flight in these three tabs.
-- Copy the totals from these receipts into my budget spreadsheet.
-- Make a folder for each student and move their essays into it.
+- [Rename the three photos in the open Finder window](https://ben4mn.github.io/second-hand/) to the date in their Date Modified column (10 seconds).
+- [Write a packing list in TextEdit](https://ben4mn.github.io/second-hand/#ask) for a weekend at the beach, then make the title bold (11 seconds).
+
+Our test tasks also cover filling in forms, answering dialogs, scrolling, dragging and waiting for slow screens.
 
 It is early software, so short, clear jobs go best. You type the request for now; talking to it is planned (see [Status](#status-and-roadmap)).
 
@@ -52,7 +51,7 @@ Second Hand sends pictures of your screen to the model provider you pick, using 
 
 ## Install
 
-For a Mac with Apple silicon and macOS 15 or later. [Download version 0.1.0](https://github.com/ben4mn/second-hand/releases/download/v0.1.0/Second-Hand-0.1.0.dmg), or use Homebrew:
+For a Mac with Apple silicon and macOS 15 or later. [Download version 0.1.1](https://github.com/ben4mn/second-hand/releases/download/v0.1.1/Second-Hand-0.1.1.dmg), or use Homebrew:
 
 ```sh
 brew install --cask ben4mn/second-hand/second-hand
@@ -97,7 +96,7 @@ Modules and boundaries are in [AGENTS.md](AGENTS.md) and [docs/adr/0001-architec
 
 ## Status and roadmap
 
-Version 0.1.0 is an early release, not ready for everyday use. Built so far: the action language, screen capture with settle detection, synthetic input with the overlay, the Anthropic, OpenAI and OpenAI-compatible clients, the agent loop with safety checks and the audit log, the menu bar app and the `secondhand` command line tool. Still ahead: voice and realtime model sessions, a public task benchmark and a notarized release. See [docs/ROADMAP.md](docs/ROADMAP.md).
+Version 0.1.1 is an early release, not ready for everyday use. Built so far: the action language, screen capture with settle detection, synthetic input with the overlay, the Anthropic, OpenAI and OpenAI-compatible clients, the agent loop with safety checks and the audit log, the menu bar app and the `secondhand` command line tool. Still ahead: voice and realtime model sessions, a public task benchmark and a notarized release. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Contributing
 

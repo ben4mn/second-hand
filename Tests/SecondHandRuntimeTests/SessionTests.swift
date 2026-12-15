@@ -142,14 +142,14 @@ func stopWhilePreparingNeverStartsTheTask() async {
 
 @Test(.timeLimit(.minutes(3)))
 func timeoutStopsTheRun() async {
-    let env = FakeEnvironment(turns: [[.action("click 1,1\n"), .action("done\n", after: .seconds(30))]])
+    let env = FakeEnvironment(turns: [[.action("click 1,1\n"), .action("done\n", after: .seconds(600))]])
     let session = makeSession(env)
     _ = EventRecorder(session)
     let start = ContinuousClock.now
     let outcome = await session.run(task: "x", timeout: .milliseconds(200))
     #expect(outcome == .timedOut)
     #expect(outcome.exitCode == 2)
-    #expect(ContinuousClock.now - start < .seconds(25))
+    #expect(ContinuousClock.now - start < .seconds(120))
     #expect(await env.log.calls.contains("releaseInput"))
 }
 

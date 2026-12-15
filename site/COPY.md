@@ -149,12 +149,19 @@ and Input Monitoring so you can interrupt it. Microphone is for talking to it, w
 isn't built yet, so leave that off. macOS asks you for each one, and you can take them back any time in System
 Settings.
 
+**Is this an open-source Skydive?**
+It's an open-source alternative to OpenAI's Skydive. Both watch your screen live and
+work with their own cursor while you watch. Second Hand is free, its code is open, and
+it runs on the model you choose: Claude, GPT, Gemini or one you run yourself. It isn't
+as fast yet. It's an independent project, not affiliated with OpenAI.
+
 **Is it finished?**
 No. Version 0.1 is the first one out, and it's early. You can follow along on GitHub.
 
 ## Footer
 
-Second Hand is open source under the Apache 2.0 license. Source code on GitHub.
+Second Hand is open source under the Apache 2.0 license. It's an independent project,
+not affiliated with OpenAI. Source code on GitHub.
 How it works.
 
 ---

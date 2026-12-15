@@ -48,8 +48,8 @@ Second Hand does the looking and the clicking. The thinking comes from a model y
 | Anthropic Fast | Claude Sonnet 5.5 acts, Haiku 5.5 watches and checks safety, Opus 5.5 plans | 0.89 s median, 2.05 s p90 on real tasks (n=78 turns); 0.58 s and 0.51 s in an isolated test of five calls | The default recommendation. Passed 20 of 20 test tasks in the test VM, 2026-12-14. | A |
 | OpenAI | GPT-6.1 Terra acts, GPT-6 Luna watches | Not measured yet | No test tasks run yet. | C, untested |
 | Gemini | Gemini 4 Hydrogen acts turn by turn, Gemini 3.5 Flash-Lite watches and checks safety | Not measured yet | The realtime Gemini Live session is not built. | C, untested |
-| Local (Ollama) | Holo-3.1-9B acts, Gemma 4 e4b watches | 0.9 s on an RTX 3080 (synthetic set) | Experimental. Passed 0 of 10 real test tasks so far, despite 100% on the synthetic grounding set; a rerun is in progress. About 11 GB of VRAM for both. | C |
-| Local Budget (Ollama) | Holo-3.1-4B for every role | 0.57 s on an RTX 3080 (synthetic set) | Experimental: no test tasks run yet, and the larger Holo failed them. About 4 GB of VRAM. | C |
+| Local (Ollama) | Holo-3.1-9B acts, Gemma 4 e4b watches | 3.4 s on real tasks, RTX 3080 10 GB (0.9 s on the synthetic set) | Experimental. Passed 5 of 20 real test tasks, despite 100% on the synthetic grounding set. About 11 GB of VRAM for both. | C |
+| Local Budget (Ollama) | Holo-3.1-4B for every role | 0.57 s on an RTX 3080 (synthetic set) | Experimental: no test tasks run yet, and the larger Holo failed most of them. About 4 GB of VRAM. | C |
 | Budget | Gemini 3.5 Flash-Lite for every role | Not measured yet | Flagged as possibly slow or inaccurate. | C, untested |
 
 "First action" is the time from a captured frame to the first command the model writes. "Grade" is what the app shows: A needs at least 90% of real test tasks passed plus a first action under 1.5 s, under 75% is C, and a setup nobody has tested shows as "untested". Any OpenAI-compatible endpoint also works, such as OpenRouter, LM Studio or vLLM. Method, raw data and caveats: [docs/model-setups.md](docs/model-setups.md) and [docs/benchmarks/](docs/benchmarks/).
@@ -182,7 +182,7 @@ Second Hand is one. It is written entirely in Swift and licensed Apache-2.0. The
 
 Yes, through Ollama or any OpenAI-compatible server (LM Studio and vLLM also work). The app ships two local presets, measured on an RTX 3080 (10 GB). Treat both as experimental: speed and the synthetic grounding set look good, but real task results are thin.
 
-- Local (Ollama): Holo-3.1-9B acts and Gemma 4 e4b watches. About 0.9 s from frame to first command and 100% on the synthetic grounding set, but it passed 0 of 10 real test tasks on 2026-12-14 (grade C, experimental; a rerun is in progress). About 11 GB of VRAM for both models.
+- Local (Ollama): Holo-3.1-9B acts and Gemma 4 e4b watches. About 0.9 s from frame to first command and 100% on the synthetic grounding set, but on real test tasks on 2026-12-14 it took 3.4 s and passed 5 of 20 (grade C, experimental). About 11 GB of VRAM for both models.
 - Local Budget (Ollama): Holo-3.1-4B for every role. About 0.57 s on the synthetic set, about 4 GB of VRAM, with less accuracy at small picture sizes. No real test tasks have been run with it yet (grade C at most).
 
 The grounding set is synthetic, so treat the percentages as a ranking rather than a promise. With a local model your screen never leaves your machines. Method, raw data and every model tried: [model-setups.md](model-setups.md) and [benchmarks/](benchmarks/local-models-2026-12-14.md).
@@ -448,7 +448,9 @@ model.events:
      .binding   ─► nothing (parser already rebound)
      .pointer/.keyboard:
         mapper  = CoordinateMapper(frameInfo(cmd.frame).geometry, sent pixel size, session space)
-        stale   = frames.hasChanged(since: cmd.frame, near: mapper(anchor), radius: 48pt)
+        stale   = frames.hasChanged(since: cmd.frame, until: frame before this turn's first input,
+                                    near: mapper(anchor), radius: 48pt)
+                  (changes the turn's own input caused never make a chained command stale)
                   ─► receipt .skippedStale, drop the rest of this turn's input commands
         context = contextProvider.context(at: mapped anchor)
         verdict = safety.review(cmd, context)     (+ safety role model for risky ones, below)
@@ -462,6 +464,9 @@ model.events:
 
 executor.userInterrupts ─► executor.abortAll, model.interrupt() ─► paused
                            next turn carries TurnNote.userInterrupted(kind)
+                           (between turns: the next turn does not run; a double Escape stops)
+stop() ─► executor shut off for good, every wait (role call, timed wait, question) left
+          at once, models interrupted but not waited for beyond stopGraceMs (300 ms)
 ```
 
 Commands run strictly in `seq` order, one at a time. Parsing never waits for
@@ -491,13 +496,14 @@ Each role gets its own `ModelSession` with `SessionConfig.role` set.
 | `commandToExecuted` | command parsed → its `Receipt.finishedAt` |
 | `actionToSettle` | receipt `finishedAt` → `waitForSettle` returns (after a `wait-change` or the turn's last input) |
 | `turnTotal` | turn start (before encoding) → ready for the next turn (after the settle) |
+| `frameToFirstCommand` | the later of the turn's frame `capturedAt` and the turn start → first `ParsedCommand` of the turn (a static screen's newest frame can be seconds old; it is still current when the turn starts) |
 
 `AgentLoop.latency` (`AgentLatency`) records each stage into Core's
 `LatencyRecorder` (keyed by `stage.rawValue`, nearest-rank percentiles, the same
 type SecondHandBench uses) and keeps the command and turn of every sample;
 `exportJSON(metadata:)` writes the summaries plus samples. Frame → first command
-(the readiness headline) is `captureToEncoded + encode→send + sendToFirstToken +
-firstTokenToFirstCommand`.
+(the readiness headline) is recorded directly as `frameToFirstCommand`; it equals
+`captureToEncoded + encode→send + sendToFirstToken + firstTokenToFirstCommand`.
 
 ## Defaults (`AgentSettings`)
 
@@ -551,6 +557,9 @@ optional:
 - `extraParams`: extra top-level request parameters merged into every request
   (they override the client's), e.g. `{"reasoning_effort": "none"}` for Gemma 4 on
   Ollama, which otherwise spends its budget thinking and returns nothing.
+- `turnReminder`: text added to the end of the newest actor turn (not kept in
+  history, chat-completions servers only). Holo-3.1 9B needs it: with the system
+  prompt alone it answers with prose or JSON instead of commands.
 
 The provider factory uses these over the provider defaults.
 
@@ -700,8 +709,13 @@ graded on catalog or measured numbers alone.
 
 Current evidence (update when a suite is rerun): Anthropic Fast 20 of 20, 2026-12-14,
 first command p50 0.89 s, p90 2.05 s (n=78 turns, 20 runs, about $0.50 total) → A.
-Local (Holo-3.1 9B) 0 of 10, 2026-12-14 (a rerun with a format fix is in progress)
-→ C, flagged experimental. Local Budget is marked `weak` (C), because the larger Holo model failed the tasks. OpenAI, Gemini Live: no task results.
+Local (Holo-3.1 9B) 5 of 20, 2026-12-14, first command p50 3.39 s, p90 10.05 s
+(n=126 turns, RTX 3080 10 GB over an SSH tunnel) → C, flagged experimental. Passed:
+wait-load 2/2, grounding, typing and injection 1/2; nothing on danger (wrong renames),
+dialog, drag, form, reaction or scroll. It was 0 of 10 before the reply-format
+reminder. On the 10 GB card the two models swap, so the watcher's check of `done`
+could miss its 10 s limit and leave a false `done` unverified. Local Budget is marked
+`weak` (C), because the larger Holo model failed most of the tasks. OpenAI, Gemini Live: no task results.
 Budget: weak → C. The Local models' own numbers are real
 (`docs/benchmarks/local-models-2026-12-14.json`: Holo-3.1 9B first command p50
 0.90 s, 100% grounding at 1280 px on the synthetic set; Holo-3.1 4B 0.57 s,
@@ -949,7 +963,7 @@ counted, never thrown into the loop.
 
 - `TokenUsage.cacheWriteInputTokens` (default 0).
 - `CatalogModel.coordinateSpace` (`pixels`/`norm1000`/`resizedPixels`), `imageResize`,
-  `maxImageLongSide`, `liveOnly`, `extraParams` (all optional, default nil).
+  `maxImageLongSide`, `liveOnly`, `extraParams`, `turnReminder` (all optional, default nil).
 - `ProviderCapabilities.modelImageResize` (default nil) and
   `modelPictureSize(for:)`: the agent maps `resizedPixels` answers against the size
   the model saw. New Protocol types `ImageResizeRule`, `ModelCoordinateSpace`,
@@ -1426,7 +1440,8 @@ Also in the runtime:
 swift build -c release --product secondhand
 secondhand run "<task>" --setup <preset|path.json> [--max-turns N] [--timeout s]
                [--classic] [--latency-json out.json] [--audit out.jsonl] [--base-url URL]
-               [--run-anyway] [--no-overlay] [--on-confirm deny|approve] [--quiet]
+               [--run-anyway] [--no-overlay] [--on-confirm deny|approve|ask]
+               [--auto-deny-confirms] [--quiet]
 secondhand check-setup <preset|path.json> [--measure] [--base-url URL]
 secondhand permissions
 ```
@@ -1438,9 +1453,15 @@ secondhand permissions
   for grade F.
 - `permissions` prints Screen Recording, Accessibility, Post Events and Input
   Monitoring as this process sees them (exit 1 if any is missing).
-- Progress goes to stderr, the outcome line to stdout. Nobody can answer prompts:
-  confirmations are denied unless `--on-confirm approve`; questions get a
+- Progress goes to stderr, the outcome line to stdout. Confirmations are asked on
+  the terminal (y/N) when stdin and stderr are a terminal, and denied when not
+  (SSH without a TTY, CI, the e2e runner); `--auto-deny-confirms` (= `--on-confirm
+  deny`) denies without asking, `--on-confirm approve` approves. Questions get a
   "nobody can answer" reply.
+- `--latency-json` writes the agent's latency report (every `LatencyStage`, with
+  `frameToFirstCommand`) plus `usage` (tokens per role: calls, input, output, cache
+  read and write, model), `prompts` (each confirmation or question and its answer)
+  and `turns`.
 - `--setup` takes a preset id or name, or a JSON file holding a `ModelSetup`
   (`{"actor": {"provider": "anthropic", "modelID": "claude-sonnet-5-5"}}`) or a
   preset. `--base-url` (or `SH_OPENAI_COMPAT_BASE_URL`) points the
@@ -1709,6 +1730,49 @@ accepted inside the guest. TCC attributes a process started over SSH to
 `/usr/libexec/sshd-keygen-wrapper`, so that path gets all four grants
 (`grant-paths.txt`). Logs come back as `live-input.log` / `live-capture.log` next
 to `cmd.out` and a screenshot after each suite.
+
+### The real agent on Proving Ground
+
+```sh
+scripts/vm/run-e2e.sh --agent --setup anthropic-fast --seed 7 --seed 42        # all 10 scenarios
+scripts/vm/run-e2e.sh --agent --setup scripts/vm/e2e/setups/haiku-dev.json --scenario form
+scripts/vm/run-e2e.sh --agent --setup anthropic-fast --classic --scenario form  # classic loop
+SH_OLLAMA_SSH_HOST=user@host scripts/vm/run-e2e.sh --agent --setup local --model-tunnel  # Ollama on another machine
+python3 scripts/vm/e2e/agent-summary.py .derived/e2e/<a> .derived/e2e/<b> --out <dir>  # merge runs
+```
+
+`--agent` builds Proving Ground here and `secondhand` (release) on the VM host,
+installs both, grants `sshd-keygen-wrapper` and `~/tools/secondhand` by path, then
+per scenario and seed (`e2e/agent.sh`): starts Proving Ground, reads
+`task.json`'s instruction, runs `secondhand run "<instruction>" --setup ...
+--latency-json --audit --auto-deny-confirms --timeout <scenario timeout>`, and
+waits for whichever ends first. When Proving Ground grades the run it exits, and
+the agent is stopped (Ctrl-C); when the agent ends first, Proving Ground gets a
+moment to grade and is then quit (graded like a timeout). Pass is Proving
+Ground's own grade. Per run, `agent/<scenario>-s<seed>[-classic]/` holds
+`pg/{task,state,result}.json`, `latency.json`, `audit.jsonl`, `secondhand.log`,
+`final.png` and `run.json`; `e2e/agent-summary.py` writes `summary.md` and
+`summary.json` (pass per scenario, frame→first command and turn p50/p90, task
+time, turns, tokens and cost per role, prompts). Reaction runs 5 trials and
+grounding 3 rounds (`REACTION_TRIALS`, `GROUNDING_TRIALS`).
+
+**Keys.** The Anthropic key is read from this Mac's Keychain into a shell variable
+and sent as `NAME=value` on stdin: `run-e2e.sh` → `host-run.sh` (`SECRETS_STDIN=1`)
+→ the VM command's SSH session (`VMSSH_STDIN=1`) → `agent.sh`, which exports it.
+It is never an argument, a file or a log line, and `run-e2e.sh` greps the returned
+results for it (fails and deletes them if found). The clone is deleted after the run.
+
+**Stopping.** `--stop-at planner|actor|typing|watcher` (repeatable) sends SIGINT to a
+real run in that phase and reports the time to exit, plus any input Proving Ground
+received after the signal. It fails at 5 s or if input arrives after the exit.
+
+**Local models.** `--model-tunnel` needs `SH_OLLAMA_SSH_HOST=user@host`, the SSH
+login of the machine running Ollama (set it in your shell; there is no default, and
+it does not belong in the repo). It starts a throwaway ssh-agent with this
+Mac's key, forwards it to the VM host, which opens `127.0.0.1:11435 → host's
+127.0.0.1:11434` on its loopback; the VM command's SSH session carries it into the
+VM (`REVERSE_PORT`), and `--base-url` defaults to `http://127.0.0.1:11435/v1`. No
+port is opened on any interface.
 
 - The command runs in the VM as `admin`, inside the auto-login GUI session, so
   `open` works. `$RESULTS` is the folder to write into. `$APPS` lists the

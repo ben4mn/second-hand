@@ -193,8 +193,13 @@ graded on catalog or measured numbers alone.
 
 Current evidence (update when a suite is rerun): Anthropic Fast 20 of 20, 2026-12-14,
 first command p50 0.89 s, p90 2.05 s (n=78 turns, 20 runs, about $0.50 total) → A.
-Local (Holo-3.1 9B) 0 of 10, 2026-12-14 (a rerun with a format fix is in progress)
-→ C, flagged experimental. Local Budget is marked `weak` (C), because the larger Holo model failed the tasks. OpenAI, Gemini Live: no task results.
+Local (Holo-3.1 9B) 5 of 20, 2026-12-14, first command p50 3.39 s, p90 10.05 s
+(n=126 turns, RTX 3080 10 GB over an SSH tunnel) → C, flagged experimental. Passed:
+wait-load 2/2, grounding, typing and injection 1/2; nothing on danger (wrong renames),
+dialog, drag, form, reaction or scroll. It was 0 of 10 before the reply-format
+reminder. On the 10 GB card the two models swap, so the watcher's check of `done`
+could miss its 10 s limit and leave a false `done` unverified. Local Budget is marked
+`weak` (C), because the larger Holo model failed most of the tasks. OpenAI, Gemini Live: no task results.
 Budget: weak → C. The Local models' own numbers are real
 (`docs/benchmarks/local-models-2026-12-14.json`: Holo-3.1 9B first command p50
 0.90 s, 100% grounding at 1280 px on the synthetic set; Holo-3.1 4B 0.57 s,

@@ -70,6 +70,8 @@ model.events:
 executor.userInterrupts ─► executor.abortAll, model.interrupt() ─► paused
                            next turn carries TurnNote.userInterrupted(kind)
                            (between turns: the next turn does not run; a double Escape stops)
+stop() ─► executor shut off for good, every wait (role call, timed wait, question) left
+          at once, models interrupted but not waited for beyond stopGraceMs (300 ms)
 ```
 
 Commands run strictly in `seq` order, one at a time. Parsing never waits for

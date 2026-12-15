@@ -131,10 +131,10 @@ private func tasks(_ passed: Int, _ total: Int, ms: Int? = 900) -> TaskResults {
     let cat = try ModelCatalog.bundled()
     func g(_ id: String) throws -> SetupReadiness { SetupGrader.grade(preset: try #require(cat.preset(id: id)), catalog: cat) }
     #expect(try g("anthropic-fast").grade == .A)
-    // Local: fast and accurate on the synthetic set, but 0 of 10 real tasks passed.
+    // Local: fast and accurate on the synthetic set, but only 5 of 20 real tasks passed.
     let local = try g("local")
     #expect(local.grade == .C)
-    #expect(local.warnings.contains { $0.message == "Passed 0 of 10 test tasks" })
+    #expect(local.warnings.contains { $0.message == "Passed 5 of 20 test tasks" })
     #expect(try #require(cat.preset(id: "local")).warning?.contains("Experimental") == true)
     // No task evidence yet: measured numbers cap at B, unmeasured cloud presets are C and untested.
     #expect(try g("local-budget").grade == .C)

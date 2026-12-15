@@ -10,9 +10,14 @@ public enum CLICommand: Hashable, Sendable {
     case help
 }
 
-/// What to do when the agent asks for a confirmation and nobody is there to answer.
+/// What to do when the agent asks for a confirmation.
 public enum ConfirmAnswer: String, Hashable, Sendable {
-    case deny, approve
+    /// Decline every confirmation (the default when nobody is at a terminal).
+    case deny
+    /// Approve every confirmation.
+    case approve
+    /// Ask on the terminal, y/N (the default when stdin and stderr are a terminal).
+    case ask
 }
 
 public struct RunArguments: Hashable, Sendable {
@@ -26,12 +31,19 @@ public struct RunArguments: Hashable, Sendable {
     public var baseURL: String?
     public var runAnyway = false
     public var showOverlay = true
-    public var onConfirm: ConfirmAnswer = .deny
+    /// Nil: `ask` at a terminal, else `deny` (see `confirmAnswer(interactive:)`).
+    public var onConfirm: ConfirmAnswer?
     public var quiet = false
 
     public init(task: String, setup: String) {
         self.task = task
         self.setup = setup
+    }
+
+    /// The confirmation policy for this run: the flag, or ask when someone is at a
+    /// terminal and deny when not (automated runs, SSH without a TTY).
+    public func confirmAnswer(interactive: Bool) -> ConfirmAnswer {
+        onConfirm ?? (interactive ? .ask : .deny)
     }
 }
 
@@ -58,12 +70,16 @@ public enum CLIParser {
     Usage:
       secondhand run "<task>" --setup <preset|path.json> [--max-turns N] [--timeout seconds]
                      [--classic] [--latency-json out.json] [--audit out.jsonl] [--base-url URL]
-                     [--run-anyway] [--no-overlay] [--on-confirm deny|approve] [--quiet]
+                     [--run-anyway] [--no-overlay] [--on-confirm deny|approve|ask]
+                     [--auto-deny-confirms] [--quiet]
       secondhand check-setup <preset|path.json> [--measure] [--base-url URL]
       secondhand permissions
 
     Keys come from ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY and
     SH_OPENAI_COMPAT_API_KEY, or else the Keychain (the app's Settings).
+
+    Confirmations are asked on the terminal when there is one and denied when not;
+    --auto-deny-confirms (same as --on-confirm deny) denies them without asking.
 
     Exit codes (run): 0 done, 1 failed, 2 timeout, 3 stopped by user, 4 setup grade F.
     """
@@ -125,8 +141,9 @@ public enum CLIParser {
                 case "--quiet", "-q": run.quiet = true
                 case "--on-confirm":
                     let v = try value(a, &rest)
-                    guard let c = ConfirmAnswer(rawValue: v) else { throw CLIUsageError("--on-confirm is deny or approve, got \(v)") }
+                    guard let c = ConfirmAnswer(rawValue: v) else { throw CLIUsageError("--on-confirm is deny, approve or ask, got \(v)") }
                     run.onConfirm = c
+                case "--auto-deny-confirms": run.onConfirm = .deny
                 case "--":
                     if task == nil, !rest.isEmpty { task = rest.removeFirst() }
                 default:

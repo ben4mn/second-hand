@@ -75,6 +75,19 @@ func harmlessTitlesPass(_ title: String) {
     #expect(policy.review(click, context: ctx) == .allow, "\(title)")
 }
 
+/// Regression (Proving Ground form): ticking "Subscribe to the newsletter" was held for
+/// confirmation as a payment, and the run could not finish. Toggles commit nothing.
+@Test func togglesWithRiskyWordsAreNotHeld() {
+    for role in ["AXCheckBox", "AXRadioButton"] {
+        let ctx = ActionContext(frontmostBundleID: "com.example.app", targetAXTitle: "Subscribe to the newsletter", targetAXRole: role)
+        #expect(policy.review(click, context: ctx) == .allow, "\(role)")
+    }
+    let button = ActionContext(frontmostBundleID: "com.example.app", targetAXTitle: "Subscribe", targetAXRole: "AXButton")
+    #expect(isConfirm(policy.review(click, context: button)), "a Subscribe button still needs confirmation")
+    let delete = ActionContext(frontmostBundleID: "com.example.app", targetAXTitle: "Delete All", targetAXRole: "AXButton")
+    #expect(isConfirm(policy.review(click, context: delete)))
+}
+
 @Test func confirmationReasonNamesTheConsequence() {
     let m = RiskyWordMatcher()
     #expect(m.match("Pay $20")?.category == .payment)

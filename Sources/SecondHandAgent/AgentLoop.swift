@@ -521,6 +521,10 @@ public actor AgentLoop {
                 if !sawFirstCommand {
                     sawFirstCommand = true
                     await record(.firstTokenToFirstCommand, from: firstTokenAt ?? parsedAt, to: parsedAt, turn: number)
+                    // From when the picture was current: a static screen's newest frame may be
+                    // old, but it still shows the screen as it was when the turn started.
+                    let seen = max(sent.info.capturedAt.nanoseconds, turnStart.nanoseconds)
+                    await record(.frameToFirstCommand, from: MonotonicInstant(nanoseconds: seen), to: parsedAt, turn: number)
                     if self.state == .thinking { handle(.firstCommand) }
                 }
                 await process(c, parsedAt: parsedAt, turn: state)
@@ -655,8 +659,11 @@ public actor AgentLoop {
         }
 
         // Stale check: the screen changed near the target since the command's frame.
+        // Once this turn's own input has run, only changes before that input count:
+        // typing into one field must not make the click on the next field stale.
         let point = c.command.anchor.map { mapper.screenPoint($0) }
-        if let point, dependencies.frames.hasChanged(since: frameID, near: point, radius: CGFloat(settings.staleRadiusPoints)) {
+        if let point, dependencies.frames.hasChanged(since: frameID, until: t.frameBeforeFirstInput, near: point,
+                                                     radius: CGFloat(settings.staleRadiusPoints)) {
             let r = Receipt(seq: c.seq, outcome: .skippedStale, startedAt: clock.now(), finishedAt: clock.now())
             addReceipt(r, t)
             await audit(c, verdict: nil, context: nil, receipt: r)
@@ -700,6 +707,7 @@ public actor AgentLoop {
         // Execute.
         await dependencies.overlay.showIntent(c, mapper: mapper)
         t.frameBeforeLastInput = dependencies.frames.latest()?.id ?? frameID
+        if t.frameBeforeFirstInput == nil { t.frameBeforeFirstInput = t.frameBeforeLastInput }
         let receipt = await dependencies.executor.execute(c, mapper: mapper)
         if !c.textAlreadyStreamed { await record(.commandToExecuted, from: parsedAt, to: receipt.finishedAt, seq: c.seq, turn: t.number) }
         addReceipt(receipt, t)
@@ -728,11 +736,14 @@ public actor AgentLoop {
             if settings.mode == .classic {
                 try? await dependencies.clock.agentSleep(ms: settings.classicPauseMs)
             } else {
-                let after = t.frameBeforeLastInput ?? dependencies.frames.latest()?.id
-                let r = await dependencies.frames.waitForSettle(after: after, minQuietMs: settings.settleQuietMs,
-                                                                timeoutMs: min(timeout ?? settings.waitChangeTimeoutMs, settings.maxWaitMs))
+                // Changes since the last input, or (none yet this turn) since the frame the
+                // model is looking at: what appeared while it was thinking counts.
+                let after = t.frameBeforeLastInput ?? t.sentFrame.encoded.frameID
+                let limit = min(timeout ?? settings.waitChangeTimeoutMs, settings.maxWaitMs)
+                let r = await dependencies.frames.waitForSettle(after: after, minQuietMs: settings.settleQuietMs, timeoutMs: limit)
                 if let last = t.lastInputFinishedAt { await record(.actionToSettle, from: last, to: clock.now(), seq: c.seq, turn: t.number) }
-                if r.timedOut, !r.changed { outcome = .failed(reason: "no change within \(timeout ?? settings.waitChangeTimeoutMs) ms") }
+                // Report the wait that really happened (long waits are capped at maxWaitMs).
+                if r.timedOut, !r.changed { outcome = .failed(reason: "no change within \(limit) ms") }
             }
             t.settledAfterLastInput = true
         default:
@@ -1090,6 +1101,8 @@ private final class TurnState {
     var inputOK = 0
     var lastInputFinishedAt: MonotonicInstant?
     var frameBeforeLastInput: FrameID?
+    /// The newest frame just before this turn's first input ran (bounds the stale check).
+    var frameBeforeFirstInput: FrameID?
     var settledAfterLastInput = true
     /// Set by the reader once the model's `turnFinished` arrived (no interrupt needed then).
     let modelFinished = Flag()

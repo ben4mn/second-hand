@@ -109,7 +109,12 @@ public final class FakeFrameSource: FrameSource {
     }
 
     public func hasChanged(since: FrameID, near: CGPoint?, radius: CGFloat) -> Bool {
+        hasChanged(since: since, until: nil, near: near, radius: radius)
+    }
+
+    /// The rule sees only frames up to `until`.
+    public func hasChanged(since: FrameID, until: FrameID?, near: CGPoint?, radius: CGFloat) -> Bool {
         let (rule, frames) = state.withLock { ($0.changeRule, $0.frames) }
-        return rule(since, near, radius, frames)
+        return rule(since, near, radius, until.map { u in frames.filter { $0.id <= u } } ?? frames)
     }
 }

@@ -17,6 +17,10 @@ public enum LatencyStage: String, Hashable, Sendable, CaseIterable, Codable {
     case actionToSettle
     /// Turn start (before encoding) → ready for the next turn (after the settle).
     case turnTotal
+    /// The later of the turn's frame `FrameInfo.capturedAt` and the turn start → first
+    /// `ParsedCommand` of the turn (the readiness headline, measured directly). A static
+    /// screen's newest frame can be old; it is still current when the turn starts.
+    case frameToFirstCommand
 }
 
 /// One measurement.

@@ -3,6 +3,7 @@ import SecondHandAgent
 import SecondHandCore
 import SecondHandProtocol
 import SecondHandProviders
+import Synchronization
 
 /// The CLI's work, separate from `main` so tests can drive it with a fake environment.
 public struct CLIRunner: Sendable {
@@ -12,11 +13,18 @@ public struct CLIRunner: Sendable {
     public var log: @Sendable (String) -> Void
     /// Result lines (stdout in the real CLI).
     public var print: @Sendable (String) -> Void
+    /// True when someone is at a terminal to answer prompts.
+    public var interactive: Bool
+    /// Asks the person at the terminal; returns their line (nil at end of input).
+    public var readAnswer: @Sendable (String) async -> String?
 
     public init(catalog: ModelCatalog, environment: [String: String] = ProcessInfo.processInfo.environment,
+                interactive: Bool = false, readAnswer: @escaping @Sendable (String) async -> String? = { _ in nil },
                 log: @escaping @Sendable (String) -> Void, print: @escaping @Sendable (String) -> Void) {
         self.catalog = catalog
         self.environment = environment
+        self.interactive = interactive
+        self.readAnswer = readAnswer
         self.log = log
         self.print = print
     }
@@ -61,15 +69,24 @@ public struct CLIRunner: Sendable {
         register(session)
         let quiet = args.quiet
         let log = self.log
-        let onConfirm = args.onConfirm
+        let onConfirm = args.confirmAnswer(interactive: interactive)
+        let readAnswer = self.readAnswer
+        let prompts = PromptLog()
         let follower = Task {
             for await e in session.events {
                 switch e {
                 case .prompt(.confirm(let reason)):
-                    log("confirm: \(reason) -> \(onConfirm.rawValue)")
-                    await session.confirm(onConfirm == .approve)
+                    var approved = onConfirm == .approve
+                    if onConfirm == .ask {
+                        let reply = await readAnswer("Allow? \(reason) [y/N] ")
+                        approved = ["y", "yes"].contains(reply?.trimmingCharacters(in: .whitespaces).lowercased() ?? "")
+                    }
+                    log("confirm: \(reason) -> \(approved ? "approved" : "denied")\(onConfirm == .ask ? "" : " (\(onConfirm.rawValue))")")
+                    prompts.add(kind: "confirm", text: reason, answer: approved ? "approved" : "denied")
+                    await session.confirm(approved)
                 case .prompt(.question(let q)):
                     log("question: \(q) -> no answer (non-interactive)")
+                    prompts.add(kind: "question", text: q, answer: nil)
                     await session.answer("Nobody can answer right now (non-interactive run). Continue without it if you can, or end with done and explain.")
                 default:
                     if !quiet, let line = Self.line(for: e) { log(line) }
@@ -87,13 +104,25 @@ public struct CLIRunner: Sendable {
             do {
                 let url = Self.fileURL(path)
                 try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try latency.exportJSON(metadata: meta).write(to: url)
+                try Self.runReport(latency: latency, metadata: meta, usage: session.usage.snapshot(), prompts: prompts.all).write(to: url)
             } catch {
                 log("secondhand: could not write latency JSON: \(error.localizedDescription)")
             }
         }
         print(outcome.summary)
         return outcome.exitCode
+    }
+
+    /// The `--latency-json` file: the agent's latency report plus `usage` (tokens per
+    /// role), `prompts` (confirmations and questions with their answers) and `turns`.
+    static func runReport(latency: AgentLatency, metadata: [String: String], usage: [String: UsageMeter.Totals],
+                          prompts: [[String: String]]) throws -> Data {
+        var obj = try JSONSerialization.jsonObject(with: latency.exportJSON(metadata: metadata)) as? [String: Any] ?? [:]
+        let e = JSONEncoder()
+        obj["usage"] = try JSONSerialization.jsonObject(with: e.encode(usage))
+        obj["prompts"] = prompts
+        obj["turns"] = latency.all().filter { $0.stage == .turnTotal }.count
+        return try JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys])
     }
 
     /// A progress line for an event, or nil to skip it.
@@ -109,7 +138,7 @@ public struct CLIRunner: Sendable {
         case .preparing: return "preparing capture, input and models"
         case .started(let t): return "task: \(t)"
         case .turnStarted(let n): return "turn \(n)"
-        case .command(let c): return "  > \(c.sourceLine)"
+        case .command(let c): return c.sourceLine.isEmpty ? nil : "  > \(c.sourceLine)" // streamed type fragments have no line
         case .receipt(let r): return r.outcome == .ok ? nil : "  < \(r.description)"
         case .say(let s): return "say: \(s)"
         case .plan(let p): return "plan: \(p)"
@@ -168,4 +197,15 @@ public struct CLIRunner: Sendable {
         if let id = r.recommendedPresetID { out.append("recommended preset: \(id)") }
         return out
     }
+}
+
+/// Prompts the run hit, in order (for the run report).
+final class PromptLog: Sendable {
+    private let items = Mutex<[[String: String]]>([])
+    func add(kind: String, text: String, answer: String?) {
+        var d = ["kind": kind, "text": text]
+        if let answer { d["answer"] = answer }
+        items.withLock { $0.append(d) }
+    }
+    var all: [[String: String]] { items.withLock { $0 } }
 }

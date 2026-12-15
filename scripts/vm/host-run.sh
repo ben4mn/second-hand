@@ -12,8 +12,15 @@
 #                          gets RESULTS=<dir> and APPS="<paths>" in its env
 #   <run-dir>/results/     filled with whatever cmd.sh writes to $RESULTS,
 #                          plus screenshot-*.png, timings.txt, vm.log
+#   REVERSE_PORT=n         the command's SSH session forwards the VM's 127.0.0.1:n
+#                          to this host's 127.0.0.1:n (a model server tunnel)
+#   SECRETS_STDIN=1        read NAME=value lines from stdin (never a file or an
+#                          argument) and hand them to cmd.sh on its stdin, with
+#                          SH_SECRETS=1 set; cmd.sh exports them itself
 set -uo pipefail
 . "$(dirname "$0")/common.sh"
+secrets=""
+if [ -n "${SECRETS_STDIN:-}" ]; then secrets=$(cat); fi
 run="${1:?run dir}"; run=$(cd "$run" && pwd)
 name="sh-e2e-$(basename "$run")"
 res="$run/results"; mkdir -p "$res"
@@ -75,8 +82,14 @@ T install-and-grant
 
 rc=0
 if [ -f "$run/cmd.sh" ]; then
-  VS "mkdir -p ~/results && RESULTS=~/results APPS=$(printf '%q' "$apps") ${xdev:+DEVELOPER_DIR=$(printf '%q' "$xdev") }bash '$share/cmd.sh'" > "$res/cmd.out" 2>&1 || rc=$?
+  envs="RESULTS=~/results APPS=$(printf '%q' "$apps") ${xdev:+DEVELOPER_DIR=$(printf '%q' "$xdev") }"
+  if [ -n "$secrets" ]; then
+    printf '%s\n' "$secrets" | VMSSH_REVERSE="${REVERSE_PORT:-}" VMSSH_STDIN=1 VS "mkdir -p ~/results && SH_SECRETS=1 ${envs}bash '$share/cmd.sh'" > "$res/cmd.out" 2>&1 || rc=$?
+  else
+    VMSSH_REVERSE="${REVERSE_PORT:-}" VS "mkdir -p ~/results && ${envs}bash '$share/cmd.sh'" > "$res/cmd.out" 2>&1 || rc=$?
+  fi
 fi
+secrets=""
 T command
 VS "/usr/sbin/screencapture -x ~/results/screenshot-final.png" >/dev/null 2>&1 || true
 VS "cp -R ~/results/. '$share/results/'" || true

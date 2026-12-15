@@ -53,7 +53,9 @@ model.events:
      .binding   ─► nothing (parser already rebound)
      .pointer/.keyboard:
         mapper  = CoordinateMapper(frameInfo(cmd.frame).geometry, sent pixel size, session space)
-        stale   = frames.hasChanged(since: cmd.frame, near: mapper(anchor), radius: 48pt)
+        stale   = frames.hasChanged(since: cmd.frame, until: frame before this turn's first input,
+                                    near: mapper(anchor), radius: 48pt)
+                  (changes the turn's own input caused never make a chained command stale)
                   ─► receipt .skippedStale, drop the rest of this turn's input commands
         context = contextProvider.context(at: mapped anchor)
         verdict = safety.review(cmd, context)     (+ safety role model for risky ones, below)
@@ -97,13 +99,14 @@ Each role gets its own `ModelSession` with `SessionConfig.role` set.
 | `commandToExecuted` | command parsed → its `Receipt.finishedAt` |
 | `actionToSettle` | receipt `finishedAt` → `waitForSettle` returns (after a `wait-change` or the turn's last input) |
 | `turnTotal` | turn start (before encoding) → ready for the next turn (after the settle) |
+| `frameToFirstCommand` | the later of the turn's frame `capturedAt` and the turn start → first `ParsedCommand` of the turn (a static screen's newest frame can be seconds old; it is still current when the turn starts) |
 
 `AgentLoop.latency` (`AgentLatency`) records each stage into Core's
 `LatencyRecorder` (keyed by `stage.rawValue`, nearest-rank percentiles, the same
 type SecondHandBench uses) and keeps the command and turn of every sample;
 `exportJSON(metadata:)` writes the summaries plus samples. Frame → first command
-(the readiness headline) is `captureToEncoded + encode→send + sendToFirstToken +
-firstTokenToFirstCommand`.
+(the readiness headline) is recorded directly as `frameToFirstCommand`; it equals
+`captureToEncoded + encode→send + sendToFirstToken + firstTokenToFirstCommand`.
 
 ## Defaults (`AgentSettings`)
 

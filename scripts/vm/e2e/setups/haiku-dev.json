@@ -1,0 +1,3 @@
+{"actor": {"provider": "anthropic", "modelID": "claude-haiku-5-5"},
+ "watcher": {"provider": "anthropic", "modelID": "claude-haiku-5-5"},
+ "safety": {"provider": "anthropic", "modelID": "claude-haiku-5-5"}}

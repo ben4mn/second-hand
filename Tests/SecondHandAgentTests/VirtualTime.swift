@@ -344,7 +344,12 @@ final class VirtualScreen: FrameSource, @unchecked Sendable {
     }
 
     func hasChanged(since: FrameID, near: CGPoint?, radius: CGFloat) -> Bool {
-        let frames = materialize()
+        hasChanged(since: since, until: nil, near: near, radius: radius)
+    }
+
+    func hasChanged(since: FrameID, until: FrameID?, near: CGPoint?, radius: CGFloat) -> Bool {
+        var frames = materialize()
+        if let until { frames.removeAll { $0.id > until } }
         if let rule = changeRule { return rule(since, near, radius, frames) }
         return frames.contains { $0.id > since && $0.changeScore > 0 }
     }

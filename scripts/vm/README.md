@@ -68,6 +68,45 @@ accepted inside the guest. TCC attributes a process started over SSH to
 (`grant-paths.txt`). Logs come back as `live-input.log` / `live-capture.log` next
 to `cmd.out` and a screenshot after each suite.
 
+### The real agent on Proving Ground
+
+```sh
+scripts/vm/run-e2e.sh --agent --setup anthropic-fast --seed 7 --seed 42        # all 10 scenarios
+scripts/vm/run-e2e.sh --agent --setup scripts/vm/e2e/setups/haiku-dev.json --scenario form
+scripts/vm/run-e2e.sh --agent --setup anthropic-fast --classic --scenario form  # classic loop
+SH_OLLAMA_SSH_HOST=user@host scripts/vm/run-e2e.sh --agent --setup local --model-tunnel  # Ollama on another machine
+python3 scripts/vm/e2e/agent-summary.py .derived/e2e/<a> .derived/e2e/<b> --out <dir>  # merge runs
+```
+
+`--agent` builds Proving Ground here and `secondhand` (release) on the VM host,
+installs both, grants `sshd-keygen-wrapper` and `~/tools/secondhand` by path, then
+per scenario and seed (`e2e/agent.sh`): starts Proving Ground, reads
+`task.json`'s instruction, runs `secondhand run "<instruction>" --setup ...
+--latency-json --audit --auto-deny-confirms --timeout <scenario timeout>`, and
+waits for whichever ends first. When Proving Ground grades the run it exits, and
+the agent is stopped (Ctrl-C); when the agent ends first, Proving Ground gets a
+moment to grade and is then quit (graded like a timeout). Pass is Proving
+Ground's own grade. Per run, `agent/<scenario>-s<seed>[-classic]/` holds
+`pg/{task,state,result}.json`, `latency.json`, `audit.jsonl`, `secondhand.log`,
+`final.png` and `run.json`; `e2e/agent-summary.py` writes `summary.md` and
+`summary.json` (pass per scenario, frame→first command and turn p50/p90, task
+time, turns, tokens and cost per role, prompts). Reaction runs 5 trials and
+grounding 3 rounds (`REACTION_TRIALS`, `GROUNDING_TRIALS`).
+
+**Keys.** The Anthropic key is read from this Mac's Keychain into a shell variable
+and sent as `NAME=value` on stdin: `run-e2e.sh` → `host-run.sh` (`SECRETS_STDIN=1`)
+→ the VM command's SSH session (`VMSSH_STDIN=1`) → `agent.sh`, which exports it.
+It is never an argument, a file or a log line, and `run-e2e.sh` greps the returned
+results for it (fails and deletes them if found). The clone is deleted after the run.
+
+**Local models.** `--model-tunnel` needs `SH_OLLAMA_SSH_HOST=user@host`, the SSH
+login of the machine running Ollama (set it in your shell; there is no default, and
+it does not belong in the repo). It starts a throwaway ssh-agent with this
+Mac's key, forwards it to the VM host, which opens `127.0.0.1:11435 → host's
+127.0.0.1:11434` on its loopback; the VM command's SSH session carries it into the
+VM (`REVERSE_PORT`), and `--base-url` defaults to `http://127.0.0.1:11435/v1`. No
+port is opened on any interface.
+
 - The command runs in the VM as `admin`, inside the auto-login GUI session, so
   `open` works. `$RESULTS` is the folder to write into. `$APPS` lists the
   installed paths.

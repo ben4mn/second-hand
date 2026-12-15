@@ -204,6 +204,9 @@ public struct AgentSettings: Hashable, Sendable {
     public var maxTurnRetries: Int = 2
     /// Longest wait for a watcher, safety or planner reply.
     public var roleTimeoutMs: Int = 10_000
+    /// After an `.interrupted` receipt, the longest wait for the matching `UserInterrupt`
+    /// (it says which kind). Input is already released by then.
+    public var interruptEventGraceMs: Int = 2000
     /// Identifies this run in the audit log.
     public var sessionID: String = UUID().uuidString
 
@@ -266,6 +269,15 @@ public actor AgentLoop {
     private var userWait: CheckedContinuation<UserReply, Never>?
     private var interruptMonitor: Task<Void, Never>?
     private var lastInterruptKind: UserInterrupt.Kind?
+    /// An interrupt that arrived between turns: the next turn must not run.
+    private var unhandledInterrupt: UserInterrupt.Kind?
+    /// An interrupt ignored while waiting for the user (they may be clicking the prompt).
+    /// The executor may still refuse the next command because of it, without a new event.
+    private var ignoredInterrupt: UserInterrupt.Kind?
+    /// Interrupt events received so far.
+    private var interruptCount = 0
+    /// Commands waiting for the interrupt event that goes with an `.interrupted` receipt.
+    private var interruptWaiters: [CheckedContinuation<Void, Never>] = []
     private var channels: [ObjectIdentifier: SessionChannel] = [:]
     /// Encoded size and geometry of every frame sent, for mapping commands bound to it.
     private var sentFrames: [FrameID: SentFrame] = [:]
@@ -297,6 +309,8 @@ public actor AgentLoop {
         if case .goWithWarning(let w) = decision { updateContinuation.yield(.warning(w)) }
         guard state == .idle || isPaused else { return .paused(.error("A task is already running")) }
         startInterruptMonitor()
+        unhandledInterrupt = nil
+        ignoredInterrupt = nil
         self.task = task
         turnNumber = 0
         pendingUserText = task
@@ -316,6 +330,8 @@ public actor AgentLoop {
         guard isPaused else { return state == .idle ? .stopped : .paused(.error("Not paused")) }
         startInterruptMonitor()
         stopRequested = false
+        unhandledInterrupt = nil // input from the pause is over; the user handed control back
+        ignoredInterrupt = nil
         if let note { pendingNotes.append(.text(note)) }
         handle(.resume)
         return await drive()
@@ -337,6 +353,7 @@ public actor AgentLoop {
     public func stop() async {
         stopRequested = true
         resolveWait(.stop)
+        wakeInterruptWaiters()
         await abortTurn(.stopped)
         handle(.stop)
     }
@@ -454,6 +471,13 @@ public actor AgentLoop {
             await channel.release()
             return TurnResult(end: .continue)
         }
+        if let kind = unhandledInterrupt {
+            // The user took over between turns. Nothing was sent: keep the input for the resume.
+            unhandledInterrupt = nil
+            await channel.release()
+            await dependencies.executor.abortAll(reason: "user input")
+            return TurnResult(end: .interrupted(kind))
+        }
         let sendAt = clock.now()
         do {
             try await dependencies.model.send(input)
@@ -469,6 +493,10 @@ public actor AgentLoop {
 
         let state = TurnState(number: number, sentFrame: sent.frame)
         turn = state
+        if let kind = unhandledInterrupt { // arrived while sending
+            unhandledInterrupt = nil
+            await abortTurn(.userInterrupt(kind))
+        }
         if stopRequested { await abortTurn(.stopped) }
         let (items, itemSink) = AsyncStream<TurnItem>.makeStream()
         let finishedFlag = state.modelFinished
@@ -681,9 +709,12 @@ public actor AgentLoop {
         t.settledAfterLastInput = false
         if receipt.outcome == .ok { t.inputOK += 1 }
         if receipt.outcome == .interrupted, t.abort == nil {
-            // The executor saw real user input; its interrupt event may still be in flight.
-            for _ in 0..<5 where lastInterruptKind == nil { await Task.yield() }
-            await abortTurn(.userInterrupt(lastInterruptKind ?? .mouse))
+            // The executor saw real user input: release everything now. Its interrupt event
+            // may still be in flight (it arrives through the monitor task), so wait for it
+            // before the turn ends: it corrects the kind, and a double Escape must stop.
+            let seen = interruptCount
+            await abortTurn(.userInterrupt(ignoredInterrupt ?? lastInterruptKind ?? .mouse))
+            if ignoredInterrupt == nil { await waitForInterruptEvent(after: seen) }
         }
     }
 
@@ -889,16 +920,38 @@ public actor AgentLoop {
         }
     }
 
+    /// Waits (bounded) for the interrupt event behind an `.interrupted` receipt. The
+    /// monitor puts the right kind on the turn when it arrives.
+    private func waitForInterruptEvent(after seen: Int) async {
+        guard interruptCount == seen, !stopRequested else { return }
+        let timer = Task { [weak self, clock = dependencies.clock, ms = settings.interruptEventGraceMs] in
+            try? await clock.agentSleep(ms: ms)
+            if !Task.isCancelled { await self?.wakeInterruptWaiters() }
+        }
+        await withCheckedContinuation { interruptWaiters.append($0) }
+        timer.cancel()
+    }
+
+    private func wakeInterruptWaiters() {
+        let waiters = interruptWaiters
+        interruptWaiters = []
+        for w in waiters { w.resume() }
+    }
+
     private func userInterrupted(_ i: UserInterrupt) async {
         lastInterruptKind = i.kind
+        interruptCount += 1
+        defer { wakeInterruptWaiters() }
         switch state {
         case .waitingForUser:
             if i.kind == .doubleEscape {
                 stopRequested = true
                 resolveWait(.stop)
+            } else {
+                ignoredInterrupt = i.kind
             }
         case .thinking, .acting:
-            if turn != nil { await abortTurn(.userInterrupt(i.kind)) }
+            if turn != nil { await abortTurn(.userInterrupt(i.kind)) } else if unhandledInterrupt != .doubleEscape { unhandledInterrupt = i.kind }
         default:
             break
         }
@@ -908,7 +961,8 @@ public actor AgentLoop {
     private func abortTurn(_ reason: TurnState.Abort) async {
         guard let t = turn else { return }
         if let existing = t.abort {
-            // A user interrupt or stop outranks a softer reason.
+            // A user interrupt or stop outranks a softer reason; a double Escape or stop is final.
+            if existing == .stopped || (existing == .userInterrupt(.doubleEscape) && reason != .stopped) { return }
             guard existing != reason, reason == .stopped || { if case .userInterrupt = reason { true } else { false } }() else { return }
         }
         t.abort = reason
@@ -923,6 +977,8 @@ public actor AgentLoop {
 
     private func waitForUser() async -> UserReply {
         if stopRequested || Task.isCancelled { return .stop }
+        if unhandledInterrupt == .doubleEscape { return .stop }
+        unhandledInterrupt = nil // the loop is already waiting for the user
         // A cancelled run (the caller went away) stops instead of waiting forever.
         return await withTaskCancellationHandler {
             await withCheckedContinuation { userWait = $0 }

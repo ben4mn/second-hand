@@ -201,6 +201,21 @@ func stopWhilePausedEndsTheRun() async {
     #expect(await env.log.calls == ["startCapture"] + teardownOrder)
 }
 
+/// Stop (or the timeout) right after the loop pauses, before the session reports it.
+@Test(.timeLimit(.minutes(3)))
+func stopBeforeThePauseIsReportedEndsTheRun() async {
+    let hands = RecordingExecutor()
+    await hands.interrupt(beforeSeq: 1, kind: .keyboard)
+    let env = FakeEnvironment(turns: [[.action("click 1,1\n")]], executor: hands)
+    let session = makeSession(env)
+    let rec = EventRecorder(session)
+    async let outcome = session.run(task: "x")
+    #expect(await rec.waitFor { $0 == .state(.paused(.userInterrupt(.keyboard))) } != nil)
+    await session.stop()
+    #expect(await outcome == .stopped)
+    #expect(await env.log.calls == ["startCapture"] + teardownOrder)
+}
+
 @Test(.timeLimit(.minutes(3)))
 func requestedPauseShowsAsPausedNotTakeover() async {
     let hands = HoldingHands()

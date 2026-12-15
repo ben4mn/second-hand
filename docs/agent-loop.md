@@ -67,6 +67,7 @@ model.events:
 
 executor.userInterrupts ─► executor.abortAll, model.interrupt() ─► paused
                            next turn carries TurnNote.userInterrupted(kind)
+                           (between turns: the next turn does not run; a double Escape stops)
 ```
 
 Commands run strictly in `seq` order, one at a time. Parsing never waits for

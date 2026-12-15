@@ -175,6 +175,8 @@ public actor Session {
                     return .stopped
                 }
                 await drain()
+                // A stop (or the timeout) during the drain found no pause to end.
+                if let stopped = stoppedOutcome() { return stopped }
                 emit(.paused(info))
                 isPaused = true
                 let decision = await withCheckedContinuation { pauseWait = $0 }

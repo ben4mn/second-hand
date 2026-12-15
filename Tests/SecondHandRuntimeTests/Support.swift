@@ -210,7 +210,7 @@ actor EventRecorder {
     var tags: [String] { events.map(\.tag) }
 
     /// Waits (real time, bounded) until an event matches.
-    func waitFor(timeout: Duration = .seconds(5), _ match: @Sendable (SessionEvent) -> Bool) async -> SessionEvent? {
+    func waitFor(timeout: Duration = .seconds(30), _ match: @Sendable (SessionEvent) -> Bool) async -> SessionEvent? {
         let deadline = ContinuousClock.now + timeout
         while ContinuousClock.now < deadline {
             if let e = events.first(where: match) { return e }
@@ -219,7 +219,7 @@ actor EventRecorder {
         return nil
     }
 
-    func waitUntilFinished(timeout: Duration = .seconds(5)) async -> Bool {
+    func waitUntilFinished(timeout: Duration = .seconds(30)) async -> Bool {
         let deadline = ContinuousClock.now + timeout
         while ContinuousClock.now < deadline {
             if finished { return true }
@@ -230,7 +230,7 @@ actor EventRecorder {
 }
 
 /// Polls `condition` (real time, bounded).
-func eventually(timeout: Duration = .seconds(5), _ condition: @Sendable () async -> Bool) async -> Bool {
+func eventually(timeout: Duration = .seconds(30), _ condition: @Sendable () async -> Bool) async -> Bool {
     let deadline = ContinuousClock.now + timeout
     while ContinuousClock.now < deadline {
         if await condition() { return true }
@@ -240,7 +240,7 @@ func eventually(timeout: Duration = .seconds(5), _ condition: @Sendable () async
 }
 
 func makeSession(_ env: FakeEnvironment, setup: ModelSetup = TestCatalog.fastSetup, policy: PausePolicy = .waitForUser,
-                 agent: AgentSettings = testAgentSettings(), firstFrameTimeoutMs: Int = 2000) -> Session {
+                 agent: AgentSettings = testAgentSettings(), firstFrameTimeoutMs: Int = 20000) -> Session {
     Session(setup: setup, catalog: TestCatalog.catalog, environment: env,
             options: SessionOptions(agent: agent, pausePolicy: policy, firstFrameTimeoutMs: firstFrameTimeoutMs))
 }

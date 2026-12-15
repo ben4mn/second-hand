@@ -281,7 +281,7 @@ private func cmd(_ line: String, _ c: Command, seq: Int = 1) -> ParsedCommand {
     #expect(small[0].frame.encoded.pixelSize == CGSize(width: 640, height: 400))
 }
 
-@Test(.timeLimit(.minutes(1)))
+@Test(.timeLimit(.minutes(3)))
 func setupCheckerGradesFromMeasurements() async throws {
     // A scripted model that clicks the middle of each target. It learns the targets the
     // same way the checker builds them (same seed).

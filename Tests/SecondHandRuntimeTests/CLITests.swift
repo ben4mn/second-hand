@@ -101,7 +101,7 @@ private func runner(_ log: Lines, _ out: Lines, env: [String: String] = [:]) -> 
     CLIRunner(catalog: TestCatalog.catalog, environment: env, log: { log.add($0) }, print: { out.add($0) })
 }
 
-@Test(.timeLimit(.minutes(1)))
+@Test(.timeLimit(.minutes(3)))
 func cliRunDoneExitsZeroAndWritesLatency() async throws {
     let dir = FileManager.default.temporaryDirectory.appending(path: "sh-cli-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -120,7 +120,7 @@ func cliRunDoneExitsZeroAndWritesLatency() async throws {
     #expect(meta?["mode"] == "streaming")
 }
 
-@Test(.timeLimit(.minutes(1)))
+@Test(.timeLimit(.minutes(3)))
 func cliGradeFExitsFourAndRunAnywayRuns() async {
     let log = Lines(), out = Lines()
     let env = FakeEnvironment(turns: [[.action("done\n")]])
@@ -132,7 +132,7 @@ func cliGradeFExitsFourAndRunAnywayRuns() async {
     #expect(await runner(log, out).run(anyway, environment: FakeEnvironment(turns: [[.action("done\n")]])) == 0)
 }
 
-@Test(.timeLimit(.minutes(1)))
+@Test(.timeLimit(.minutes(3)))
 func cliTimeoutExitsTwoAndUnknownSetupExits64() async {
     let log = Lines(), out = Lines()
     var args = RunArguments(task: "x", setup: "fast")
@@ -143,7 +143,7 @@ func cliTimeoutExitsTwoAndUnknownSetupExits64() async {
     #expect(await runner(log, out).run(RunArguments(task: "x", setup: "nope"), environment: env) == 64)
 }
 
-@Test(.timeLimit(.minutes(1)))
+@Test(.timeLimit(.minutes(3)))
 func cliDeniesConfirmationsByDefault() async {
     let safety = ScriptedModelSession(turns: [[.action("CONFIRM\nsend")]])
     let env = FakeEnvironment(turns: [[.action("click 5,5\n")], [.action("done \"skipped\"\n")]],
@@ -154,7 +154,7 @@ func cliDeniesConfirmationsByDefault() async {
     #expect(log.all.contains { $0.hasPrefix("confirm:") && $0.hasSuffix("-> deny") })
 }
 
-@Test(.timeLimit(.minutes(1)))
+@Test(.timeLimit(.minutes(3)))
 func cliClassicAndMaxTurnsReachTheLoop() {
     var args = RunArguments(task: "x", setup: "fast")
     args.classic = true

@@ -5,29 +5,36 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Second Hand: a second pair of hands for your Mac</title>
 <meta name="description" content="Tell it what you need done. Second Hand does it on your Mac while you watch, and lets go the moment you reach for the mouse. Free and open source.">
-<meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#f7f7f4" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#1b1e24" media="(prefers-color-scheme: dark)">
-<link rel="icon" href="favicon.svg" type="image/svg+xml">
-<link rel="icon" href="favicon.png" type="image/png" sizes="64x64">
-<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="canonical" href="https://ben4mn.github.io/second-hand/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Second Hand">
 <meta property="og:title" content="Second Hand: a second pair of hands for your Mac">
 <meta property="og:description" content="Tell it what you need done. It does it on your screen while you watch, and lets go the moment you reach for the mouse.">
+<meta property="og:url" content="https://ben4mn.github.io/second-hand/">
 <meta property="og:image" content="https://ben4mn.github.io/second-hand/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="A clock face with a red second hand, next to the words: Second Hand, a second pair of hands for your Mac.">
-<meta property="og:url" content="https://ben4mn.github.io/second-hand/">
 <meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Second Hand: a second pair of hands for your Mac">
+<meta name="twitter:description" content="Tell it what you need done. It does it on your screen while you watch, and lets go the moment you reach for the mouse.">
+<meta name="twitter:image" content="https://ben4mn.github.io/second-hand/og.png">
+<meta name="twitter:image:alt" content="A clock face with a red second hand, next to the words: Second Hand, a second pair of hands for your Mac.">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Second Hand", "description": "A free, open-source Mac app that does tasks on your screen while you watch. You bring your own AI model: a key from Anthropic, OpenAI or Google, or a local model.", "url": "https://ben4mn.github.io/second-hand/", "operatingSystem": "macOS 15+", "applicationCategory": "UtilitiesApplication", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "license": "https://www.apache.org/licenses/LICENSE-2.0", "codeRepository": "https://github.com/ben4mn/second-hand", "isAccessibleForFree": true, "image": "https://ben4mn.github.io/second-hand/og.png"}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "Can it go rogue?", "acceptedAnswer": {"@type": "Answer", "text": "It only acts while you’ve given it a job, and you can watch every move. Your mouse and keyboard always win, Esc twice stops it, and it asks before sending, deleting or paying for anything. It can still get things wrong, like clicking the wrong button, so keep an eye on it."}}, {"@type": "Question", "name": "What does it cost?", "acceptedAnswer": {"@type": "Answer", "text": "The app is free. You pay your AI provider for what you use, at their prices. A local model costs nothing but electricity."}}, {"@type": "Question", "name": "Does it work on Windows?", "acceptedAnswer": {"@type": "Answer", "text": "Not yet. It’s built for the Mac first."}}, {"@type": "Question", "name": "Is my data used for training?", "acceptedAnswer": {"@type": "Answer", "text": "That depends on the provider you pick, not on us. Here are their policies: Anthropic, OpenAI, Google. A local model sends nothing anywhere."}}, {"@type": "Question", "name": "Why does it ask for so many permissions?", "acceptedAnswer": {"@type": "Answer", "text": "It needs Screen Recording to see the screen and Accessibility to move the pointer and type. macOS asks you for each one, and you can take them back any time in System Settings."}}, {"@type": "Question", "name": "Is it finished?", "acceptedAnswer": {"@type": "Answer", "text": "No. It’s early and hasn’t been released. You can follow along on GitHub."}}]}</script>
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f7f7f4" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#161412" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="icon" href="favicon.png" type="image/png" sizes="64x64">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="stylesheet" href="style.css">
 <script>document.documentElement.classList.add('js')</script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
 
-<header class="wrap masthead">
+<header class="wrap masthead" id="top">
   <a class="wordmark" href="./" aria-label="Second Hand, home">
     <svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="14" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 16V8.5M16 16l5 3" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M16 19.5V5" stroke="var(--red)" stroke-width="1.4" stroke-linecap="round"/><circle cx="16" cy="16" r="1.8" fill="var(--red)"/></svg>
     Second Hand
@@ -42,71 +49,73 @@
 <main id="main">
   <div class="wrap">
     <section class="hero" aria-labelledby="title">
-      <div>
+      <div class="hero-text">
+        <figure class="dial" id="dial">
+          <svg viewBox="-100 -100 200 200" role="img" aria-label="A clock showing the current time, its red second hand sweeping round">
+            <defs><line id="tm" x1="0" y1="-93" x2="0" y2="-87"/><line id="th" x1="0" y1="-93" x2="0" y2="-81"/></defs>
+            <circle class="face" r="98"/>
+            <g class="ticks">
+            <use href="#th" stroke-width="2" transform="rotate(0)"/><use href="#tm" stroke-width="0.7" transform="rotate(6)"/><use href="#tm" stroke-width="0.7" transform="rotate(12)"/><use href="#tm" stroke-width="0.7" transform="rotate(18)"/><use href="#tm" stroke-width="0.7" transform="rotate(24)"/><use href="#th" stroke-width="2" transform="rotate(30)"/><use href="#tm" stroke-width="0.7" transform="rotate(36)"/><use href="#tm" stroke-width="0.7" transform="rotate(42)"/><use href="#tm" stroke-width="0.7" transform="rotate(48)"/><use href="#tm" stroke-width="0.7" transform="rotate(54)"/><use href="#th" stroke-width="2" transform="rotate(60)"/><use href="#tm" stroke-width="0.7" transform="rotate(66)"/><use href="#tm" stroke-width="0.7" transform="rotate(72)"/><use href="#tm" stroke-width="0.7" transform="rotate(78)"/><use href="#tm" stroke-width="0.7" transform="rotate(84)"/><use href="#th" stroke-width="2" transform="rotate(90)"/><use href="#tm" stroke-width="0.7" transform="rotate(96)"/><use href="#tm" stroke-width="0.7" transform="rotate(102)"/><use href="#tm" stroke-width="0.7" transform="rotate(108)"/><use href="#tm" stroke-width="0.7" transform="rotate(114)"/><use href="#th" stroke-width="2" transform="rotate(120)"/><use href="#tm" stroke-width="0.7" transform="rotate(126)"/><use href="#tm" stroke-width="0.7" transform="rotate(132)"/><use href="#tm" stroke-width="0.7" transform="rotate(138)"/><use href="#tm" stroke-width="0.7" transform="rotate(144)"/><use href="#th" stroke-width="2" transform="rotate(150)"/><use href="#tm" stroke-width="0.7" transform="rotate(156)"/><use href="#tm" stroke-width="0.7" transform="rotate(162)"/><use href="#tm" stroke-width="0.7" transform="rotate(168)"/><use href="#tm" stroke-width="0.7" transform="rotate(174)"/><use href="#th" stroke-width="2" transform="rotate(180)"/><use href="#tm" stroke-width="0.7" transform="rotate(186)"/><use href="#tm" stroke-width="0.7" transform="rotate(192)"/><use href="#tm" stroke-width="0.7" transform="rotate(198)"/><use href="#tm" stroke-width="0.7" transform="rotate(204)"/><use href="#th" stroke-width="2" transform="rotate(210)"/><use href="#tm" stroke-width="0.7" transform="rotate(216)"/><use href="#tm" stroke-width="0.7" transform="rotate(222)"/><use href="#tm" stroke-width="0.7" transform="rotate(228)"/><use href="#tm" stroke-width="0.7" transform="rotate(234)"/><use href="#th" stroke-width="2" transform="rotate(240)"/><use href="#tm" stroke-width="0.7" transform="rotate(246)"/><use href="#tm" stroke-width="0.7" transform="rotate(252)"/><use href="#tm" stroke-width="0.7" transform="rotate(258)"/><use href="#tm" stroke-width="0.7" transform="rotate(264)"/><use href="#th" stroke-width="2" transform="rotate(270)"/><use href="#tm" stroke-width="0.7" transform="rotate(276)"/><use href="#tm" stroke-width="0.7" transform="rotate(282)"/><use href="#tm" stroke-width="0.7" transform="rotate(288)"/><use href="#tm" stroke-width="0.7" transform="rotate(294)"/><use href="#th" stroke-width="2" transform="rotate(300)"/><use href="#tm" stroke-width="0.7" transform="rotate(306)"/><use href="#tm" stroke-width="0.7" transform="rotate(312)"/><use href="#tm" stroke-width="0.7" transform="rotate(318)"/><use href="#tm" stroke-width="0.7" transform="rotate(324)"/><use href="#th" stroke-width="2" transform="rotate(330)"/><use href="#tm" stroke-width="0.7" transform="rotate(336)"/><use href="#tm" stroke-width="0.7" transform="rotate(342)"/><use href="#tm" stroke-width="0.7" transform="rotate(348)"/><use href="#tm" stroke-width="0.7" transform="rotate(354)"/>
+            </g>
+            <g class="hand hand-h"><path d="M-2.6 8 L-1.6 -50 L1.6 -50 L2.6 8 Z"/></g>
+            <g class="hand hand-m"><path d="M-1.9 10 L-1 -84 L1 -84 L1.9 10 Z"/></g>
+            <g class="hand hand-s" id="hand-s"><line x1="0" y1="-88" x2="0" y2="20" stroke-width="1.4" stroke-linecap="round"/><circle r="2.6"/></g>
+            <circle class="cap" r="1"/>
+          </svg>
+          <figcaption>A clock’s second hand keeps watch. A second pair of hands does the work.</figcaption>
+        </figure>
         <h1 id="title"><span>A second pair</span> <span>of hands</span> <span>for your Mac.</span></h1>
         <p class="lede">Tell it what you need done. Second Hand does it on your screen while you watch, and lets go the moment you reach for the mouse.</p>
         <p class="status">Free and open source. Early days: <a href="#get">not ready to download yet</a>.</p>
       </div>
-      <figure class="dial">
-        <svg viewBox="-100 -100 200 200" role="img" aria-label="A clock showing the current time, its red second hand sweeping round">
-          <defs><line id="tm" x1="0" y1="-93" x2="0" y2="-87"/><line id="th" x1="0" y1="-93" x2="0" y2="-81"/></defs>
-          <circle class="face" r="98"/>
-          <g class="ticks">
-            <use href="#th" stroke-width="2" transform="rotate(0)"/><use href="#tm" stroke-width="0.7" transform="rotate(6)"/><use href="#tm" stroke-width="0.7" transform="rotate(12)"/><use href="#tm" stroke-width="0.7" transform="rotate(18)"/><use href="#tm" stroke-width="0.7" transform="rotate(24)"/><use href="#th" stroke-width="2" transform="rotate(30)"/><use href="#tm" stroke-width="0.7" transform="rotate(36)"/><use href="#tm" stroke-width="0.7" transform="rotate(42)"/><use href="#tm" stroke-width="0.7" transform="rotate(48)"/><use href="#tm" stroke-width="0.7" transform="rotate(54)"/><use href="#th" stroke-width="2" transform="rotate(60)"/><use href="#tm" stroke-width="0.7" transform="rotate(66)"/><use href="#tm" stroke-width="0.7" transform="rotate(72)"/><use href="#tm" stroke-width="0.7" transform="rotate(78)"/><use href="#tm" stroke-width="0.7" transform="rotate(84)"/><use href="#th" stroke-width="2" transform="rotate(90)"/><use href="#tm" stroke-width="0.7" transform="rotate(96)"/><use href="#tm" stroke-width="0.7" transform="rotate(102)"/><use href="#tm" stroke-width="0.7" transform="rotate(108)"/><use href="#tm" stroke-width="0.7" transform="rotate(114)"/><use href="#th" stroke-width="2" transform="rotate(120)"/><use href="#tm" stroke-width="0.7" transform="rotate(126)"/><use href="#tm" stroke-width="0.7" transform="rotate(132)"/><use href="#tm" stroke-width="0.7" transform="rotate(138)"/><use href="#tm" stroke-width="0.7" transform="rotate(144)"/><use href="#th" stroke-width="2" transform="rotate(150)"/><use href="#tm" stroke-width="0.7" transform="rotate(156)"/><use href="#tm" stroke-width="0.7" transform="rotate(162)"/><use href="#tm" stroke-width="0.7" transform="rotate(168)"/><use href="#tm" stroke-width="0.7" transform="rotate(174)"/><use href="#th" stroke-width="2" transform="rotate(180)"/><use href="#tm" stroke-width="0.7" transform="rotate(186)"/><use href="#tm" stroke-width="0.7" transform="rotate(192)"/><use href="#tm" stroke-width="0.7" transform="rotate(198)"/><use href="#tm" stroke-width="0.7" transform="rotate(204)"/><use href="#th" stroke-width="2" transform="rotate(210)"/><use href="#tm" stroke-width="0.7" transform="rotate(216)"/><use href="#tm" stroke-width="0.7" transform="rotate(222)"/><use href="#tm" stroke-width="0.7" transform="rotate(228)"/><use href="#tm" stroke-width="0.7" transform="rotate(234)"/><use href="#th" stroke-width="2" transform="rotate(240)"/><use href="#tm" stroke-width="0.7" transform="rotate(246)"/><use href="#tm" stroke-width="0.7" transform="rotate(252)"/><use href="#tm" stroke-width="0.7" transform="rotate(258)"/><use href="#tm" stroke-width="0.7" transform="rotate(264)"/><use href="#th" stroke-width="2" transform="rotate(270)"/><use href="#tm" stroke-width="0.7" transform="rotate(276)"/><use href="#tm" stroke-width="0.7" transform="rotate(282)"/><use href="#tm" stroke-width="0.7" transform="rotate(288)"/><use href="#tm" stroke-width="0.7" transform="rotate(294)"/><use href="#th" stroke-width="2" transform="rotate(300)"/><use href="#tm" stroke-width="0.7" transform="rotate(306)"/><use href="#tm" stroke-width="0.7" transform="rotate(312)"/><use href="#tm" stroke-width="0.7" transform="rotate(318)"/><use href="#tm" stroke-width="0.7" transform="rotate(324)"/><use href="#th" stroke-width="2" transform="rotate(330)"/><use href="#tm" stroke-width="0.7" transform="rotate(336)"/><use href="#tm" stroke-width="0.7" transform="rotate(342)"/><use href="#tm" stroke-width="0.7" transform="rotate(348)"/><use href="#tm" stroke-width="0.7" transform="rotate(354)"/>
-          </g>
-          <g class="hand hand-h"><path d="M-2.6 8 L-1.6 -50 L1.6 -50 L2.6 8 Z"/></g>
-          <g class="hand hand-m"><path d="M-1.9 10 L-1 -84 L1 -84 L1.9 10 Z"/></g>
-          <g class="hand hand-s"><line x1="0" y1="-88" x2="0" y2="20" stroke-width="1.2" stroke-linecap="round"/><circle r="2.6"/></g>
-          <circle class="cap" r="1"/>
-        </svg>
-        <figcaption>A clock’s second hand keeps watch. A second pair of hands does the work.</figcaption>
+
+      <figure class="demo" aria-labelledby="demo-label">
+        <div class="demo-head">
+          <span id="demo-label">Illustration, not a recording</span>
+          <button type="button" class="motion-toggle" id="motion" aria-pressed="false" hidden>Pause animations</button>
+        </div>
+        <div class="screen" id="screen" data-state="idle" aria-hidden="true">
+          <div class="menubar"><svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.6"/><path d="M16 19.5V6" stroke="var(--red)" stroke-width="2.4" stroke-linecap="round"/></svg><span class="mbtime">9:41</span></div>
+          <div class="win">
+            <div class="win-bar"><i></i><i></i><i></i><b>Summer photos</b></div>
+            <div class="cols"><span></span><span>Name</span><span>Date taken</span></div>
+            <div class="row" data-date="2026-06-14" data-say="14 June"><span class="thumb" style="background:#9fb7c9"></span><span class="name">IMG_4012.jpg</span><span class="date">14 Jun 2026</span></div>
+            <div class="row" data-date="2026-06-15" data-say="15 June"><span class="thumb" style="background:#c9b48f"></span><span class="name">IMG_4013.jpg</span><span class="date">15 Jun 2026</span></div>
+            <div class="row" data-date="2026-06-15 (2)"><span class="thumb" style="background:#8fae94"></span><span class="name">IMG_4019.jpg</span><span class="date">15 Jun 2026</span></div>
+            <div class="row"><span class="thumb" style="background:#c79a94"></span><span class="name">IMG_4027.jpg</span><span class="date">21 Jun 2026</span></div>
+            <div class="row"><span class="thumb" style="background:#a3a0c4"></span><span class="name">IMG_4031.jpg</span><span class="date">22 Jun 2026</span></div>
+            <div class="row"><span class="thumb" style="background:#b9c49a"></span><span class="name">IMG_4036.jpg</span><span class="date">23 Jun 2026</span></div>
+            <div class="row"><span class="thumb" style="background:#94b2b8"></span><span class="name">IMG_4040.jpg</span><span class="date">23 Jun 2026</span></div>
+            <div class="row"><span class="thumb" style="background:#c4a9c0"></span><span class="name">IMG_4044.jpg</span><span class="date">28 Jun 2026</span></div>
+          </div>
+          <div class="panel">
+            <div class="panel-title"><svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="14" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M16 19.5V5" stroke="var(--red)" stroke-width="2" stroke-linecap="round"/></svg>Second Hand</div>
+            <p class="panel-task" id="task"></p>
+            <div class="panel-state" id="pstate">Ready</div>
+            <p class="log-title">Activity log</p>
+            <ol class="panel-log" id="log"></ol>
+          </div>
+          <span class="ring" id="ring"></span>
+          <svg class="cursor agent" id="agent" viewBox="0 0 16 22"><path d="M1 1v17l4.5-4.2 3 6.7 2.6-1.2-3-6.6H14z" stroke-width="1.3" stroke-linejoin="round"/></svg>
+          <svg class="cursor user" id="user" viewBox="0 0 16 22"><path d="M1 1v17l4.5-4.2 3 6.7 2.6-1.2-3-6.6H14z" stroke-width="1.3" stroke-linejoin="round"/></svg>
+        </div>
+        <figcaption>
+          <p class="caption" id="caption" aria-hidden="true"><span class="steps" id="step"><i></i><i></i><i></i><i></i><i></i><i></i></span><span id="say"></span></p>
+          <ol class="demo-static">
+            <li>You type: “Rename these photos by the date they were taken.”</li>
+            <li>It looks at your screen and reads the date on the first photo.</li>
+            <li>It renames the photo to that date, then moves on to the next one.</li>
+            <li>You move the mouse, so it pauses and waits for you.</li>
+          </ol>
+        </figcaption>
       </figure>
     </section>
 
-    <figure class="demo" aria-labelledby="demo-label">
-      <div class="demo-head">
-        <span id="demo-label">Illustration. Not a recording.</span>
-        <button type="button" id="motion" aria-pressed="false" hidden>Pause animation</button>
-      </div>
-      <div class="screen" id="screen" data-state="idle" aria-hidden="true">
-        <div class="menubar"><svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.6"/><path d="M16 19.5V6" stroke="var(--red)" stroke-width="2.4" stroke-linecap="round"/></svg><span id="mbtime">9:41</span></div>
-        <div class="win">
-          <div class="win-bar"><i></i><i></i><i></i><b>Summer photos</b></div>
-          <div class="cols"><span></span><span>Name</span><span>Date taken</span></div>
-          <div class="row" data-date="2026-06-14"><span class="thumb" style="background:#9fb7c9"></span><span class="name">IMG_4012.jpg</span><span class="date">14 Jun 2026</span></div>
-          <div class="row" data-date="2026-06-15"><span class="thumb" style="background:#c9b48f"></span><span class="name">IMG_4013.jpg</span><span class="date">15 Jun 2026</span></div>
-          <div class="row" data-date="2026-06-15 (2)"><span class="thumb" style="background:#8fae94"></span><span class="name">IMG_4019.jpg</span><span class="date">15 Jun 2026</span></div>
-          <div class="row" data-date="2026-06-21"><span class="thumb" style="background:#c79a94"></span><span class="name">IMG_4027.jpg</span><span class="date">21 Jun 2026</span></div>
-          <div class="row" data-date="2026-06-22"><span class="thumb" style="background:#a3a0c4"></span><span class="name">IMG_4031.jpg</span><span class="date">22 Jun 2026</span></div>
-          <div class="row"><span class="thumb" style="background:#b9c49a"></span><span class="name">IMG_4036.jpg</span><span class="date">23 Jun 2026</span></div><div class="row"><span class="thumb" style="background:#94b2b8"></span><span class="name">IMG_4040.jpg</span><span class="date">23 Jun 2026</span></div><div class="row"><span class="thumb" style="background:#c4a9c0"></span><span class="name">IMG_4044.jpg</span><span class="date">28 Jun 2026</span></div>
-        </div>
-        <div class="panel">
-          <div class="panel-title"><svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="14" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M16 19.5V5" stroke="var(--red)" stroke-width="2" stroke-linecap="round"/></svg>Second Hand</div>
-          <p class="panel-task" id="task"></p>
-          <div class="panel-state" id="pstate">Ready</div>
-          <p class="log-title">Activity log</p>
-          <ol class="panel-log" id="log"></ol>
-        </div>
-        <span class="ring" id="ring"></span>
-        <svg class="cursor agent" id="agent" viewBox="0 0 16 22"><path d="M1 1v17l4.5-4.2 3 6.7 2.6-1.2-3-6.6H14z" stroke-width="1.3" stroke-linejoin="round"/></svg>
-        <svg class="cursor user" id="user" viewBox="0 0 16 22"><path d="M1 1v17l4.5-4.2 3 6.7 2.6-1.2-3-6.6H14z" stroke-width="1.3" stroke-linejoin="round"/></svg>
-      </div>
-      <figcaption>
-        <p class="caption" id="caption" aria-hidden="true"><span class="steps" id="step" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span><span id="say"></span></p>
-        <ol class="demo-static">
-          <li>You type: “Rename these photos by the date they were taken.”</li>
-          <li>It looks at your screen and reads the date on the first photo.</li>
-          <li>It renames the photo to that date, then moves on to the next one.</li>
-          <li>You move the mouse, so it pauses and waits for you.</li>
-        </ol>
-      </figcaption>
-    </figure>
-
-    <section class="section" aria-labelledby="ask">
-      <h2 id="ask">What you can ask it</h2>
-      <div class="body">
+    <section class="section" id="ask" aria-labelledby="ask-h" data-name="What you can ask it">
+      <div class="section-text">
+        <h2 id="ask-h">What you can ask it</h2>
         <p class="intro">Anything you would do yourself with a mouse and keyboard, if you had the time. Say it the way you’d say it to a friend sitting next to you.</p>
-        <ul class="asks">
+        <ul class="asks" id="asks">
           <li>Rename these 40 photos by the date they were taken.</li>
           <li>Fill in this form with the details from that email.</li>
           <li>Find the cheapest flight in these three tabs.</li>
@@ -116,11 +125,19 @@
         </ul>
         <p class="note">For now you type the request. Talking to it comes later. It’s early software, so short, clear jobs go best.</p>
       </div>
+      <div class="asker" id="asker" aria-hidden="true">
+        <div class="cmdbar"><svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.6"/><path d="M16 19.5V6" stroke="var(--red)" stroke-width="2.4" stroke-linecap="round"/></svg><span class="cmd-text" id="cmd-text"></span><span class="caret"></span></div>
+        <div class="ba">
+          <div class="ba-card"><p class="ba-label">Before</p><div class="ba-body" id="before"></div></div>
+          <svg class="ba-arrow" viewBox="0 0 40 16"><path d="M2 8h34M30 3l6 5-6 5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <div class="ba-card after"><p class="ba-label">After</p><div class="ba-body" id="after"></div></div>
+        </div>
+      </div>
     </section>
 
-    <section class="section" aria-labelledby="charge">
-      <h2 id="charge">You stay in charge</h2>
-      <div class="body">
+    <section class="section flip" id="charge" aria-labelledby="charge-h" data-name="You stay in charge">
+      <div class="section-text">
+        <h2 id="charge-h">You stay in charge</h2>
         <p class="intro">It’s your computer. Second Hand behaves like a careful guest.</p>
         <dl class="rules">
           <div><dt>Touch the mouse and it pauses.</dt><dd>Move the mouse or press a key and it lets go straight away. It waits until you tell it to carry on.</dd></div>
@@ -130,60 +147,132 @@
           <div><dt>It writes down everything it does.</dt><dd>Every click and every keystroke goes into a log on your Mac, so you can look back at what happened.</dd></div>
         </dl>
       </div>
+      <div class="charge-visual">
+        <p class="try" id="try"><span class="for-mouse">Try it. Move your mouse onto the picture, or press <kbd>Esc</kbd> twice.</span><span class="for-touch">Try it. Tap the picture.</span></p>
+        <div class="scene" id="scene" tabindex="0" aria-label="Try-it scene: Second Hand replying to an email. Move your mouse here or press a key to pause it, press Escape twice to stop it.">
+          <div class="mail" aria-hidden="true">
+            <div class="win-bar"><i></i><i></i><i></i><b>Re: Thursday</b></div>
+            <div class="mail-head"><span>To</span><b>Sam</b></div>
+            <div class="mail-body"><span id="mail-text"></span><span class="caret" id="mail-caret"></span></div>
+            <div class="mail-foot"><span class="fake-btn" id="send-btn">Send</span></div>
+          </div>
+          <div class="scene-log" aria-hidden="true"><p class="log-title">Activity log</p><ol id="scene-log"></ol></div>
+          <svg class="cursor agent" id="s-agent" viewBox="0 0 16 22" aria-hidden="true"><path d="M1 1v17l4.5-4.2 3 6.7 2.6-1.2-3-6.6H14z" stroke-width="1.3" stroke-linejoin="round"/></svg>
+          <div class="ask-card" id="ask-card" hidden>
+            <p><b>Send this email to Sam?</b><br>It waits for your answer.</p>
+            <div class="ask-actions"><button type="button" id="deny">Don’t send</button><button type="button" id="allow" class="primary">Send</button></div>
+          </div>
+          <div class="scene-banner" id="banner" hidden><p id="banner-text"></p><button type="button" id="banner-btn"></button></div>
+          <p class="sr-only" id="scene-status" aria-live="polite"></p>
+        </div>
+        <figure class="offlimits">
+          <svg viewBox="0 0 420 96" role="img" aria-label="Drawing: password managers, the Terminal and the Privacy and Security settings, each crossed through in red.">
+            <g class="ol-tile"><rect x="6" y="6" width="120" height="60" rx="9"/><path d="M54 34v-6a12 12 0 0 1 24 0v6" fill="none"/><rect x="48" y="34" width="36" height="24" rx="4"/><line class="ol-x" x1="12" y1="62" x2="120" y2="10"/></g>
+            <g class="ol-tile"><rect x="150" y="6" width="120" height="60" rx="9"/><path d="M178 26l12 10-12 10M196 48h22" fill="none"/><line class="ol-x" x1="156" y1="62" x2="264" y2="10"/></g>
+            <g class="ol-tile"><rect x="294" y="6" width="120" height="60" rx="9"/><path d="M354 18l18 7v12c0 11-8 18-18 22-10-4-18-11-18-22V25z" fill="none"/><line class="ol-x" x1="300" y1="62" x2="408" y2="10"/></g>
+            <text x="66" y="88" text-anchor="middle">Password managers</text>
+            <text x="210" y="88" text-anchor="middle">Terminal</text>
+            <text x="354" y="88" text-anchor="middle">Privacy &amp; Security</text>
+          </svg>
+        </figure>
+      </div>
     </section>
 
-    <section class="section" aria-labelledby="brain">
-      <h2 id="brain">Bring your own brain</h2>
-      <div class="body">
+    <section class="section" id="brain" aria-labelledby="brain-h" data-name="Bring your own brain">
+      <div class="section-text">
+        <h2 id="brain-h">Bring your own brain</h2>
         <p class="intro">Second Hand does the looking and the clicking. The thinking comes from an AI model that you pick: one you pay for with your own key, or a free one you run yourself. Your choice changes how it feels.</p>
         <dl class="models">
           <div><dt>Fast and good</dt><dd>Claude Sonnet and Haiku, with a key from Anthropic. About half a second from seeing your screen to its first move, which is half a tick of the second hand. This is the one we suggest.</dd></div>
           <div><dt>Free and private</dt><dd>A local model (Holo-3.1) on a computer with a gaming graphics card. About 0.9 seconds, and your screen stays on your own machines.</dd></div>
           <div><dt>Also works with</dt><dd>Models from OpenAI and Google, with your own key.</dd></div>
         </dl>
-        <figure class="ruler">
-          <svg viewBox="0 0 560 92" role="img" aria-label="Time from seeing the screen to the first move: about 0.5 seconds with Claude Sonnet and Haiku, about 0.9 seconds with Holo-3.1 on a gaming graphics card.">
-            <line class="axis" x1="10" y1="60" x2="550" y2="60" stroke-width="1"/>
-            <line class="tick" x1="10" y1="60" x2="10" y2="52" stroke-width="1"/><line class="tick" x1="64" y1="60" x2="64" y2="56" stroke-width="1"/><line class="tick" x1="118" y1="60" x2="118" y2="56" stroke-width="1"/><line class="tick" x1="172" y1="60" x2="172" y2="56" stroke-width="1"/><line class="tick" x1="226" y1="60" x2="226" y2="56" stroke-width="1"/><line class="tick" x1="280" y1="60" x2="280" y2="52" stroke-width="1"/><line class="tick" x1="334" y1="60" x2="334" y2="56" stroke-width="1"/><line class="tick" x1="388" y1="60" x2="388" y2="56" stroke-width="1"/><line class="tick" x1="442" y1="60" x2="442" y2="56" stroke-width="1"/><line class="tick" x1="496" y1="60" x2="496" y2="56" stroke-width="1"/><line class="tick" x1="550" y1="60" x2="550" y2="52" stroke-width="1"/><text class="lbl" x="10" y="82" text-anchor="start">0</text><text class="lbl" x="280" y="82" text-anchor="middle">0.5 s</text><text class="lbl" x="550" y="82" text-anchor="end">1 s</text>
-            <g class="mark-a"><line x1="280" y1="22" x2="280" y2="60" stroke-width="2"/><circle cx="280" cy="60" r="4"/></g>
-            <text class="name" x="280" y="14" text-anchor="middle">Claude Sonnet + Haiku</text>
-            <g class="mark-b"><line x1="496" y1="38" x2="496" y2="60" stroke-width="2"/><circle cx="496" cy="60" r="4"/></g>
-            <text class="name" x="550" y="30" text-anchor="end">Holo-3.1, local</text>
-          </svg>
-          <figcaption>Time from seeing the screen to its first move, on one second of the clock.</figcaption>
-        </figure>
         <p class="warn">A fair warning: cheap models will feel slow and miss clicks. If Second Hand seems clumsy, try a better model before you give up on it.</p>
       </div>
+      <figure class="race" id="race">
+        <div class="lanes" id="lanes">
+          <div class="lane" data-t="0.51"><p class="lane-name">Claude Haiku</p></div>
+          <div class="lane" data-t="0.58"><p class="lane-name">Claude Sonnet</p></div>
+          <div class="lane" data-t="0.9"><p class="lane-name">Holo-3.1, your own graphics card</p></div>
+          <div class="lane slow" data-t="3"><p class="lane-name">A cheap, slow model</p></div>
+        </div>
+        <div class="race-foot">
+          <figcaption>Time from seeing the screen to the first click. Each red hand goes round once a second. The bar runs from 0 to 3 seconds. The first three are measured; the last is a typical cheap model, for comparison.</figcaption>
+          <button type="button" id="race-btn" hidden>Race again</button>
+        </div>
+      </figure>
     </section>
 
-    <section class="section" aria-labelledby="privacy">
-      <h2 id="privacy">Your screen is your business</h2>
-      <div class="body">
+    <section class="section flip" id="privacy" aria-labelledby="privacy-h" data-name="Privacy">
+      <div class="section-text">
+        <h2 id="privacy-h">Your screen is your business</h2>
         <p class="intro">To do the work, Second Hand sends pictures of your screen to the model you picked, using your own key. That’s the only place they go. If the model runs on your own computer, they don’t go anywhere at all.</p>
         <p>Nothing comes to us. There’s no account, no sign-up and no tracking, on this website either. Your keys stay in your Mac’s Keychain.</p>
       </div>
+      <figure class="flow" id="flow" data-mode="cloud">
+        <div class="seg" role="group" aria-label="Show where pictures go" hidden>
+          <button type="button" aria-pressed="true" data-mode="cloud">Cloud model</button>
+          <button type="button" aria-pressed="false" data-mode="local">Local model</button>
+        </div>
+        <svg viewBox="0 0 560 300" role="img" aria-labelledby="flow-desc">
+          <title id="flow-desc">Diagram. Your Mac sends pictures of the screen either to the one provider you chose, or to your own PC when the model runs locally. Nothing goes to us.</title>
+          <path class="wire w-cloud" d="M166 112 C 236 112, 282 63, 372 63"/>
+          <path class="wire w-local" d="M166 170 C 236 170, 282 222, 372 222"/>
+          <path class="pulse w-cloud" d="M166 112 C 236 112, 282 63, 372 63"/>
+          <path class="pulse w-local" d="M166 170 C 236 170, 282 222, 372 222"/>
+          <g class="node n-mac">
+            <rect x="34" y="96" width="132" height="84" rx="7"/>
+            <rect x="46" y="107" width="108" height="62" rx="2" class="screen-fill"/>
+            <path d="M18 188h164l-10 10H28z"/>
+            <line class="mini-red" x1="100" y1="138" x2="100" y2="116"/>
+            <circle class="mini-dot" cx="100" cy="138" r="2.4"/>
+            <text x="100" y="226" text-anchor="middle">Your Mac</text>
+          </g>
+          <g class="node n-cloud">
+            <text x="526" y="20" text-anchor="end">The provider you chose</text>
+            <rect x="376" y="32" width="150" height="62" rx="9"/>
+            <line x1="394" y1="54" x2="440" y2="54"/><line x1="394" y1="70" x2="470" y2="70"/>
+            <circle cx="503" cy="54" r="3"/><circle cx="503" cy="70" r="3"/>
+          </g>
+          <g class="node n-local">
+            <rect x="376" y="186" width="70" height="80" rx="6"/>
+            <line x1="388" y1="204" x2="434" y2="204"/><line x1="388" y1="216" x2="434" y2="216"/>
+            <rect x="388" y="236" width="46" height="14" rx="2"/>
+            <text x="411" y="288" text-anchor="middle">Your own PC</text>
+          </g>
+          <g class="node n-us">
+            <rect x="236" y="124" width="62" height="40" rx="6" class="dashed"/>
+            <text x="267" y="149" text-anchor="middle" class="us">Us</text>
+            <line class="mini-red" x1="242" y1="158" x2="292" y2="130"/>
+            <text x="308" y="149" class="small">Nothing arrives</text>
+          </g>
+        </svg>
+        <figcaption id="flow-cap">Pictures of your screen go to one place: the provider you picked, using your key.</figcaption>
+      </figure>
     </section>
 
-    <section class="section" id="get" aria-labelledby="get-h">
-      <h2 id="get-h">Get it</h2>
-      <div class="body">
+    <section class="section" id="get" aria-labelledby="get-h" data-name="Get it">
+      <div class="section-text">
+        <h2 id="get-h">Get it</h2>
         <p class="intro">Second Hand isn’t ready to download yet. When it is, it’ll be on GitHub.</p>
         <div class="get-row">
           <a class="button" href="https://github.com/ben4mn/second-hand/releases"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>Releases on GitHub</a>
           <p class="brew">Homebrew, coming soon:<br><code>brew install --cask second-hand</code></p>
         </div>
+      </div>
+      <div class="needs-box">
         <p class="needs-title">You’ll need</p>
         <ul class="needs">
-          <li>A Mac with Apple silicon (M1 or newer)</li>
-          <li>macOS 15 or later</li>
-          <li>A key from Anthropic, OpenAI or Google, or a local model</li>
+          <li><svg viewBox="0 0 40 28" aria-hidden="true"><rect x="5" y="2" width="30" height="20" rx="2"/><path d="M1 24h38l-3 3H4z"/></svg>A Mac with Apple silicon (M1 or newer)</li>
+          <li><svg viewBox="0 0 40 28" aria-hidden="true"><rect x="3" y="3" width="34" height="22" rx="3"/><text x="20" y="18" text-anchor="middle">15</text></svg>macOS 15 or later</li>
+          <li><svg viewBox="0 0 40 28" aria-hidden="true"><circle cx="12" cy="14" r="7"/><path d="M19 14h18M31 14v6M36 14v4"/></svg>A key from Anthropic, OpenAI or Google, or a local model</li>
         </ul>
       </div>
     </section>
 
-    <section class="section" aria-labelledby="faq">
-      <h2 id="faq">Questions</h2>
-      <div class="body faq">
+    <section class="section" id="faq" aria-labelledby="faq-h" data-name="Questions">
+      <div class="section-text"><h2 id="faq-h">Questions</h2><p class="note">Something else on your mind? <a href="https://github.com/ben4mn/second-hand/issues">Ask on GitHub</a>.</p></div>
+      <div class="faq">
         <details><summary>Can it go rogue?</summary><p>It only acts while you’ve given it a job, and you can watch every move. Your mouse and keyboard always win, <kbd>Esc</kbd> twice stops it, and it asks before sending, deleting or paying for anything. It can still get things wrong, like clicking the wrong button, so keep an eye on it.</p></details>
         <details><summary>What does it cost?</summary><p>The app is free. You pay your AI provider for what you use, at their prices. A local model costs nothing but electricity.</p></details>
         <details><summary>Does it work on Windows?</summary><p>Not yet. It’s built for the Mac first.</p></details>
@@ -194,6 +283,13 @@
     </section>
   </div>
 </main>
+
+<nav class="dialnav" id="dialnav" aria-label="Sections" hidden>
+  <button type="button" id="dialnav-btn" aria-expanded="false" aria-controls="dialnav-list" aria-label="Sections, and how far down the page you are">
+    <svg viewBox="-20 -20 40 40" aria-hidden="true"><circle class="dn-face" r="18"/><g id="dn-ticks"></g><line class="dn-hand" id="dn-hand" x1="0" y1="3" x2="0" y2="-15"/><circle class="dn-cap" r="1.8"/></svg>
+  </button>
+  <ol id="dialnav-list"></ol>
+</nav>
 
 <footer class="wrap"><div class="foot">
   <p>Second Hand is open source under the <a href="https://github.com/ben4mn/second-hand/blob/main/LICENSE">Apache 2.0 license</a>.</p>

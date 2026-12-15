@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://ben4mn.github.io/second-hand/sitemap.xml

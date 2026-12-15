@@ -190,3 +190,81 @@ Earlier drafts and what changed:
 
 Read aloud: every sentence is under 25 words, has no em dashes and no exclamation
 marks, and none of the banned words.
+
+---
+
+# v2 additions
+
+## Hero demo narration (a person watching, in sync with the cursor)
+
+1. It reads what you asked for.
+2. It looks over the folder: eight photos, all called IMG-something.
+3. It checks the date on the first one. 14 June.
+4. It clicks the name and types the new one.
+5. Done. Next photo, 15 June.
+6. You reached for your mouse, so it let go at once. It's waiting for you.
+
+## What you can ask it: before and after
+
+The command bar types each request, then shows a small drawn before and after.
+
+| Request | Before | After |
+|---|---|---|
+| Rename these 40 photos by the date they were taken. | IMG_4012.jpg … | 2026-06-14.jpg … |
+| Fill in this form with the details from that email. | An email from Dana with an address | The form, filled in |
+| Find the cheapest flight in these three tabs. | Three tabs: $412, $389, $455 | Tab 2, $389 |
+| Copy the totals from these receipts into my budget spreadsheet. | Three receipts | Three rows and a total |
+| Make a folder for each student and move their essays into it. | Loose essays | One folder each |
+| Change every slide in this deck to the same font. | Three fonts | One font |
+
+Labels: "Before", "After". Pick one: the list items are buttons.
+
+## You stay in charge: the try-it scene
+
+Task in the scene: Reply to Sam that Thursday works, then send it.
+
+- Hint (mouse): Try it. Move your mouse onto the picture, or press Esc twice.
+- Hint (touch): Try it. Tap the picture.
+- Paused: Paused. You took over. Button: Carry on
+- Stopped: Stopped. Esc twice ends the task. Button: Start again
+- After one Esc: Once more to stop.
+- Ask card: Send this email to Sam? Buttons: Don't send / Send
+- After Send: Sent, because you said yes.
+- After Don't send: Not sent. It'll ask what to do instead.
+- Log lines: Clicked Reply. Typed the reply. Asked before sending. You said yes: sent. You said no: not sent. Paused: you moved the mouse. Stopped: Esc pressed twice.
+
+Off-limits drawing labels: Password managers. Terminal. Privacy & Security settings.
+
+## Bring your own brain: the race
+
+Button: Race again. Each dial is a stopwatch; its red hand goes round once a second.
+
+- Claude Haiku, 0.51 s
+- Claude Sonnet, 0.58 s
+- Holo-3.1 on your own graphics card, 0.9 s
+- A cheap, slow model, about 3 s
+
+Caption: Time from seeing the screen to the first click. Measured for the first three; the last is a typical cheap model.
+
+## Privacy diagram
+
+Toggle: Cloud model / Local model.
+Labels: Your Mac. The provider you chose. Your own PC. Us.
+Cloud caption: Pictures of your screen go to one place: the provider you picked, using your key.
+Local caption: Pictures of your screen stay on your own machines.
+Us label: Nothing arrives here, either way.
+
+## Section dial (scroll indicator)
+
+Names: Top, What you can ask it, You stay in charge, Bring your own brain, Privacy, Get it, Questions.
+
+## v2 copy critique
+
+| Draft | Problem | Now |
+|---|---|---|
+| "It renames it." | Says nothing a viewer can't see; no person behind it. | "It clicks the name and types the new one." |
+| "Paused — you took over" | Em dash; reads like a system string. | "Paused. You took over." |
+| "Allow / Deny" | Permission-dialog jargon; doesn't say what happens. | "Send / Don't send": the button names the action. |
+| "Watch the difference in speed" | Instruction to admire. | Cut. The race speaks. |
+| "Your data is safe with us" | Puts us in the picture, which is the opposite of the point. | "Us: nothing arrives here, either way." |
+| "Blazing-fast local inference" | Hype and jargon. | "Holo-3.1 on your own graphics card, 0.9 s". |

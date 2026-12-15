@@ -1,0 +1,10 @@
+/* TEAM */
+Project: Second Hand
+Source: https://github.com/ben4mn/second-hand
+
+/* SITE */
+Last update: 2026-12-14
+Language: English
+Standards: HTML, CSS, a little JavaScript
+Fonts: the ones already on your computer
+Tracking: none

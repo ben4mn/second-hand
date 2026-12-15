@@ -95,7 +95,8 @@ Also in the runtime:
   button next to Run (⌘L while the bar is open) listens: a small orb follows the
   level, the live transcript fills the field with the volatile tail dimmer, and the
   task runs when you stop talking ("Run when I stop talking", on by default) or waits
-  for Run. Closing the bar turns the microphone off. On macOS 15 the button is disabled
+  for Run. Closing the bar turns the microphone off and drops what you were saying;
+  voice starts a task only while the bar is open. On macOS 15 the button is disabled
   ("Needs macOS 26").
 - **HUD** while running: a pill under the menu bar with the state, the current
   command, elapsed time, Pause and Stop. Inline prompts, no modal dialogs:

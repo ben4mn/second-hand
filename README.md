@@ -2,6 +2,8 @@
 
 Second Hand is an open-source computer use agent for macOS: an AI that controls your Mac by watching the screen live and working with its own cursor while you watch. You bring your own API key (Claude, GPT, Gemini) or run a local LLM through Ollama. Written in Swift, licensed Apache-2.0.
 
+Looking for an open-source alternative to OpenAI's Skydive? Second Hand works the same general way: it watches the screen live and does the task with its own cursor while you watch. It's free, the code is open, and it runs on the model you pick. It isn't as fast yet.
+
 [![License: Apache-2.0](https://img.shields.io/github/license/ben4mn/second-hand)](LICENSE)
 [![CI](https://img.shields.io/github/actions/workflow/status/ben4mn/second-hand/ci.yml?branch=main&label=CI)](https://github.com/ben4mn/second-hand/actions/workflows/ci.yml)
 [![macOS 15+](https://img.shields.io/badge/macOS-15%2B-blue)](#install)
@@ -53,7 +55,7 @@ Voice is turned into text on your Mac by the system's on-device speech model. Th
 
 ## Install
 
-For a Mac with Apple silicon and macOS 15 or later. [Download version 0.1.1](https://github.com/ben4mn/second-hand/releases/download/v0.1.1/Second-Hand-0.1.1.dmg), or use Homebrew:
+For a Mac with Apple silicon and macOS 15 or later. [Download version 0.2.0](https://github.com/ben4mn/second-hand/releases/download/v0.2.0/Second-Hand-0.2.0.dmg), or use Homebrew:
 
 ```sh
 brew install --cask ben4mn/second-hand/second-hand
@@ -99,7 +101,7 @@ Modules and boundaries are in [AGENTS.md](AGENTS.md) and [docs/adr/0001-architec
 
 ## Status and roadmap
 
-Version 0.1.1 is an early release, not ready for everyday use. Built so far: the action language, screen capture with settle detection, synthetic input with the overlay, the Anthropic, OpenAI and OpenAI-compatible clients, the agent loop with safety checks and the audit log, the menu bar app and the `secondhand` command line tool. Voice input with on-device speech (macOS 26) is on `main` but not yet in a release ([docs/ears.md](docs/ears.md)). Still ahead: realtime model sessions, a public task benchmark and a notarized release. See [docs/ROADMAP.md](docs/ROADMAP.md).
+Version 0.2.0 is an early release, not ready for everyday use. Built so far: the action language, screen capture with settle detection, synthetic input with the overlay, the Anthropic, OpenAI and OpenAI-compatible clients, the agent loop with safety checks and the audit log, the menu bar app and the `secondhand` command line tool. Voice input with on-device speech (macOS 26) is new in this version and lightly tested ([docs/ears.md](docs/ears.md)). Still ahead: realtime model sessions, a public task benchmark and a notarized release. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Contributing
 
@@ -111,4 +113,6 @@ Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
 ## Also known as
 
-Computer-use agent, desktop automation, AI agent for Mac, GUI agent, screen agent, vision-language model agent, bring your own key (BYOK), local LLM, MCP-free (it drives the screen directly instead of going through tool servers).
+Computer-use agent, desktop automation, AI agent for Mac, GUI agent, screen agent, vision-language model agent, bring your own key (BYOK), local LLM, MCP-free (it drives the screen directly instead of going through tool servers), open-source Skydive alternative.
+
+Skydive is a product of OpenAI. Second Hand is an independent project and is not affiliated with or endorsed by OpenAI.

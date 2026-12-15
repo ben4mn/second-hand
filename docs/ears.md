@@ -150,7 +150,9 @@ call. When the utterance ends, `run(task:)` reuses the plan (or waits for it) if
 task matches the draft after lowercasing, collapsing whitespace and dropping trailing
 punctuation; otherwise it plans afresh. No input is sent before the run starts. An
 unused warm session is torn down (`discard()`) when the draft is cancelled or the
-command bar closes.
+command bar closes, or when the settings change.
+Voice starts a task only while the command bar is open, so closing it mid-sentence runs
+nothing.
 
 Cost: one planner call per real pause of 0.4 s or more, each interrupting the one
 before. Only setups with a planner role plan ahead. With "Plan while I talk" off, a

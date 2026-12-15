@@ -79,7 +79,10 @@ final class AppModel {
         guard s != settings else { return }
         let hotkeyChanged = s.hotkey != settings.hotkey
         let voiceChanged = s.voice != settings.voice
+        var old = settings
+        old.voice = s.voice
         settings = s
+        if s != old { discardWarmSession() } // it was built with the old model, keys or blocked apps
         store.save(s)
         if hotkeyChanged { onHotkeyChange?(s.hotkey) }
         if voiceChanged { applyVoiceSettings() }
@@ -187,6 +190,7 @@ final class AppModel {
         if case .finished(let outcome) = e {
             session = nil
             Task { [voiceController] in await voiceController?.attach(nil) }
+            if !commandBarOpen { stopListening() } // speech after a run never starts another one
             Log.app.info("Run finished: \(outcome.summary, privacy: .public)")
             hideTask = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(6))
@@ -298,13 +302,16 @@ final class AppModel {
     private func applyVoice(_ e: VoiceEvent) {
         voice.apply(e)
         if case .availability(let a) = e { voiceAvailability = a }
-        if case .utteranceEnded(let u) = e, session == nil, !u.isEmpty, !u.isStopCommand {
+        if case .utteranceEnded(let u) = e, session == nil, commandBarOpen, !u.isEmpty, !u.isStopCommand {
             commandText = u.text // stays in the bar when "Run when I stop talking" is off
         }
     }
 
+    /// Voice starts a task only while the command bar is open. Turning the microphone off
+    /// ends the utterance in progress, so without this, closing the bar mid-sentence
+    /// would run the half-spoken task.
     private func voiceCommitted(_ text: String) {
-        guard session == nil else { return }
+        guard session == nil, commandBarOpen else { return }
         commandText = text
         start(text) // does nothing if the setup cannot run; the text stays in the bar
     }
@@ -318,7 +325,7 @@ final class AppModel {
     /// on, for setups with a planner that may run now. Nil otherwise.
     private func warmForVoice() async -> Session? {
         if let warmSession { return warmSession }
-        guard settings.voice.planWhileTalking, session == nil, setup.planner != nil, banner.mayRun(runAnyway: runAnyway), missingKeys.isEmpty else { return nil }
+        guard settings.voice.planWhileTalking, session == nil, commandBarOpen, setup.planner != nil, banner.mayRun(runAnyway: runAnyway), missingKeys.isEmpty else { return nil }
         let s = makeSession()
         warmSession = s
         guard await s.warmUp(runAnyway: runAnyway) else {

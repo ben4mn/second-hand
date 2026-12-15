@@ -10,6 +10,8 @@
 
 Second Hand is an open-source computer use agent for macOS: an AI that controls your Mac by watching the screen live and working with its own cursor while you watch. You bring your own API key (Claude, GPT, Gemini) or run a local LLM through Ollama. Written in Swift, licensed Apache-2.0.
 
+Looking for an open-source alternative to OpenAI's Skydive? Second Hand works the same general way: it watches the screen live and does the task with its own cursor while you watch. It's free, the code is open, and it runs on the model you pick. It isn't as fast yet.
+
 [![License: Apache-2.0](https://img.shields.io/github/license/ben4mn/second-hand)](LICENSE)
 [![CI](https://img.shields.io/github/actions/workflow/status/ben4mn/second-hand/ci.yml?branch=main&label=CI)](https://github.com/ben4mn/second-hand/actions/workflows/ci.yml)
 [![macOS 15+](https://img.shields.io/badge/macOS-15%2B-blue)](#install)
@@ -61,7 +63,7 @@ Voice is turned into text on your Mac by the system's on-device speech model. Th
 
 ## Install
 
-For a Mac with Apple silicon and macOS 15 or later. [Download version 0.1.1](https://github.com/ben4mn/second-hand/releases/download/v0.1.1/Second-Hand-0.1.1.dmg), or use Homebrew:
+For a Mac with Apple silicon and macOS 15 or later. [Download version 0.2.0](https://github.com/ben4mn/second-hand/releases/download/v0.2.0/Second-Hand-0.2.0.dmg), or use Homebrew:
 
 ```sh
 brew install --cask ben4mn/second-hand/second-hand
@@ -107,7 +109,7 @@ Modules and boundaries are in [AGENTS.md](AGENTS.md) and [docs/adr/0001-architec
 
 ## Status and roadmap
 
-Version 0.1.1 is an early release, not ready for everyday use. Built so far: the action language, screen capture with settle detection, synthetic input with the overlay, the Anthropic, OpenAI and OpenAI-compatible clients, the agent loop with safety checks and the audit log, the menu bar app and the `secondhand` command line tool. Voice input with on-device speech (macOS 26) is on `main` but not yet in a release ([docs/ears.md](docs/ears.md)). Still ahead: realtime model sessions, a public task benchmark and a notarized release. See [docs/ROADMAP.md](docs/ROADMAP.md).
+Version 0.2.0 is an early release, not ready for everyday use. Built so far: the action language, screen capture with settle detection, synthetic input with the overlay, the Anthropic, OpenAI and OpenAI-compatible clients, the agent loop with safety checks and the audit log, the menu bar app and the `secondhand` command line tool. Voice input with on-device speech (macOS 26) is new in this version and lightly tested ([docs/ears.md](docs/ears.md)). Still ahead: realtime model sessions, a public task benchmark and a notarized release. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Contributing
 
@@ -119,7 +121,9 @@ Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
 ## Also known as
 
-Computer-use agent, desktop automation, AI agent for Mac, GUI agent, screen agent, vision-language model agent, bring your own key (BYOK), local LLM, MCP-free (it drives the screen directly instead of going through tool servers).
+Computer-use agent, desktop automation, AI agent for Mac, GUI agent, screen agent, vision-language model agent, bring your own key (BYOK), local LLM, MCP-free (it drives the screen directly instead of going through tool servers), open-source Skydive alternative.
+
+Skydive is a product of OpenAI. Second Hand is an independent project and is not affiliated with or endorsed by OpenAI.
 
 ---
 
@@ -174,7 +178,7 @@ Built app: `.derived/Build/Products/Debug/Second Hand.app`.
 
 ## Clean-room rule
 
-Second Hand is an independent project. Describe it generically as a "live computer-use agent". Do not name, reference, or compare against other companies' computer-use products in code, docs, or commits. Do not read, copy, or derive from reverse-engineered material of other products.
+Second Hand is an independent project. Describe it generically as a "live computer-use agent". Do not name, reference, or compare against other companies' computer-use products in code, docs, or commits, with one exception: the README, the site and the llms.txt files may say Second Hand is an open-source alternative to OpenAI's Skydive, so people searching for one can find it, always with the note that it is not affiliated with OpenAI. Never use another product's name as this project's name, and never claim it matches another product's speed or features. Do not read, copy, or derive from reverse-engineered material of other products.
 
 ## Secrets
 
@@ -190,7 +194,7 @@ Second Hand needs a Mac with Apple silicon and macOS 15 or later.
 
 ## Download
 
-1. Download [Second-Hand-0.1.1.dmg](https://github.com/ben4mn/second-hand/releases/download/v0.1.1/Second-Hand-0.1.1.dmg) and open it.
+1. Download [Second-Hand-0.2.0.dmg](https://github.com/ben4mn/second-hand/releases/download/v0.2.0/Second-Hand-0.2.0.dmg) and open it.
 2. Drag Second Hand into Applications.
 3. Open it from Applications. macOS will block it: see [below](#macos-says-second-hand-not-opened).
 
@@ -225,10 +229,10 @@ That removes the "downloaded from the internet" mark from this one app. You don'
 ## Check the download
 
 ```sh
-shasum -a 256 ~/Downloads/Second-Hand-0.1.1.dmg
+shasum -a 256 ~/Downloads/Second-Hand-0.2.0.dmg
 ```
 
-Compare the result with the `.sha256` file on the [release page](https://github.com/ben4mn/second-hand/releases/tag/v0.1.1). A match means the file arrived intact.
+Compare the result with the `.sha256` file on the [release page](https://github.com/ben4mn/second-hand/releases/tag/v0.2.0). A match means the file arrived intact.
 
 ## First launch
 
@@ -1608,7 +1612,9 @@ call. When the utterance ends, `run(task:)` reuses the plan (or waits for it) if
 task matches the draft after lowercasing, collapsing whitespace and dropping trailing
 punctuation; otherwise it plans afresh. No input is sent before the run starts. An
 unused warm session is torn down (`discard()`) when the draft is cancelled or the
-command bar closes.
+command bar closes, or when the settings change.
+Voice starts a task only while the command bar is open, so closing it mid-sentence runs
+nothing.
 
 Cost: one planner call per real pause of 0.4 s or more, each interrupting the one
 before. Only setups with a planner role plan ahead. With "Plan while I talk" off, a
@@ -1767,7 +1773,8 @@ Also in the runtime:
   button next to Run (⌘L while the bar is open) listens: a small orb follows the
   level, the live transcript fills the field with the volatile tail dimmer, and the
   task runs when you stop talking ("Run when I stop talking", on by default) or waits
-  for Run. Closing the bar turns the microphone off. On macOS 15 the button is disabled
+  for Run. Closing the bar turns the microphone off and drops what you were saying;
+  voice starts a task only while the bar is open. On macOS 15 the button is disabled
   ("Needs macOS 26").
 - **HUD** while running: a pill under the menu bar with the state, the current
   command, elapsed time, Pause and Stop. Inline prompts, no modal dialogs:

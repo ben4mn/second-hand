@@ -109,7 +109,7 @@ actor VoiceEvents {
 }
 
 private let quick = LiveVoiceSource.Configuration(locale: Locale(identifier: "en-US"),
-                                                  tracker: .init(stableMs: 10, endSilenceMs: 40, finalGraceMs: 10, resultGapMs: 20),
+                                                  tracker: .init(stableMs: 10, endSilenceMs: 40, finalGraceMs: 10, resultGapMs: 20, stableGraceMs: 5),
                                                   rawAudioSampleRate: 16_000)
 
 private func isEnded(_ e: VoiceEvent) -> Bool { if case .utteranceEnded = e { true } else { false } }
@@ -122,14 +122,15 @@ func heardWordsBecomeAnUtterance() async {
     await source.startListening(rawAudio: false)
     await events.wait { $0 == .listening(true) }
     backend.hear("open", 0, 0.3)
-    backend.hear("open notes", 0, 0.6)
+    backend.hear("open the notes", 0, 0.6)
+    backend.hear("open the notes", 0, 0.62) // a 20 ms pause in the audio: stable
     await events.wait(for: isEnded)
     let all = await events.all
     #expect(all.prefix(2) == [.availability(.ready), .listening(true)])
     #expect(all.contains(.speechStarted))
-    #expect(all.contains(.draft(VoiceDraft(finalized: "", volatile: "open notes"))))
-    #expect(all.contains(.stableDraft("open notes")))
-    #expect(all.last == .utteranceEnded(Utterance(text: "open notes")))
+    #expect(all.contains(.draft(VoiceDraft(finalized: "", volatile: "open the notes"))))
+    #expect(all.contains(.stableDraft("open the notes")))
+    #expect(all.last == .utteranceEnded(Utterance(text: "open the notes")))
     #expect(backend.lastStart?.rawAudio == false)
     await source.close()
 }

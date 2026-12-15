@@ -26,14 +26,16 @@ public struct TranscriptResult: Hashable, Sendable {
 ///
 /// The on-device recognizer streams volatile results in bursts about one second of audio
 /// apart, each covering the audio it has processed so far (measured on macOS 26.7). A
-/// wall-clock "no result for 800 ms" rule would end utterances between two bursts, in
-/// the middle of a sentence. So the pause is measured on the recognizer's audio clock:
+/// wall-clock rule ("no new result for 800 ms") would see a pause between every two
+/// bursts: it ended utterances in the middle of a sentence, and made a stable draft (a
+/// planner call) almost every second. So pauses are measured on the recognizer's audio
+/// clock, as audio processed past the last change of words:
 ///
 /// - Speech starts with the first result that has words (letters or digits).
 /// - The draft is every final result of the utterance plus the newest volatile one.
-/// - A stable draft is sent once per set of words, when the words (case and
-///   punctuation ignored) have not changed for `stableMs` of wall time and there are at
-///   least `minStableWords`.
+/// - A stable draft is sent once per set of words, after a pause of `stableMs` of audio,
+///   with at least `minStableWords`. It is confirmed `stableGraceMs` later, because a
+///   burst can repeat the old words before it adds new ones; new words cancel it.
 /// - The utterance ends once the recognizer has processed `endSilenceMs` of audio past
 ///   the last change of words without new ones, and its final text is in. After the
 ///   pause it waits up to `finalGraceMs` for that final result (it normally follows
@@ -45,7 +47,7 @@ public struct TranscriptResult: Hashable, Sendable {
 /// - An utterance of only "stop" or "cancel" (any case, any punctuation) is a stop command.
 public struct UtteranceTracker: Sendable {
     public struct Settings: Hashable, Sendable {
-        /// How long the words must stay the same before the draft counts as stable.
+        /// The pause (audio processed with no new words) that makes the draft stable.
         public var stableMs: Int
         /// The pause that ends an utterance, in audio the recognizer has processed.
         public var endSilenceMs: Int
@@ -55,13 +57,18 @@ public struct UtteranceTracker: Sendable {
         public var finalGraceMs: Int
         /// Extra wall time, past `endSilenceMs`, to wait for a silent recognizer.
         public var resultGapMs: Int
+        /// After the stable pause is heard, how long new words may still arrive in the same
+        /// burst before the stable draft is sent.
+        public var stableGraceMs: Int
 
-        public init(stableMs: Int = 400, endSilenceMs: Int = 800, minStableWords: Int = 2, finalGraceMs: Int = 300, resultGapMs: Int = 1500) {
+        public init(stableMs: Int = 400, endSilenceMs: Int = 800, minStableWords: Int = 3, finalGraceMs: Int = 300,
+                    resultGapMs: Int = 1500, stableGraceMs: Int = 100) {
             self.stableMs = stableMs
             self.endSilenceMs = endSilenceMs
             self.minStableWords = minStableWords
             self.finalGraceMs = finalGraceMs
             self.resultGapMs = resultGapMs
+            self.stableGraceMs = stableGraceMs
         }
     }
 
@@ -80,8 +87,9 @@ public struct UtteranceTracker: Sendable {
     private var heardAtChange = 0.0
     private var utteranceStart = 0.0
     private var lastResultAt: MonotonicInstant?
-    private var lastChangeAt: MonotonicInstant?
-    /// Set once the pause was heard while a volatile tail still waits for its final text.
+    /// Set once the stable pause was heard; the stable draft goes out `stableGraceMs` later.
+    private var stableSince: MonotonicInstant?
+    /// Set once the end pause was heard while a volatile tail still waits for its final text.
     private var endingSince: MonotonicInstant?
     private var stableSent: String?
     /// The last ended utterance: where its audio began and ended, and how many words it had.
@@ -126,16 +134,20 @@ public struct UtteranceTracker: Sendable {
         heardThrough = max(heardThrough, result.end)
         if key != wordsKey {
             wordsKey = key
-            lastChangeAt = now
             // New words while talking. A final result that only corrects words already
             // heard (it covers no new audio) is not new speech.
             if !result.isFinal || newAudio {
                 heardAtChange = heardThrough
+                stableSince = nil
                 endingSince = nil
             }
         }
-        if lastChangeAt == nil { lastChangeAt = now }
-        if endingSince == nil, heardThrough - heardAtChange >= Double(settings.endSilenceMs) / 1000 - 0.001 {
+        let pause = heardThrough - heardAtChange + 0.001
+        if stableSince == nil, stableSent != wordsKey, pause >= Double(settings.stableMs) / 1000,
+           Self.words(draft.text).count >= settings.minStableWords {
+            stableSince = now
+        }
+        if endingSince == nil, pause >= Double(settings.endSilenceMs) / 1000 {
             endingSince = now
         }
         // The pause was heard and the final text is in: done. After a volatile result,
@@ -150,6 +162,7 @@ public struct UtteranceTracker: Sendable {
         if let end = endDeadline, now >= end { return finish() }
         if let s = stableDeadline, now >= s {
             stableSent = wordsKey
+            stableSince = nil
             return [.stableDraft(draft.text)]
         }
         return []
@@ -206,9 +219,8 @@ public struct UtteranceTracker: Sendable {
     }
 
     private var stableDeadline: MonotonicInstant? {
-        guard isSpeaking, endingSince == nil, let changed = lastChangeAt, stableSent != wordsKey,
-              Self.words(draft.text).count >= settings.minStableWords else { return nil }
-        return changed.adding(ms: settings.stableMs)
+        guard isSpeaking, let since = stableSince, stableSent != wordsKey else { return nil }
+        return since.adding(ms: settings.stableGraceMs)
     }
 
     private var endDeadline: MonotonicInstant? {

@@ -14,6 +14,8 @@ let package = Package(
         .library(name: "SecondHandAgent", targets: ["SecondHandAgent"]),
         .library(name: "SecondHandBench", targets: ["SecondHandBench"]),
         .library(name: "SecondHandTesting", targets: ["SecondHandTesting"]),
+        .library(name: "SecondHandRuntime", targets: ["SecondHandRuntime"]),
+        .executable(name: "secondhand", targets: ["SecondHandCLI"]),
     ],
     targets: [
         .target(name: "SecondHandCore"),
@@ -31,6 +33,11 @@ let package = Package(
             "SecondHandCore", "SecondHandProtocol", "SecondHandCapture", "SecondHandInput", "SecondHandProviders",
         ]),
         .target(name: "SecondHandTesting", dependencies: ["SecondHandCore", "SecondHandProtocol", "SecondHandSafety"]),
+        .target(name: "SecondHandRuntime", dependencies: [
+            "SecondHandCore", "SecondHandProtocol", "SecondHandCapture", "SecondHandInput",
+            "SecondHandProviders", "SecondHandSafety", "SecondHandAgent",
+        ]),
+        .executableTarget(name: "SecondHandCLI", dependencies: ["SecondHandRuntime", "SecondHandProtocol"]),
 
         .testTarget(name: "SecondHandCoreTests", dependencies: ["SecondHandCore"]),
         .testTarget(name: "SecondHandProtocolTests", dependencies: ["SecondHandProtocol"]),
@@ -40,5 +47,6 @@ let package = Package(
         .testTarget(name: "SecondHandSafetyTests", dependencies: ["SecondHandSafety"]),
         .testTarget(name: "SecondHandAgentTests", dependencies: ["SecondHandAgent", "SecondHandTesting"]),
         .testTarget(name: "SecondHandBenchTests", dependencies: ["SecondHandBench"]),
+        .testTarget(name: "SecondHandRuntimeTests", dependencies: ["SecondHandRuntime", "SecondHandTesting", "SecondHandProviders", "SecondHandSafety", "SecondHandAgent"]),
     ]
 )

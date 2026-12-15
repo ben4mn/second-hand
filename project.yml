@@ -21,7 +21,13 @@ targets:
       - package: SecondHand
         product: SecondHandCore
       - package: SecondHand
+        product: SecondHandProtocol
+      - package: SecondHand
         product: SecondHandProviders
+      - package: SecondHand
+        product: SecondHandAgent
+      - package: SecondHand
+        product: SecondHandRuntime
     info:
       path: App/SecondHand/Info.plist
       properties:

@@ -1,49 +1,78 @@
-import SwiftUI
+import AppKit
 import SecondHandCore
+import SecondHandRuntime
+import SwiftUI
 
 @main
 struct SecondHandApp: App {
-    @State private var permissions = PermissionsModel()
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
     var body: some Scene {
-        MenuBarExtra("Second Hand", systemImage: "hand.point.up.left") {
-            MenuContent(permissions: permissions)
-        }
-
-        Window("Permissions", id: WindowID.permissions) {
-            PermissionsView(model: permissions)
-                .onAppear { NSApp.activate() }
-        }
-        .windowResizability(.contentSize)
-        .defaultLaunchBehavior(.presented)
-
-        Settings {
-            SettingsView()
+        MenuBarExtra {
+            MenuContent(model: delegate.model, delegate: delegate)
+        } label: {
+            Image(systemName: delegate.model.isRunning ? "hand.point.up.left.fill" : "hand.point.up.left")
         }
     }
 }
 
-enum WindowID {
-    static let permissions = "permissions"
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    let model = AppModel()
+    private(set) lazy var commandBar = CommandBarController(model: model)
+    private lazy var hud = HUDController(model: model)
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        model.onHUDVisibility = { [weak self] visible in self?.hud.setVisible(visible) }
+        model.onPromptAnswered = { [weak self] in self?.hud.relinquishFocus() }
+        model.onHotkeyChange = { spec in HotkeyCenter.shared.register(spec) }
+        HotkeyCenter.shared.action = { [weak self] in self?.commandBar.toggle() }
+        HotkeyCenter.shared.register(model.settings.hotkey)
+
+        if let dir = UISnapshot.requestedDirectory {
+            UISnapshot(model: model, delegate: self, directory: dir).run()
+            return
+        }
+        if !model.settings.onboardingDone { showOnboarding() }
+    }
+
+    func showOnboarding() {
+        WindowManager.shared.showOnboarding(model: model) { [weak self] task in
+            self?.model.start(task)
+        }
+    }
+
+    func showSettings() { WindowManager.shared.showSettings(model: model) }
+    func showPermissions() { WindowManager.shared.showPermissions(model: model) }
 }
 
 struct MenuContent: View {
-    let permissions: PermissionsModel
-    @Environment(\.openWindow) private var openWindow
+    let model: AppModel
+    let delegate: AppDelegate
 
     var body: some View {
-        Text(permissions.allGranted ? "Ready (pre-alpha)" : "Permissions needed")
+        if model.isRunning {
+            Text(model.hud.title)
+            Button("Stop") { model.stop() }
+            Divider()
+        } else {
+            Text(model.permissions.allGranted ? "Ready · \(model.setupName)" : "Permissions needed")
+        }
+        Button("New Task…  \(model.settings.hotkey.display)") { delegate.commandBar.show() }
+            .disabled(model.isRunning)
         Divider()
-        Button("Permissions...") {
-            openWindow(id: WindowID.permissions)
-            NSApp.activate()
+        Button("Settings…") { delegate.showSettings() }
+            .keyboardShortcut(",")
+        Button("Permissions…") { delegate.showPermissions() }
+        Button("Welcome Guide…") { delegate.showOnboarding() }
+        Button("Show Audit Log") {
+            let url = model.settings.auditURL
+            try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            NSWorkspace.shared.activateFileViewerSelecting([url])
         }
-        SettingsLink {
-            Text("Settings...")
-        }
-        .keyboardShortcut(",")
         Divider()
         Button("Quit Second Hand") {
+            model.stop()
             NSApp.terminate(nil)
         }
         .keyboardShortcut("q")

@@ -2,14 +2,18 @@ import SwiftUI
 
 struct PermissionsView: View {
     let model: PermissionsModel
+    /// Inside another screen (onboarding): no title, no outer padding.
+    var embedded = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Second Hand needs a few permissions")
-                    .font(.title2.bold())
-                Text("Status updates live. Some changes take effect after you quit and reopen the app.")
-                    .foregroundStyle(.secondary)
+            if !embedded {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Second Hand needs a few permissions")
+                        .font(.title2.bold())
+                    Text("Status updates live. Some changes take effect after you quit and reopen the app.")
+                        .foregroundStyle(.secondary)
+                }
             }
 
             VStack(spacing: 0) {
@@ -24,8 +28,8 @@ struct PermissionsView: View {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
-        .padding(24)
-        .frame(width: 520)
+        .padding(embedded ? 0 : 24)
+        .frame(width: embedded ? nil : 520)
     }
 }
 

@@ -1,0 +1,264 @@
+import Foundation
+import SecondHandAgent
+import SecondHandCore
+import SecondHandProtocol
+import SecondHandProviders
+import SecondHandSafety
+import SecondHandTesting
+import Testing
+@testable import SecondHandRuntime
+
+// MARK: - Parsing
+
+@Test func parsesAFullRunCommand() throws {
+    let cmd = try CLIParser.parse(["run", "open TextEdit and type hello", "--setup", "anthropic-fast", "--max-turns", "12",
+                                   "--timeout", "90.5", "--classic", "--latency-json", "out/lat.json", "--audit", "out/a.jsonl",
+                                   "--base-url", "http://localhost:11434/v1", "--run-anyway", "--no-overlay", "--on-confirm", "approve", "-q"])
+    guard case .run(let r) = cmd else { Issue.record("expected run"); return }
+    #expect(r.task == "open TextEdit and type hello")
+    #expect(r.setup == "anthropic-fast")
+    #expect(r.maxTurns == 12)
+    #expect(r.timeoutSeconds == 90.5)
+    #expect(r.classic)
+    #expect(r.latencyJSON == "out/lat.json")
+    #expect(r.audit == "out/a.jsonl")
+    #expect(r.baseURL == "http://localhost:11434/v1")
+    #expect(r.runAnyway)
+    #expect(!r.showOverlay)
+    #expect(r.onConfirm == .approve)
+    #expect(r.quiet)
+}
+
+@Test func runDefaultsAndFlagOrder() throws {
+    let cmd = try CLIParser.parse(["run", "--setup", "budget", "do it"])
+    guard case .run(let r) = cmd else { Issue.record("expected run"); return }
+    #expect(r.task == "do it")
+    #expect(r.setup == "budget")
+    #expect(r.maxTurns == nil && r.timeoutSeconds == nil && !r.classic && r.showOverlay && !r.runAnyway)
+    #expect(r.onConfirm == .deny, "nobody is there to approve: deny by default")
+    #expect(try CLIParser.parse(["run", "--setup", "x", "--", "--weird task"]) == .run({
+        var a = RunArguments(task: "--weird task", setup: "x")
+        a.onConfirm = .deny
+        return a
+    }()))
+}
+
+@Test(arguments: [
+    (["run", "task"], "run needs --setup"),
+    (["run", "--setup", "x"], "run needs a task"),
+    (["run", "a", "b", "--setup", "x"], "Only one task"),
+    (["run", "a", "--setup"], "--setup needs a value"),
+    (["run", "a", "--setup", "x", "--max-turns", "0"], "--max-turns needs a positive"),
+    (["run", "a", "--setup", "x", "--max-turns", "many"], "--max-turns needs a positive"),
+    (["run", "a", "--setup", "x", "--timeout", "-3"], "--timeout needs a positive"),
+    (["run", "a", "--setup", "x", "--base-url", "localhost"], "--base-url needs an http(s) URL"),
+    (["run", "a", "--setup", "x", "--on-confirm", "maybe"], "--on-confirm is deny or approve"),
+    (["run", "a", "--setup", "x", "--fast"], "Unknown option --fast"),
+    (["check-setup"], "exactly one"),
+    (["check-setup", "a", "b"], "exactly one"),
+    (["permissions", "now"], "takes no arguments"),
+    (["fly"], "Unknown command fly"),
+])
+func rejectsBadArguments(args: [String], message: String) {
+    do {
+        _ = try CLIParser.parse(args)
+        Issue.record("\(args) should not parse")
+    } catch {
+        #expect(error.message.contains(message), "\(error.message)")
+    }
+}
+
+@Test func parsesOtherCommands() throws {
+    #expect(try CLIParser.parse([]) == .help)
+    #expect(try CLIParser.parse(["--help"]) == .help)
+    #expect(try CLIParser.parse(["permissions"]) == .permissions)
+    var check = CheckArguments(setup: "openai")
+    check.measure = true
+    #expect(try CLIParser.parse(["check-setup", "openai", "--measure"]) == .checkSetup(check))
+    #expect(try CLIParser.parse(["check-setup", "--setup", "openai", "--measure"]) == .checkSetup(check))
+}
+
+// MARK: - Exit codes
+
+@Test func exitCodesMapOutcomes() {
+    #expect(SessionOutcome.done(summary: "", verified: nil).exitCode == 0)
+    #expect(SessionOutcome.done(summary: "x", verified: false).exitCode == 0)
+    #expect(SessionOutcome.failed("x").exitCode == 1)
+    #expect(SessionOutcome.timedOut.exitCode == 2)
+    #expect(SessionOutcome.stopped.exitCode == 3)
+    #expect(SessionOutcome.blockedByReadiness("x").exitCode == 4)
+    #expect(CLIParser.usageExitCode == 64)
+}
+
+private final class Lines: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String] = []
+    func add(_ s: String) { lock.withLock { items.append(s) } }
+    var all: [String] { lock.withLock { items } }
+}
+
+private func runner(_ log: Lines, _ out: Lines, env: [String: String] = [:]) -> CLIRunner {
+    CLIRunner(catalog: TestCatalog.catalog, environment: env, log: { log.add($0) }, print: { out.add($0) })
+}
+
+@Test(.timeLimit(.minutes(3)))
+func cliRunDoneExitsZeroAndWritesLatency() async throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "sh-cli-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let env = FakeEnvironment(turns: [[.action("click 3,3\n"), .action("done \"typed hello\"\n")]])
+    var args = RunArguments(task: "type hello", setup: "fast")
+    args.latencyJSON = dir.appending(path: "lat.json").path
+    let log = Lines(), out = Lines()
+    let code = await runner(log, out).run(args, environment: env)
+    #expect(code == 0)
+    #expect(out.all == ["Done: typed hello"])
+    #expect(log.all.contains("  > click 3,3"))
+    let json = try JSONSerialization.jsonObject(with: Data(contentsOf: dir.appending(path: "lat.json"))) as? [String: Any]
+    let meta = json?["metadata"] as? [String: String]
+    #expect(meta?["setup"] == "fast")
+    #expect(meta?["exitCode"] == "0")
+    #expect(meta?["mode"] == "streaming")
+}
+
+@Test(.timeLimit(.minutes(3)))
+func cliGradeFExitsFourAndRunAnywayRuns() async {
+    let log = Lines(), out = Lines()
+    let env = FakeEnvironment(turns: [[.action("done\n")]])
+    #expect(await runner(log, out).run(RunArguments(task: "x", setup: "blind"), environment: env) == 4)
+    #expect(env.makeCount == 0)
+    #expect(log.all.contains { $0.contains("blocked") && $0.contains("--run-anyway") })
+    var anyway = RunArguments(task: "x", setup: "blind")
+    anyway.runAnyway = true
+    #expect(await runner(log, out).run(anyway, environment: FakeEnvironment(turns: [[.action("done\n")]])) == 0)
+}
+
+@Test(.timeLimit(.minutes(3)))
+func cliTimeoutExitsTwoAndUnknownSetupExits64() async {
+    let log = Lines(), out = Lines()
+    var args = RunArguments(task: "x", setup: "fast")
+    args.timeoutSeconds = 0.2
+    let env = FakeEnvironment(turns: [[.action("click 1,1\n"), .action("done\n", after: .seconds(30))]])
+    #expect(await runner(log, out).run(args, environment: env) == 2)
+    #expect(out.all.last == "Timed out")
+    #expect(await runner(log, out).run(RunArguments(task: "x", setup: "nope"), environment: env) == 64)
+}
+
+@Test(.timeLimit(.minutes(3)))
+func cliDeniesConfirmationsByDefault() async {
+    let safety = ScriptedModelSession(turns: [[.action("CONFIRM\nsend")]])
+    let env = FakeEnvironment(turns: [[.action("click 5,5\n")], [.action("done \"skipped\"\n")]],
+                              policy: ConfirmClicksPolicy(), roles: [.safety: safety])
+    let log = Lines(), out = Lines()
+    #expect(await runner(log, out).run(RunArguments(task: "x", setup: "fast"), environment: env) == 0)
+    #expect(await env.recording?.records.isEmpty == true)
+    #expect(log.all.contains { $0.hasPrefix("confirm:") && $0.hasSuffix("-> deny") })
+}
+
+@Test(.timeLimit(.minutes(3)))
+func cliClassicAndMaxTurnsReachTheLoop() {
+    var args = RunArguments(task: "x", setup: "fast")
+    args.classic = true
+    args.maxTurns = 7
+    let s = CLIRunner.agentSettings(args)
+    #expect(s.mode == .classic)
+    #expect(s.maxTurns == 7)
+    #expect(CLIRunner.agentSettings(RunArguments(task: "x", setup: "fast")).mode == .streaming)
+}
+
+@Test func checkSetupPrintsGradeAndExitsFourForF() async {
+    let log = Lines(), out = Lines()
+    #expect(await runner(log, out).checkSetup(CheckArguments(setup: "fast")) == 0)
+    #expect(out.all.contains("grade: A (catalog)"))
+    let out2 = Lines()
+    #expect(await runner(log, out2).checkSetup(CheckArguments(setup: "blind")) == 4)
+    #expect(out2.all.contains("grade: F (catalog)"))
+    #expect(out2.all.contains("recommended preset: fast"))
+    #expect(await runner(log, Lines()).checkSetup(CheckArguments(setup: "missing")) == 64)
+}
+
+@Test func liveConfigurationUsesFlagsThenEnvironment() {
+    let r = runner(Lines(), Lines(), env: ["SH_OPENAI_COMPAT_BASE_URL": "http://box.local:1234/v1"])
+    #expect(r.liveConfiguration(baseURL: nil, audit: nil, showOverlay: true).compatibleBaseURL?.absoluteString == "http://box.local:1234/v1")
+    let c = r.liveConfiguration(baseURL: "https://openrouter.ai/api/v1", audit: "/tmp/a.jsonl", showOverlay: false)
+    #expect(c.compatibleBaseURL?.absoluteString == "https://openrouter.ai/api/v1")
+    #expect(c.endpoints.openAICompatible?.requiresKey == true)
+    #expect(c.auditLocation?.path == "/tmp/a.jsonl")
+    #expect(!c.showOverlay)
+}
+
+// MARK: - Setup resolution and keys
+
+@Test func resolvesPresetsByIdNameOrFile() throws {
+    #expect(try SetupResolver.resolve("fast", catalog: TestCatalog.catalog).setup == TestCatalog.fastSetup)
+    #expect(try SetupResolver.resolve("Fast One", catalog: TestCatalog.catalog).name == "fast")
+    #expect(try SetupResolver.resolve("FAST-ONE", catalog: TestCatalog.catalog).name == "fast")
+
+    let dir = FileManager.default.temporaryDirectory.appending(path: "sh-setup-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let plain = dir.appending(path: "plain.json")
+    try JSONEncoder().encode(ModelSetup(actor: TestCatalog.slow, watcher: TestCatalog.fast)).write(to: plain)
+    #expect(try SetupResolver.resolve(plain.path, catalog: TestCatalog.catalog).setup == ModelSetup(actor: TestCatalog.slow, watcher: TestCatalog.fast))
+    let preset = dir.appending(path: "preset.json")
+    try JSONEncoder().encode(CatalogPreset(id: "mine", name: "Mine", summary: "", setup: TestCatalog.blindSetup)).write(to: preset)
+    #expect(try SetupResolver.resolve(preset.path, catalog: TestCatalog.catalog).setup == TestCatalog.blindSetup)
+    let bad = dir.appending(path: "bad.json")
+    try Data("{\"nope\": 1}".utf8).write(to: bad)
+    #expect(throws: RuntimeError.self) { try SetupResolver.resolve(bad.path, catalog: TestCatalog.catalog) }
+    #expect(throws: RuntimeError.self) { try SetupResolver.resolve(dir.appending(path: "missing.json").path, catalog: TestCatalog.catalog) }
+    #expect(throws: RuntimeError.self) { try SetupResolver.resolve("unknown", catalog: TestCatalog.catalog) }
+}
+
+@Test func keysComeFromTheEnvironmentFirst() throws {
+    let env = EnvironmentKeyResolver(environment: ["ANTHROPIC_API_KEY": " sk-env \n", "OPENAI_API_KEY": ""])
+    #expect(try env.apiKey(for: APIKeyReference(keychainAccount: ProviderKind.anthropic.keychainAccount)) == "sk-env")
+    #expect(try env.apiKey(for: APIKeyReference(keychainAccount: ProviderKind.openAI.keychainAccount)) == nil)
+    #expect(ProviderKind.gemini.environmentVariable == "GEMINI_API_KEY")
+    #expect(ProviderKind.openAICompatible.environmentVariable == "SH_OPENAI_COMPAT_API_KEY")
+
+    struct Throwing: APIKeyResolver { func apiKey(for reference: APIKeyReference) throws -> String? { throw Boom() } }
+    struct Fixed: APIKeyResolver { func apiKey(for reference: APIKeyReference) throws -> String? { "sk-keychain" } }
+    let chain = ChainedKeyResolver([env, Throwing(), Fixed()])
+    #expect(try chain.apiKey(for: APIKeyReference(keychainAccount: ProviderKind.anthropic.keychainAccount)) == "sk-env")
+    #expect(try chain.apiKey(for: APIKeyReference(keychainAccount: ProviderKind.openAI.keychainAccount)) == "sk-keychain")
+}
+
+@Test func missingKeysFailBeforeAnythingStarts() throws {
+    let cfg = LiveConfiguration(catalog: TestCatalog.catalog, keys: EnvironmentKeyResolver(environment: [:]))
+    #expect(throws: RuntimeError.self) { try LiveEnvironment.checkKeys(TestCatalog.fastSetup, factory: cfg.sessionFactory) }
+    let ok = LiveConfiguration(catalog: TestCatalog.catalog, keys: EnvironmentKeyResolver(environment: ["ANTHROPIC_API_KEY": "k"]))
+    try LiveEnvironment.checkKeys(TestCatalog.fastSetup, factory: ok.sessionFactory)
+    // A local OpenAI-compatible server needs no key.
+    let local = ModelSetup(actor: ModelChoice(provider: .openAICompatible, modelID: "qwen"))
+    try LiveEnvironment.checkKeys(local, factory: cfg.sessionFactory)
+    let remote = LiveConfiguration(catalog: TestCatalog.catalog, keys: EnvironmentKeyResolver(environment: [:]),
+                                   compatibleBaseURL: URL(string: "https://openrouter.ai/api/v1"))
+    #expect(throws: RuntimeError.self) { try LiveEnvironment.checkKeys(local, factory: remote.sessionFactory) }
+}
+
+@Test func roleSessionsSkipAnUnsetPlannerOnly() throws {
+    let cfg = LiveConfiguration(catalog: TestCatalog.catalog, keys: EnvironmentKeyResolver(environment: [:]))
+    let s = try LiveEnvironment.roleSessions(for: TestCatalog.fastSetup, factory: cfg.sessionFactory)
+    #expect(Set(s.keys) == [.actor, .watcher, .safety])
+    #expect(s[.actor]?.config.role == .actor)
+    #expect(s[.watcher]?.config.systemPrompt == AgentPrompts.watcher)
+    #expect(s[.actor]?.config.systemPrompt.isEmpty == false)
+    let withPlanner = try LiveEnvironment.roleSessions(for: ModelSetup(actor: TestCatalog.fast, planner: TestCatalog.slow), factory: cfg.sessionFactory)
+    #expect(withPlanner[.planner]?.config.modelID == "slow")
+}
+
+@Test func jsonLinesAuditWritesPrivateFile() async throws {
+    let url = FileManager.default.temporaryDirectory.appending(path: "sh-audit-\(UUID().uuidString)/run.jsonl")
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    let sink = JSONLinesAuditSink(url: url)
+    let c = ParsedCommand(seq: 1, frame: FrameID(1), sourceLine: "click 1,1", command: .click(at: ActionPoint(1, 1), button: .left, count: 1))
+    await sink.record(.init(session: "s", command: c, verdict: .allow, context: nil, receipt: nil))
+    await sink.record(.init(session: "s", command: c, verdict: nil, context: nil, receipt: nil))
+    await sink.close()
+    let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
+    #expect(lines.count == 2)
+    let perms = try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int
+    #expect(perms == 0o600)
+    #expect(LiveEnvironment.auditSink(url) is JSONLinesAuditSink)
+    #expect(LiveEnvironment.auditSink(url.deletingLastPathComponent()) is AuditLog)
+}

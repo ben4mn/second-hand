@@ -1,78 +1,415 @@
-import SwiftUI
+import AppKit
 import SecondHandCore
-import SecondHandProviders
+import SecondHandProtocol
+import SecondHandRuntime
+import SwiftUI
+import UniformTypeIdentifiers
+
+enum SettingsTab: String, CaseIterable, Identifiable {
+    case setup, keys, general, permissions
+    var id: String { rawValue }
+}
 
 struct SettingsView: View {
+    let model: AppModel
+    @State var tab: SettingsTab = .setup
+
     var body: some View {
-        TabView {
-            APIKeysPane()
+        TabView(selection: $tab) {
+            SetupPane(model: model)
+                .tabItem { Label("Setup", systemImage: "cpu") }
+                .tag(SettingsTab.setup)
+            KeysPane(model: model)
                 .tabItem { Label("API Keys", systemImage: "key") }
+                .tag(SettingsTab.keys)
+            GeneralPane(model: model)
+                .tabItem { Label("General", systemImage: "gearshape") }
+                .tag(SettingsTab.general)
+            PermissionsView(model: model.permissions)
+                .tabItem { Label("Permissions", systemImage: "lock.shield") }
+                .tag(SettingsTab.permissions)
         }
-        .frame(width: 520, height: 320)
+        .frame(width: 600, height: 620)
     }
 }
 
-struct APIKeysPane: View {
-    @AppStorage("selectedProvider") private var selectedProvider: ProviderKind = .anthropic
-    @State private var keyText = ""
-    @State private var hasStoredKey = false
-    @State private var status = ""
+// MARK: - Setup
 
-    private let store = KeychainStore()
+struct SetupPane: View {
+    let model: AppModel
+    @State private var baseURL = ""
 
     var body: some View {
         Form {
-            Picker("Provider", selection: $selectedProvider) {
-                ForEach(ProviderKind.allCases) { kind in
-                    Text(kind.displayName).tag(kind)
+            Section {
+                ForEach(SetupPicker.presets(model.catalog)) { p in
+                    PresetRow(option: p, selected: p.id == model.settings.presetID) {
+                        model.update { $0.selectPreset(p.id) }
+                    }
+                }
+            } header: {
+                Text("Model setup")
+            } footer: {
+                Text("A preset picks a model for each job. The actor sees the screen and acts; the watcher checks the work; safety reviews risky actions; the planner plans long tasks.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section("Models by role") {
+                ForEach(ModelRole.allCases, id: \.self) { role in
+                    RolePicker(model: model, role: role)
+                }
+                if model.usesCompatibleProvider {
+                    LabeledContent("Server URL") {
+                        TextField("http://localhost:11434/v1", text: $baseURL)
+                            .textFieldStyle(.roundedBorder)
+                            .onSubmit { model.update { $0.compatibleBaseURL = baseURL } }
+                    }
+                    Text("Ollama, LM Studio, vLLM or OpenRouter. Local servers need no key.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
 
-            SecureField("API key", text: $keyText, prompt: Text(hasStoredKey ? "Stored in Keychain" : "Paste your key"))
-
-            HStack {
-                Button("Save") { save() }
-                    .disabled(keyText.isEmpty)
-                Button("Remove", role: .destructive) { remove() }
-                    .disabled(!hasStoredKey)
-                Spacer()
-                Text(status).foregroundStyle(.secondary).font(.footnote)
+            Section("Readiness") {
+                HStack(alignment: .firstTextBaseline) {
+                    GradeBadge(grade: model.banner.grade)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(model.banner.title).font(.headline)
+                        Text(model.banner.basis).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    checkButton
+                }
+                ReadinessBannerView(banner: model.banner, onUseRecommended: { id in model.update { $0.selectPreset(id) } })
+                checkStatus
+                if model.banner.style == .none, !model.banner.allNotes.isEmpty {
+                    ForEach(model.banner.allNotes, id: \.self) { n in
+                        Label(n, systemImage: "info.circle").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             }
-
-            Text("Keys are kept in your macOS Keychain and sent only to the provider you pick. Model and endpoint settings come in a later phase.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
         }
         .formStyle(.grouped)
-        .onAppear(perform: load)
-        .onChange(of: selectedProvider) { load() }
+        .onAppear { baseURL = model.settings.compatibleBaseURL }
     }
 
-    private func load() {
-        keyText = ""
-        status = ""
-        hasStoredKey = ((try? store.get(account: selectedProvider.keychainAccount)) ?? nil) != nil
+    private var checkButton: some View {
+        Button {
+            model.runCheck()
+        } label: {
+            if model.check == .running {
+                ProgressView().controlSize(.small)
+            } else {
+                Label("Check this setup", systemImage: "stopwatch")
+            }
+        }
+        .disabled(model.check == .running || !model.missingKeys.isEmpty)
+        .help("Sends 10 drawn test screens to the actor model and times its clicks. Uses your API key; never touches your screen.")
+    }
+
+    @ViewBuilder private var checkStatus: some View {
+        switch model.check {
+        case .idle:
+            if !model.missingKeys.isEmpty {
+                Text("Add a \(model.missingKeys[0].displayName) key to run the check.").font(.caption).foregroundStyle(.secondary)
+            }
+        case .running:
+            Text("Checking: 10 test screens…").font(.caption).foregroundStyle(.secondary)
+        case .done(let grade, let summary):
+            HStack { GradeBadge(grade: grade); Text(summary).font(.caption) }
+        case .failed(let m):
+            Label(m, systemImage: "xmark.octagon").font(.caption).foregroundStyle(.red)
+        }
+    }
+}
+
+private struct PresetRow: View {
+    let option: PresetOption
+    let selected: Bool
+    let select: () -> Void
+
+    var body: some View {
+        Button(action: select) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                    .foregroundStyle(selected ? Color.accentColor : .secondary)
+                    .font(.body)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(option.name).font(.body.weight(.medium))
+                        GradeBadge(grade: option.grade)
+                        if !option.runnable {
+                            Text("Coming later").font(.caption2).padding(.horizontal, 5).padding(.vertical, 1)
+                                .background(.quaternary, in: Capsule())
+                        }
+                    }
+                    Text(option.summary).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if let w = option.warning {
+                        Label(w, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+                    }
+                }
+                Spacer()
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!option.runnable)
+        .opacity(option.runnable ? 1 : 0.55)
+    }
+}
+
+private struct RolePicker: View {
+    let model: AppModel
+    let role: ModelRole
+    @State private var customID = ""
+
+    private static let presetDefault = "__preset__"
+
+    var body: some View {
+        let override = model.settings.override(for: role)
+        let options = SetupPicker.models(for: role, catalog: model.catalog, current: override)
+        Picker(role.rawValue.capitalized, selection: Binding(
+            get: { override?.description ?? Self.presetDefault },
+            set: { id in
+                let choice = options.first { $0.id == id }?.choice
+                model.update { $0.setOverride(id == Self.presetDefault ? nil : choice, for: role) }
+            })) {
+            Text("Preset: \(presetLabel)").tag(Self.presetDefault)
+            Divider()
+            ForEach(options) { o in
+                Text(o.recommended ? "\(o.title)  ★" : o.title).tag(o.id)
+            }
+        }
+        .help(helpText)
+    }
+
+    private var presetLabel: String {
+        var base = model.settings
+        base.setOverride(nil, for: role)
+        return SetupPicker.fallbackLabel(for: role, setup: base.setup(catalog: model.catalog), catalog: model.catalog)
+    }
+
+    private var helpText: String {
+        switch role {
+        case .actor: "Sees the screen and acts. Needs to be fast and accurate."
+        case .planner: "Optional stronger model for long tasks."
+        case .watcher: "Checks whether actions worked and the task is done."
+        case .safety: "Reviews risky actions like sending or deleting."
+        }
+    }
+}
+
+// MARK: - Keys
+
+struct KeysPane: View {
+    let model: AppModel
+
+    var body: some View {
+        Form {
+            Section {
+                ForEach(ProviderKind.allCases) { p in
+                    KeyRow(model: model, provider: p)
+                }
+            } footer: {
+                Text("Keys are stored only in your macOS Keychain and sent only to that provider. They are never written to disk by Second Hand.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear { model.refreshKeys() }
+    }
+}
+
+private struct KeyRow: View {
+    let model: AppModel
+    let provider: ProviderKind
+    @State private var text = ""
+    @State private var saved = false
+
+    private var stored: Bool { model.storedKeys.contains(provider) }
+    private var needed: Bool { model.settings.providersNeedingKeys(catalog: model.catalog).contains(provider) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(provider.displayName).font(.body.weight(.medium))
+                if needed { Text("used by this setup").font(.caption2).foregroundStyle(.secondary) }
+                Spacer()
+                if stored {
+                    Label("In Keychain", systemImage: "checkmark.seal.fill").font(.caption).foregroundStyle(.green)
+                } else if model.hasEnvironmentKey(provider) {
+                    Label("From \(provider.environmentVariable)", systemImage: "terminal").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Label("Not set", systemImage: needed ? "exclamationmark.circle.fill" : "circle.dashed")
+                        .font(.caption).foregroundStyle(needed ? .red : .secondary)
+                }
+            }
+            HStack {
+                SecureField(stored ? "Replace key" : "Paste key", text: $text)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit(save)
+                Button("Save", action: save).disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
+                if stored {
+                    Button("Remove", role: .destructive) { model.removeKey(for: provider) }
+                }
+                if let url = provider.keyHelpURL {
+                    Link(destination: url) { Image(systemName: "arrow.up.right.square") }
+                        .help("Get a \(provider.displayName) key")
+                }
+            }
+        }
+        .padding(.vertical, 2)
     }
 
     private func save() {
-        do {
-            try store.set(keyText, account: selectedProvider.keychainAccount)
-            keyText = ""
-            hasStoredKey = true
-            status = "Saved"
-        } catch {
-            Log.app.error("Keychain save failed: \(String(describing: error), privacy: .public)")
-            status = "Save failed"
+        if model.saveKey(text, for: provider) { text = "" }
+    }
+}
+
+// MARK: - General
+
+struct GeneralPane: View {
+    let model: AppModel
+    @State private var recording = false
+    @State private var monitor: Any?
+    @State private var newBundleID = ""
+    @State private var hotkeyError: String?
+
+    var body: some View {
+        Form {
+            Section("Command bar") {
+                LabeledContent("Shortcut") {
+                    HStack {
+                        Button(recording ? "Press keys…" : model.settings.hotkey.display) { toggleRecording() }
+                            .font(.body.monospaced())
+                        if model.settings.hotkey != .default {
+                            Button("Reset") { model.update { $0.hotkey = .default } }.controlSize(.small)
+                        }
+                    }
+                }
+                if let hotkeyError { Text(hotkeyError).font(.caption).foregroundStyle(.red) }
+            }
+
+            Section("Pointer") {
+                Picker("Cursor speed", selection: Binding(get: { model.settings.cursorSpeed },
+                                                          set: { v in model.update { $0.cursorSpeed = v } })) {
+                    Text("Instant").tag(MoveSpeed.instant)
+                    Text("Fast").tag(MoveSpeed.fast)
+                    Text("Smooth (easy to follow)").tag(MoveSpeed.smooth)
+                }
+                Toggle("Show the agent's cursor and marks", isOn: Binding(get: { model.settings.showOverlay },
+                                                                         set: { v in model.update { $0.showOverlay = v } }))
+            }
+
+            Section {
+                ForEach(model.settings.blockedApps, id: \.self) { id in
+                    HStack {
+                        Text(appName(id)).lineLimit(1)
+                        Text(id).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
+                        Spacer()
+                        Button { model.update { $0.blockedApps.removeAll { $0 == id } } } label: { Image(systemName: "minus.circle") }
+                            .buttonStyle(.borderless)
+                    }
+                }
+                HStack {
+                    TextField("Bundle ID, e.g. com.example.bank", text: $newBundleID)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { add(newBundleID) }
+                    Button("Add") { add(newBundleID) }.disabled(newBundleID.trimmingCharacters(in: .whitespaces).isEmpty)
+                    Button("Choose App…", action: chooseApp)
+                }
+            } header: {
+                Text("Blocked apps")
+            } footer: {
+                Text("The agent never clicks or types in these apps. Password managers, Keychain Access, terminals and the privacy panes of System Settings are always blocked.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section("Audit log") {
+                LabeledContent("Location") {
+                    Text(model.settings.auditURL.path(percentEncoded: false).replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+                        .font(.caption.monospaced())
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                HStack {
+                    Button("Show in Finder") {
+                        try? FileManager.default.createDirectory(at: model.settings.auditURL, withIntermediateDirectories: true)
+                        NSWorkspace.shared.activateFileViewerSelecting([model.settings.auditURL])
+                    }
+                    Button("Change…", action: chooseAuditFolder)
+                    if model.settings.auditDirectory != nil {
+                        Button("Use Default") { model.update { $0.auditDirectory = nil } }
+                    }
+                }
+                Text("One JSON line per action: what ran, where, the safety verdict and the result. Typed secrets are redacted.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .onDisappear(perform: stopRecording)
+    }
+
+    private func toggleRecording() {
+        recording ? stopRecording() : startRecording()
+    }
+
+    private func startRecording() {
+        hotkeyError = nil
+        recording = true
+        HotkeyCenter.shared.unregister()
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == 53 { // Escape cancels
+                stopRecording()
+                return nil
+            }
+            let spec = HotkeyCenter.spec(from: event)
+            if spec.isValid {
+                model.update { $0.hotkey = spec }
+                stopRecording()
+            } else {
+                hotkeyError = "Use at least one of ⌘, ⌃ or ⌥ (or a function key)."
+            }
+            return nil
         }
     }
 
-    private func remove() {
-        do {
-            try store.delete(account: selectedProvider.keychainAccount)
-            hasStoredKey = false
-            status = "Removed"
-        } catch {
-            status = "Remove failed"
+    private func stopRecording() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        if recording { HotkeyCenter.shared.register(model.settings.hotkey) }
+        recording = false
+    }
+
+    private func add(_ id: String) {
+        let trimmed = id.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return }
+        model.update { if !$0.blockedApps.contains(trimmed) { $0.blockedApps.append(trimmed) } }
+        newBundleID = ""
+    }
+
+    private func chooseApp() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.application]
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.allowsMultipleSelection = true
+        guard panel.runModal() == .OK else { return }
+        for url in panel.urls {
+            if let id = Bundle(url: url)?.bundleIdentifier { add(id) }
         }
+    }
+
+    private func chooseAuditFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.directoryURL = model.settings.auditURL
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        model.update { $0.auditDirectory = url.path }
+    }
+
+    private func appName(_ id: String) -> String {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { return id }
+        return FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
     }
 }

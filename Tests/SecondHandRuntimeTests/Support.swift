@@ -1,0 +1,252 @@
+import CoreGraphics
+import Foundation
+import SecondHandAgent
+import SecondHandCore
+import SecondHandProtocol
+import SecondHandProviders
+import SecondHandSafety
+import SecondHandSafety
+import SecondHandTesting
+@testable import SecondHandRuntime
+
+/// Records lifecycle hook calls, in order.
+actor CallLog {
+    private(set) var calls: [String] = []
+    func add(_ s: String) { calls.append(s) }
+}
+
+struct Boom: Error, CustomStringConvertible {
+    var description: String { "boom" }
+}
+
+/// A test catalog: one fast vision actor (grade A) and one blind model (grade F).
+enum TestCatalog {
+    static let fast = ModelChoice(provider: .anthropic, modelID: "fast-actor")
+    static let blind = ModelChoice(provider: .anthropic, modelID: "blind")
+    static let slow = ModelChoice(provider: .anthropic, modelID: "slow")
+
+    static let catalog = ModelCatalog(models: [
+        CatalogModel(provider: .anthropic, modelID: "fast-actor", displayName: "Fast", vision: true, firstTokenMs: 400,
+                     grounding: .A, recommendedRoles: [.actor], verified: true),
+        CatalogModel(provider: .anthropic, modelID: "blind", displayName: "Blind", vision: false, firstTokenMs: 400,
+                     grounding: .A, recommendedRoles: [.watcher], verified: true),
+        CatalogModel(provider: .anthropic, modelID: "slow", displayName: "Slow", vision: true, firstTokenMs: 4000,
+                     grounding: .B, verified: true),
+        CatalogModel(provider: .gemini, modelID: "live", displayName: "Live", vision: true, liveVideo: true, firstTokenMs: 400,
+                     grounding: .A, verified: true, liveOnly: true),
+    ], presets: [
+        CatalogPreset(id: "fast", name: "Fast One", summary: "fast", setup: ModelSetup(actor: fast)),
+        CatalogPreset(id: "blind", name: "Blind", summary: "cannot see", setup: ModelSetup(actor: blind)),
+        CatalogPreset(id: "slow", name: "Slow", summary: "slow", setup: ModelSetup(actor: slow), warning: "slow"),
+        CatalogPreset(id: "live", name: "Live", summary: "live only", setup: ModelSetup(actor: ModelChoice(provider: .gemini, modelID: "live"))),
+    ])
+
+    static var fastSetup: ModelSetup { ModelSetup(actor: fast) }
+    static var blindSetup: ModelSetup { ModelSetup(actor: blind) }
+}
+
+/// Fast agent settings for tests: no watcher check of `done`, no planner.
+func testAgentSettings(maxTurns: Int = 10) -> AgentSettings {
+    var s = AgentSettings()
+    s.verifyDone = false
+    s.planning = .never
+    s.turnChangeTimeoutMs = 20
+    s.turnSettleTimeoutMs = 40
+    s.roleTimeoutMs = 2000
+    s.maxTurns = maxTurns
+    s.sessionID = "test"
+    return s
+}
+
+/// A policy that asks for confirmation before every click.
+struct ConfirmClicksPolicy: SafetyPolicy {
+    func review(_ command: ParsedCommand, context: ActionContext) -> SafetyVerdict {
+        if case .click = command.command { return .confirm(reason: "Click Send to email Pat?") }
+        return .allow
+    }
+}
+
+/// An executor that tracks what it holds, like Hands: `hold` presses, `release` and
+/// `abortAll` let go. Typing takes a little time so a stop can land mid-type.
+actor HoldingHands: ActionExecutor {
+    nonisolated let userInterrupts: AsyncStream<UserInterrupt>
+    private let cont: AsyncStream<UserInterrupt>.Continuation
+    private(set) var held: Set<String> = []
+    private(set) var typed = ""
+    private(set) var executed: [Command] = []
+    private(set) var abortReasons: [String] = []
+    private(set) var releaseAllCount = 0
+
+    init() { (userInterrupts, cont) = AsyncStream.makeStream() }
+
+    func execute(_ command: ParsedCommand, mapper: CoordinateMapper) async -> Receipt {
+        let start = MonotonicInstant.now()
+        executed.append(command.command)
+        switch command.command {
+        case .hold(let t): held.insert("\(t)")
+        case .release(.all): held.removeAll()
+        case .release(let t): held.remove("\(t)")
+        case .typeDelta(let s):
+            typed += s
+            try? await Task.sleep(for: .milliseconds(5))
+        default: break
+        }
+        return Receipt(seq: command.seq, outcome: .ok, startedAt: start, finishedAt: .now())
+    }
+
+    func abortAll(reason: String) async {
+        abortReasons.append(reason)
+        held.removeAll()
+    }
+
+    func releaseAll() { releaseAllCount += 1; held.removeAll() }
+
+    func userTakesOver(_ kind: UserInterrupt.Kind) { cont.yield(UserInterrupt(kind: kind, at: .now())) }
+}
+
+/// Builds components from fakes and records what happened to them.
+final class FakeEnvironment: SessionEnvironment, @unchecked Sendable {
+    let frames: FakeFrameSource
+    let executor: any ActionExecutor
+    let overlay = RecordingOverlay()
+    let actor: ScriptedModelSession
+    let roles: [ModelRole: ScriptedModelSession]
+    let policy: any SafetyPolicy
+    let log = CallLog()
+    let audit = MemoryAudit()
+    var failing: Set<String> = []
+    var makeError: (any Error)?
+    var makeDelay: Duration = .zero
+    var actorStartError: (any Error)?
+    private let lock = NSLock()
+    private var _makeCount = 0
+    var makeCount: Int { lock.withLock { _makeCount } }
+
+    init(turns: [[ScriptStep]], executor: any ActionExecutor = RecordingExecutor(), policy: any SafetyPolicy = AllowAllPolicy(),
+         roles: [ModelRole: ScriptedModelSession] = [:], frames: [FrameInfo] = [FakeFrameSource.makeFrame(1)]) {
+        self.frames = FakeFrameSource(frames: frames)
+        self.executor = executor
+        self.actor = ScriptedModelSession(turns: turns, capabilities: ProviderCapabilities(preferredCoordinates: .pixels, maxImageLongSide: 1440))
+        self.roles = roles
+        self.policy = policy
+    }
+
+    var recording: RecordingExecutor? { executor as? RecordingExecutor }
+    var holding: HoldingHands? { executor as? HoldingHands }
+
+    func makeComponents(for setup: ModelSetup) async throws -> SessionComponents {
+        lock.withLock { _makeCount += 1 }
+        if makeDelay > .zero { try? await Task.sleep(for: makeDelay) }
+        if let makeError { throw makeError }
+        let log = self.log
+        let failing = self.failing
+        func hook(_ name: String) -> @Sendable () async throws -> Void {
+            { await log.add(name); if failing.contains(name) { throw Boom() } }
+        }
+        var sessions: [ModelRole: RoleSession] = [
+            .actor: RoleSession(session: actorStartError.map { FailingSession(error: $0) } ?? actor,
+                                config: SessionConfig(systemPrompt: "actor", modelID: setup.actor.modelID,
+                                                      apiKey: APIKeyReference(keychainAccount: "test"), role: .actor)),
+        ]
+        for (role, s) in roles {
+            sessions[role] = RoleSession(session: s, config: SessionConfig(systemPrompt: role.rawValue, modelID: "m",
+                                                                           apiKey: APIKeyReference(keychainAccount: "test"), role: role))
+        }
+        let executor = self.executor
+        return SessionComponents(
+            frames: frames, executor: executor, overlay: overlay, context: nil, safety: policy, audit: audit, sessions: sessions,
+            lifecycle: ComponentLifecycle(
+                startCapture: hook("startCapture"),
+                releaseInput: {
+                    await log.add("releaseInput")
+                    if let h = executor as? HoldingHands { await h.releaseAll() }
+                    if failing.contains("releaseInput") { throw Boom() }
+                },
+                hideOverlay: hook("hideOverlay"),
+                stopCapture: hook("stopCapture"),
+                closeAudit: hook("closeAudit")))
+    }
+}
+
+/// An audit sink in memory.
+actor MemoryAudit: AuditSink {
+    private(set) var records: [AuditRecord] = []
+    func record(_ record: AuditRecord) { records.append(record) }
+}
+
+/// A session whose `start` fails (bad key, unreachable server).
+final class FailingSession: ModelSession, @unchecked Sendable {
+    let error: any Error
+    let capabilities = ProviderCapabilities()
+    let events: AsyncStream<ModelEvent>
+    private let cont: AsyncStream<ModelEvent>.Continuation
+    private(set) var closed = false
+    init(error: any Error) {
+        self.error = error
+        (events, cont) = AsyncStream.makeStream()
+    }
+    func start(_ config: SessionConfig) async throws { throw error }
+    func send(_ input: TurnInput) async throws { throw error }
+    func interrupt() async {}
+    func close() async { closed = true; cont.finish() }
+}
+
+/// Collects a session's events in the background and lets tests wait for one.
+actor EventRecorder {
+    private(set) var events: [SessionEvent] = []
+    private var finished = false
+    private var task: Task<Void, Never>?
+
+    init(_ session: Session) {
+        let stream = session.events
+        Task { await self.consume(stream) }
+    }
+
+    private func consume(_ stream: AsyncStream<SessionEvent>) async {
+        for await e in stream { events.append(e) }
+        finished = true
+    }
+
+    var tags: [String] { events.map(\.tag) }
+
+    /// Waits (real time, bounded) until an event matches.
+    func waitFor(timeout: Duration = .seconds(30), _ match: @Sendable (SessionEvent) -> Bool) async -> SessionEvent? {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if let e = events.first(where: match) { return e }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return nil
+    }
+
+    func waitUntilFinished(timeout: Duration = .seconds(30)) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if finished { return true }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return finished
+    }
+}
+
+/// Polls `condition` (real time, bounded).
+func eventually(timeout: Duration = .seconds(30), _ condition: @Sendable () async -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now + timeout
+    while ContinuousClock.now < deadline {
+        if await condition() { return true }
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+    return await condition()
+}
+
+func makeSession(_ env: FakeEnvironment, setup: ModelSetup = TestCatalog.fastSetup, policy: PausePolicy = .waitForUser,
+                 agent: AgentSettings = testAgentSettings(), firstFrameTimeoutMs: Int = 20000) -> Session {
+    Session(setup: setup, catalog: TestCatalog.catalog, environment: env,
+            options: SessionOptions(agent: agent, pausePolicy: policy, firstFrameTimeoutMs: firstFrameTimeoutMs))
+}
+
+extension SessionEvent {
+    var isFinished: Bool { if case .finished = self { true } else { false } }
+    var isPaused: Bool { if case .paused = self { true } else { false } }
+    var isPrompt: Bool { if case .prompt = self { true } else { false } }
+}

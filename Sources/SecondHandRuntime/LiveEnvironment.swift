@@ -1,0 +1,182 @@
+import Foundation
+import SecondHandAgent
+import SecondHandCapture
+import SecondHandCore
+import SecondHandInput
+import SecondHandProtocol
+import SecondHandProviders
+import SecondHandSafety
+
+/// Settings for the real components.
+public struct LiveConfiguration: Sendable {
+    public var catalog: ModelCatalog
+    public var keys: any APIKeyResolver
+    /// The OpenAI-compatible server (Ollama, OpenRouter, ...). Nil: the local default.
+    public var compatibleBaseURL: URL?
+    /// How the agent's pointer glides by default.
+    public var cursorSpeed: MoveSpeed
+    /// Apps the agent never operates, on top of the built-in list.
+    public var blockedBundleIDs: Set<String>
+    /// Audit destination: a directory (daily files) or a single `.jsonl` file. Nil: the default directory.
+    public var auditLocation: URL?
+    public var showOverlay: Bool
+    public var capture: CaptureConfiguration
+
+    public init(catalog: ModelCatalog, keys: any APIKeyResolver = KeychainKeyResolver(), compatibleBaseURL: URL? = nil,
+                cursorSpeed: MoveSpeed = .fast, blockedBundleIDs: Set<String> = [], auditLocation: URL? = nil,
+                showOverlay: Bool = true, capture: CaptureConfiguration = CaptureConfiguration()) {
+        self.catalog = catalog
+        self.keys = keys
+        self.compatibleBaseURL = compatibleBaseURL
+        self.cursorSpeed = cursorSpeed
+        self.blockedBundleIDs = blockedBundleIDs
+        self.auditLocation = auditLocation
+        self.showOverlay = showOverlay
+        self.capture = capture
+    }
+
+    public var endpoints: ProviderEndpoints {
+        ProviderEndpoints(openAICompatible: .custom(compatibleBaseURL ?? RuntimeCatalog.localBaseURL))
+    }
+
+    public var sessionFactory: ProviderSessionFactory {
+        ProviderSessionFactory(catalog: catalog, keys: keys, endpoints: endpoints)
+    }
+
+    public var safetyPolicy: DefaultSafetyPolicy {
+        DefaultSafetyPolicy(blockedBundleIDs: DefaultSafetyPolicy.defaultBlockedBundleIDs.union(blockedBundleIDs))
+    }
+}
+
+/// The real thing: ScreenCaptureKit frames, CGEvent input with the user-wins event
+/// tap, the click-through overlay, Accessibility context, provider clients and the
+/// audit log.
+public struct LiveEnvironment: SessionEnvironment {
+    public var configuration: LiveConfiguration
+
+    public init(configuration: LiveConfiguration) {
+        self.configuration = configuration
+    }
+
+    public func makeComponents(for setup: ModelSetup) async throws -> SessionComponents {
+        let cfg = configuration
+        let factory = cfg.sessionFactory
+        try Self.checkKeys(setup, factory: factory)
+        let sessions = try Self.roleSessions(for: setup, factory: factory)
+
+        let policy = cfg.safetyPolicy
+        let gate = ExecutionGate(policy: policy)
+        let context = AXContextProvider()
+        var inputConfig = InputExecutor.Configuration()
+        inputConfig.defaultSpeed = cfg.cursorSpeed
+        let executor: InputExecutor
+        do {
+            executor = try await InputExecutor.live(gate: { command, ctx in
+                if case .block(let reason) = gate.check(command, context: ctx) { return .block(reason: reason) }
+                return .allow
+            }, contextProvider: context, configuration: inputConfig)
+        } catch {
+            throw RuntimeError("Input is not available: \(error.description)")
+        }
+
+        let capture = CaptureFrameSource(configuration: cfg.capture)
+        let overlay: any OverlayRenderer = cfg.showOverlay ? await MainActor.run { ScreenOverlay() } : NullOverlay()
+        let audit: any AuditSink & Closable = Self.auditSink(cfg.auditLocation)
+
+        return SessionComponents(
+            frames: capture, executor: executor, overlay: overlay, context: context, safety: policy, audit: audit,
+            sessions: sessions,
+            lifecycle: ComponentLifecycle(
+                startCapture: { try await capture.start() },
+                releaseInput: {
+                    await executor.releaseAll()
+                    await executor.shutdown()
+                },
+                hideOverlay: { await overlay.clear() },
+                stopCapture: { await capture.stop() },
+                closeAudit: { await audit.close() }))
+    }
+
+    static func auditSink(_ location: URL?) -> any AuditSink & Closable {
+        guard let location else { return AuditLog() }
+        if location.pathExtension.lowercased() == "jsonl" { return JSONLinesAuditSink(url: location) }
+        return AuditLog(directory: location)
+    }
+
+    /// One session per role: actor, watcher and safety always (classifier calls never
+    /// share the actor's history); the planner only when the setup names one.
+    public static func roleSessions(for setup: ModelSetup, factory: ProviderSessionFactory) throws -> [ModelRole: RoleSession] {
+        var out: [ModelRole: RoleSession] = [:]
+        for role in ModelRole.allCases {
+            if role == .planner, setup.planner == nil { continue }
+            let choice = setup.choice(for: role)
+            let session = try factory.makeSession(for: choice)
+            let prompt = try AgentPrompts.system(for: role, coordinateSpace: factory.capabilities(for: choice).preferredCoordinates)
+            out[role] = RoleSession(session: session, config: factory.config(for: choice, role: role, systemPrompt: prompt))
+        }
+        return out
+    }
+
+    /// Fails early, before touching input or the screen, if a provider has no key.
+    public static func checkKeys(_ setup: ModelSetup, factory: ProviderSessionFactory) throws {
+        var providers: [ProviderKind] = []
+        for c in setup.distinctChoices where !providers.contains(c.provider) { providers.append(c.provider) }
+        for p in providers {
+            if p == .openAICompatible, factory.endpoints.openAICompatible?.requiresKey == false { continue }
+            let key = try? factory.keys.apiKey(for: APIKeyReference(keychainAccount: p.keychainAccount))
+            if (key ?? "").isEmpty {
+                throw RuntimeError("No API key for \(p.displayName). Add one in Settings, or set \(p.environmentVariable).")
+            }
+        }
+    }
+}
+
+/// Something with a `close()` (audit sinks).
+public protocol Closable: Sendable {
+    func close() async
+}
+
+extension AuditLog: Closable {}
+
+/// Writes audit records as JSON lines to one file (CLI `--audit out.jsonl`), mode 0600.
+public actor JSONLinesAuditSink: AuditSink, Closable {
+    public let url: URL
+    private var handle: FileHandle?
+    private let encoder: JSONEncoder
+    public private(set) var failures = 0
+
+    public init(url: URL) {
+        self.url = url
+        encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    }
+
+    public func record(_ record: AuditRecord) {
+        do {
+            var line = try encoder.encode(record)
+            line.append(0x0A)
+            try fileHandle().write(contentsOf: line)
+        } catch {
+            failures += 1
+        }
+    }
+
+    private func fileHandle() throws -> FileHandle {
+        if let handle { return handle }
+        let fm = FileManager.default
+        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if !fm.fileExists(atPath: url.path) {
+            fm.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
+        }
+        let h = try FileHandle(forWritingTo: url)
+        try h.seekToEnd()
+        handle = h
+        return h
+    }
+
+    public func close() {
+        try? handle?.close()
+        handle = nil
+    }
+}

@@ -45,7 +45,9 @@ final class CommandBarController {
     func show(prefill: String = "") {
         let panel = self.panel ?? makePanel()
         self.panel = panel
-        let view = CommandBarView(model: model, initialTask: prefill, onRun: { [weak self] task in self?.run(task) },
+        if !prefill.isEmpty { model.commandText = prefill }
+        model.commandBarOpened()
+        let view = CommandBarView(model: model, onRun: { [weak self] task in self?.run(task) },
                                   onClose: { [weak self] in self?.hide() },
                                   onOpenSettings: { [weak self] in
                                       self?.hide()
@@ -62,11 +64,14 @@ final class CommandBarController {
         panel.makeKeyAndOrderFront(nil)
     }
 
-    func hide() { panel?.orderOut(nil) }
+    func hide() {
+        guard let panel, panel.isVisible else { return }
+        panel.orderOut(nil)
+        model.commandBarClosed()
+    }
 
     private func run(_ task: String) {
-        hide()
-        model.start(task)
+        model.start(task) // hides the bar through `onTaskStarted`
     }
 
     private func makePanel() -> FloatingPanel {

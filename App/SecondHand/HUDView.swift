@@ -2,16 +2,23 @@ import SecondHandRuntime
 import SwiftUI
 
 /// The pill shown near the top of the screen while the agent works: state, the
-/// current command, elapsed time, Pause/Stop, and inline prompts (no modal dialogs).
+/// current command, elapsed time, Pause/Stop, inline prompts (no modal dialogs) and,
+/// while voice is on, a listening orb with the live caption and a mic toggle.
 struct HUDView: View {
     let model: AppModel
     @State private var answer = ""
 
     private var hud: HUDState { model.hud }
+    /// The HUD's voice state comes from the session's events; before the first one
+    /// arrives, the command bar's.
+    private var voice: VoiceCaption { hud.voice.isListening || !model.voice.isListening ? hud.voice : model.voice }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             header
+            if hud.isActive, voice.isListening, !voice.caption.isEmpty {
+                captionRow
+            }
             switch hud.mode {
             case .waiting(.confirm(let reason)):
                 confirmRow(reason)
@@ -39,11 +46,16 @@ struct HUDView: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            Image(systemName: hud.symbol)
-                .font(.title3)
-                .foregroundStyle(symbolColor)
-                .symbolEffect(.pulse, isActive: hud.mode == .running || hud.mode == .preparing)
-                .frame(width: 24)
+            if voice.isListening, hud.isActive {
+                VoiceOrb(level: voice.level, speaking: voice.isSpeaking)
+                    .frame(width: 24, height: 24)
+            } else {
+                Image(systemName: hud.symbol)
+                    .font(.title3)
+                    .foregroundStyle(symbolColor)
+                    .symbolEffect(.pulse, isActive: hud.mode == .running || hud.mode == .preparing)
+                    .frame(width: 24)
+            }
             VStack(alignment: .leading, spacing: 1) {
                 Text(hud.title)
                     .font(.callout.weight(.semibold))
@@ -61,6 +73,13 @@ struct HUDView: View {
                     .foregroundStyle(.secondary)
             }
             if hud.isActive {
+                if model.canUseVoice {
+                    Button { model.toggleListening() } label: {
+                        Image(systemName: model.isListening ? "mic.fill" : "mic.slash")
+                    }
+                    .tint(model.isListening ? .red : nil)
+                    .help(model.isListening ? "Stop listening" : "Listen, so you can talk over the agent")
+                }
                 if hud.mode == .running {
                     Button { model.pause() } label: { Image(systemName: "pause.fill") }
                         .help("Pause")
@@ -95,6 +114,22 @@ struct HUDView: View {
         case .finished: .red
         default: .accentColor
         }
+    }
+
+    /// What the user is saying (volatile words dimmer), or what they last said.
+    private var captionRow: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "quote.bubble")
+                .foregroundStyle(.secondary)
+            if voice.isSpeaking {
+                LiveTranscript(draft: voice.draft)
+            } else {
+                Text(voice.caption).foregroundStyle(.secondary)
+            }
+        }
+        .font(.callout)
+        .lineLimit(2)
+        .truncationMode(.head)
     }
 
     private func confirmRow(_ reason: String) -> some View {

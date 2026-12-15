@@ -30,5 +30,7 @@
 	<string>Second Hand listens to your voice so you can talk to the agent while it works.</string>
 	<key>NSScreenCaptureUsageDescription</key>
 	<string>Second Hand watches the screen so the agent can see what it is doing.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Second Hand turns your speech into text on this Mac so you can talk to the agent.</string>
 </dict>
 </plist>

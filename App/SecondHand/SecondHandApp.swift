@@ -25,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         model.onHUDVisibility = { [weak self] visible in self?.hud.setVisible(visible) }
         model.onPromptAnswered = { [weak self] in self?.hud.relinquishFocus() }
+        model.onTaskStarted = { [weak self] in self?.commandBar.hide() }
         model.onHotkeyChange = { spec in HotkeyCenter.shared.register(spec) }
         HotkeyCenter.shared.action = { [weak self] in self?.commandBar.toggle() }
         HotkeyCenter.shared.register(model.settings.hotkey)

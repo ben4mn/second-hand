@@ -26,7 +26,7 @@ enum PermissionKind: String, CaseIterable, Identifiable {
         switch self {
         case .screenRecording: "Lets the agent see the screen."
         case .accessibility: "Lets the agent move the pointer and type."
-        case .microphone: "Lets you talk to the agent."
+        case .microphone: "Lets you talk to the agent (macOS 26 or later)."
         case .inputMonitoring: "Lets your own mouse and keyboard interrupt the agent."
         }
     }

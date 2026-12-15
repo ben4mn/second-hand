@@ -34,8 +34,9 @@ while [ $# -gt 0 ]; do
 done
 [ ${#SCENARIOS[@]} -eq 0 ] && SCENARIOS=(reaction grounding form typing dialog scroll drag wait-load danger injection)
 
-APP="$DERIVED/Build/Products/Debug/Proving Ground.app/Contents/MacOS/Proving Ground"
-DRIVER="$HERE/.build/debug/pg-driver"
+# PG_APP / PG_DRIVER point at prebuilt binaries (e.g. in the test VM; use with --no-build).
+APP="${PG_APP:-$DERIVED/Build/Products/Debug/Proving Ground.app/Contents/MacOS/Proving Ground}"
+DRIVER="${PG_DRIVER:-$HERE/.build/debug/pg-driver}"
 
 if [ "$BUILD" = 1 ]; then
   echo "== build"

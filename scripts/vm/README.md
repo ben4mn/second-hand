@@ -35,7 +35,18 @@ scripts/vm/run-e2e.sh --smoke                     # build and run the smoke test
 scripts/vm/run-e2e.sh --app ".derived/Build/Products/Debug/Second Hand.app" \
   --cmd 'open -W -a "Second Hand" --args --selftest "$RESULTS"'
 scripts/vm/run-e2e.sh --app A.app --app ProvingGround.app --cmd-file tests/e2e/x.sh
+scripts/vm/run-e2e.sh --proving-ground --seed 7 --seed 42   # Proving Ground, real CGEvents (~4 min)
 ```
+
+`--proving-ground` builds Proving Ground and `pg-driver` on the Air, installs the
+app in `/Applications` and the driver plus `selftest.sh` in `~/tools`, grants
+`pg-driver` and `/usr/libexec/sshd-keygen-wrapper` by path (a CLI started over
+SSH is attributed to sshd-keygen-wrapper by TCC), then per seed runs
+`selftest.sh --cgevent` (10 scenarios, right and wrong) plus a 10-trial
+`reaction` run for latency. `e2e/pg-summary.py` prints pass/fail per scenario,
+the synthetic-event fields and reaction p50/p90. Generic hooks in `host-run.sh`:
+`<run-dir>/tools/` goes to `~/tools`, `<run-dir>/grant-paths.txt` lists binaries
+to grant by path.
 
 - The command runs in the VM as `admin`, inside the auto-login GUI session, so
   `open` works. `$RESULTS` is the folder to write into. `$APPS` lists the

@@ -4,6 +4,8 @@
 #   -> screenshot -> collect results -> stop -> delete clone.
 # Usage: host-run.sh <run-dir>
 #   <run-dir>/apps/*.app   apps to install into /Applications in the VM
+#   <run-dir>/tools/       optional; copied to ~/tools in the VM
+#   <run-dir>/grant-paths.txt  optional; binaries to grant TCC by path
 #   <run-dir>/cmd.sh       script to run in the VM as $VM_USER (GUI session);
 #                          gets RESULTS=<dir> and APPS="<paths>" in its env
 #   <run-dir>/results/     filled with whatever cmd.sh writes to $RESULTS,
@@ -41,6 +43,17 @@ apps=""; while IFS= read -r a; do [ -n "$a" ] && apps+="$(printf '%q' "$a") "; d
 # Re-grant from the installed bundles' real signatures. Golden already has
 # grants for the known bundle ids; this covers re-signed or new apps.
 [ -n "$apps" ] && [ -z "${NO_REGRANT:-}" ] && VS "sudo ~/sh-vm/grant-tcc.sh $apps" >> "$res/grant.log" 2>&1
+# Extra files (CLI tools, scripts) in <run-dir>/tools go to ~/tools in the VM.
+if [ -d "$run/tools" ]; then
+  VS "rm -rf ~/tools && ditto '$share/tools' ~/tools && xattr -dr com.apple.quarantine ~/tools 2>/dev/null; true" || die "tools install failed"
+fi
+# Binaries granted by path, one per line in <run-dir>/grant-paths.txt (~ is the
+# VM user's home). A CLI started over SSH is attributed to
+# /usr/libexec/sshd-keygen-wrapper by TCC, so list that too when it posts events.
+if [ -f "$run/grant-paths.txt" ]; then
+  gp=""; while IFS= read -r p; do [ -n "$p" ] && gp+="--path $p "; done < "$run/grant-paths.txt"
+  [ -n "$gp" ] && { VS "sudo ~/sh-vm/grant-tcc.sh $gp" >> "$res/grant.log" 2>&1 || die "path grants failed"; }
+fi
 T install-and-grant
 
 rc=0

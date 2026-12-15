@@ -9,6 +9,7 @@ cd "$(dirname "$0")/.."
 FILES=(
   README.md
   AGENTS.md
+  docs/install.md
   docs/faq.md
   docs/action-language.md
   docs/agent-loop.md

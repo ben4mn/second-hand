@@ -1,12 +1,13 @@
 # Second Hand
 
-> Second Hand is an open-source computer use agent for macOS, written in Swift (Apache-2.0). It watches the screen live and does tasks with its own cursor while the user watches. The user brings their own model: Claude, GPT, Gemini, or a local model through Ollama. Pre-release: build from source with scripts/build.sh. Requires macOS 15 or later.
+> Second Hand is an open-source computer use agent for macOS, written in Swift (Apache-2.0). It watches the screen live and does tasks with its own cursor while the user watches. The user brings their own model: Claude, GPT, Gemini, or a local model through Ollama. Early release (0.1.0): install with `brew install --cask ben4mn/second-hand/second-hand` or the DMG on GitHub Releases; it is not notarized, so macOS asks the user to allow it. Requires macOS 15 or later on Apple silicon.
 
 Second Hand streams actions line by line, waits for the screen to settle, ties each command to the frame it was written for, and always yields to the user's own mouse and keyboard. It is macOS only.
 
 ## Start here
 
 - [README](https://github.com/ben4mn/second-hand/blob/main/README.md): what it is, example tasks, model presets with measured speeds, install, status
+- [Install](https://github.com/ben4mn/second-hand/blob/main/docs/install.md): download, Homebrew, opening an app that isn't notarized, checksum
 - [FAQ](https://github.com/ben4mn/second-hand/blob/main/docs/faq.md): can AI control my Mac, local models, safety, speed, Windows
 - [AGENTS.md](https://github.com/ben4mn/second-hand/blob/main/AGENTS.md): module boundaries, branches, build and test commands, clean-room and secrets rules
 

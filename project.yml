@@ -33,7 +33,7 @@ targets:
       properties:
         CFBundleDisplayName: Second Hand
         CFBundleName: Second Hand
-        CFBundleShortVersionString: "0.0.1"
+        CFBundleShortVersionString: "0.1.0"
         CFBundleVersion: "1"
         LSApplicationCategoryType: public.app-category.productivity
         LSUIElement: true

@@ -52,7 +52,23 @@ Second Hand sends pictures of your screen to the model provider you pick, using 
 
 ## Install
 
-Pre-release. There is no signed download yet. Build from source:
+For a Mac with Apple silicon and macOS 15 or later. [Download version 0.1.0](https://github.com/ben4mn/second-hand/releases/download/v0.1.0/Second-Hand-0.1.0.dmg), or use Homebrew:
+
+```sh
+brew install --cask ben4mn/second-hand/second-hand
+```
+
+**macOS will block it the first time**, because the app isn't signed with a paid Apple developer certificate. If you trust the project, click Done, then go to System Settings > Privacy & Security and click **Open Anyway**. Or run:
+
+```sh
+xattr -dr com.apple.quarantine "/Applications/Second Hand.app"
+```
+
+[docs/install.md](docs/install.md) has the steps in full, and how to check your download.
+
+On first launch the app asks for Screen Recording, Accessibility, Input Monitoring and Microphone permissions (Microphone is for voice, which isn't built yet, so you can leave it off), lets you pick a preset and paste a key, then runs a small test task.
+
+### Build from source
 
 Requirements: macOS 15 or later, Xcode 16 or later (Swift 6), [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
 
@@ -64,8 +80,6 @@ open ".derived/Build/Products/Debug/Second Hand.app"
 ```
 
 Signing uses a local "Apple Development" identity so macOS privacy grants survive rebuilds. To use your own, change `DEVELOPMENT_TEAM` in `project.yml`, or build unsigned with `scripts/build.sh Debug CODE_SIGNING_ALLOWED=NO`.
-
-On first launch the app asks for Screen Recording, Accessibility, Input Monitoring and Microphone permissions, lets you pick a preset and paste a key, then runs a small test task.
 
 There is also a command line tool: `swift build -c release --product secondhand`, then `secondhand run "<task>" --setup <preset>`. See [docs/app.md](docs/app.md).
 
@@ -83,7 +97,7 @@ Modules and boundaries are in [AGENTS.md](AGENTS.md) and [docs/adr/0001-architec
 
 ## Status and roadmap
 
-Pre-release, not ready for everyday use. Built so far: the action language, screen capture with settle detection, synthetic input with the overlay, the Anthropic, OpenAI and OpenAI-compatible clients, the agent loop with safety checks and the audit log, the menu bar app and the `secondhand` command line tool. Still ahead: voice and realtime model sessions, a public task benchmark and a signed, notarized release. See [docs/ROADMAP.md](docs/ROADMAP.md).
+Version 0.1.0 is an early release, not ready for everyday use. Built so far: the action language, screen capture with settle detection, synthetic input with the overlay, the Anthropic, OpenAI and OpenAI-compatible clients, the agent loop with safety checks and the audit log, the menu bar app and the `secondhand` command line tool. Still ahead: voice and realtime model sessions, a public task benchmark and a notarized release. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Contributing
 

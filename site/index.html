@@ -21,7 +21,7 @@
 <meta name="twitter:image" content="https://ben4mn.github.io/second-hand/og.png">
 <meta name="twitter:image:alt" content="A clock face with a red second hand, next to the words: Second Hand, a second pair of hands for your Mac.">
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Second Hand", "description": "A free, open-source Mac app that does tasks on your screen while you watch. You bring your own AI model: a key from Anthropic, OpenAI or Google. Local models are experimental.", "url": "https://ben4mn.github.io/second-hand/", "operatingSystem": "macOS 15+", "applicationCategory": "UtilitiesApplication", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "license": "https://www.apache.org/licenses/LICENSE-2.0", "codeRepository": "https://github.com/ben4mn/second-hand", "isAccessibleForFree": true, "image": "https://ben4mn.github.io/second-hand/og.png"}</script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "Can it go rogue?", "acceptedAnswer": {"@type": "Answer", "text": "It only acts while you’ve given it a job, and you can watch every move. Your mouse and keyboard always win, Esc twice stops it, and it asks before sending, deleting or paying for anything. It can still get things wrong, like clicking the wrong button, so keep an eye on it."}}, {"@type": "Question", "name": "What does it cost?", "acceptedAnswer": {"@type": "Answer", "text": "The app is free. You pay your AI provider for what you use, at their prices. Running a model yourself costs only electricity, but that’s still experimental."}}, {"@type": "Question", "name": "Does it work on Windows?", "acceptedAnswer": {"@type": "Answer", "text": "Not yet. It’s built for the Mac first."}}, {"@type": "Question", "name": "Is my data used for training?", "acceptedAnswer": {"@type": "Answer", "text": "That depends on the provider you pick, not on us. Here are their policies: Anthropic, OpenAI, Google. A model you run yourself keeps everything on your own machines."}}, {"@type": "Question", "name": "Why does it ask for so many permissions?", "acceptedAnswer": {"@type": "Answer", "text": "It needs Screen Recording to see the screen and Accessibility to move the pointer and type. macOS asks you for each one, and you can take them back any time in System Settings."}}, {"@type": "Question", "name": "Is it finished?", "acceptedAnswer": {"@type": "Answer", "text": "No. It’s early and hasn’t been released. You can follow along on GitHub."}}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "Can it go rogue?", "acceptedAnswer": {"@type": "Answer", "text": "It only acts while you’ve given it a job, and you can watch every move. Your mouse and keyboard always win, Esc twice stops it, and it asks before sending, deleting or paying for anything. It can still get things wrong, like clicking the wrong button, so keep an eye on it."}}, {"@type": "Question", "name": "What does it cost?", "acceptedAnswer": {"@type": "Answer", "text": "The app is free. You pay your AI provider for what you use, at their prices. Running a model yourself costs only electricity, but that’s still experimental."}}, {"@type": "Question", "name": "Does it work on Windows?", "acceptedAnswer": {"@type": "Answer", "text": "Not yet. It’s built for the Mac first."}}, {"@type": "Question", "name": "Is my data used for training?", "acceptedAnswer": {"@type": "Answer", "text": "That depends on the provider you pick, not on us. Here are their policies: Anthropic, OpenAI, Google. A model you run yourself keeps everything on your own machines."}}, {"@type": "Question", "name": "Why does it ask for so many permissions?", "acceptedAnswer": {"@type": "Answer", "text": "It needs Screen Recording to see the screen, Accessibility to move the pointer and type, and Input Monitoring so you can interrupt it. Microphone is for talking to it, which isn’t built yet, so leave that off. macOS asks you for each one, and you can take them back any time in System Settings."}}, {"@type": "Question", "name": "Is it finished?", "acceptedAnswer": {"@type": "Answer", "text": "No. Version 0.1 is the first one out, and it’s early. You can follow along on GitHub."}}]}</script>
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#f7f7f4" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#161412" media="(prefers-color-scheme: dark)">
@@ -66,7 +66,7 @@
         </figure>
         <h1 id="title"><span>A second pair</span> <span>of hands</span> <span>for your Mac.</span></h1>
         <p class="lede">Tell it what you need done. Second Hand does it on your screen while you watch, and lets go the moment you reach for the mouse.</p>
-        <p class="status">Free and open source. Early days: <a href="#get">not ready to download yet</a>.</p>
+        <p class="status">Free and open source. Early days: <a href="#get">version 0.1 is here</a>.</p>
       </div>
 
       <figure class="demo" aria-labelledby="demo-label">
@@ -256,10 +256,21 @@
     <section class="section" id="get" aria-labelledby="get-h" data-name="Get it">
       <div class="section-text">
         <h2 id="get-h">Get it</h2>
-        <p class="intro">Second Hand isn’t ready to download yet. When it is, it’ll be on GitHub.</p>
+        <p class="intro">This is the first version, so expect rough edges. Open the download, then drag Second Hand into Applications.</p>
         <div class="get-row">
-          <a class="button" href="https://github.com/ben4mn/second-hand/releases"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>Releases on GitHub</a>
-          <p class="brew">Homebrew, coming soon:<br><code>brew install --cask second-hand</code></p>
+          <a class="button" href="https://github.com/ben4mn/second-hand/releases/download/v0.1.0/Second-Hand-0.1.0.dmg"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>Download for Mac</a>
+          <p class="brew">Or with Homebrew:<br><code>brew install --cask ben4mn/second-hand/second-hand</code></p>
+        </div>
+        <div class="first-open">
+          <h3>Your Mac will stop you the first time</h3>
+          <p>It will say Apple could not verify Second Hand. That’s true: this version isn’t signed with an Apple developer certificate, so Apple hasn’t checked it. Go on only if you’re happy to trust it. <a href="https://github.com/ben4mn/second-hand">All the code is public</a>.</p>
+          <ol>
+            <li>Click <b>Done</b>, not Move to Trash.</li>
+            <li>Open System Settings, choose <b>Privacy &amp; Security</b>, and scroll down.</li>
+            <li>Next to the line about Second Hand, click <b>Open Anyway</b>.</li>
+          </ol>
+          <details><summary>Prefer Terminal?</summary><p>This does the same for Second Hand alone:</p><p><code>xattr -dr com.apple.quarantine "/Applications/Second Hand.app"</code></p></details>
+          <p class="more"><a href="https://github.com/ben4mn/second-hand/blob/main/docs/install.md">More help with installing</a></p>
         </div>
       </div>
       <div class="needs-box">
@@ -279,8 +290,8 @@
         <details><summary>What does it cost?</summary><p>The app is free. You pay your AI provider for what you use, at their prices. Running a model yourself costs only electricity, but that’s still experimental.</p></details>
         <details><summary>Does it work on Windows?</summary><p>Not yet. It’s built for the Mac first.</p></details>
         <details><summary>Is my data used for training?</summary><p>That depends on the provider you pick, not on us. Here are their policies: <a href="https://www.anthropic.com/legal/privacy">Anthropic</a>, <a href="https://openai.com/policies/privacy-policy/">OpenAI</a>, <a href="https://ai.google.dev/gemini-api/terms">Google</a>. A model you run yourself keeps everything on your own machines.</p></details>
-        <details><summary>Why does it ask for so many permissions?</summary><p>It needs Screen Recording to see the screen and Accessibility to move the pointer and type. macOS asks you for each one, and you can take them back any time in System Settings.</p></details>
-        <details><summary>Is it finished?</summary><p>No. It’s early and hasn’t been released. You can <a href="https://github.com/ben4mn/second-hand">follow along on GitHub</a>.</p></details>
+        <details><summary>Why does it ask for so many permissions?</summary><p>It needs Screen Recording to see the screen, Accessibility to move the pointer and type, and Input Monitoring so you can interrupt it. Microphone is for talking to it, which isn’t built yet, so leave that off. macOS asks you for each one, and you can take them back any time in System Settings.</p></details>
+        <details><summary>Is it finished?</summary><p>No. Version 0.1 is the first one out, and it’s early. You can <a href="https://github.com/ben4mn/second-hand">follow along on GitHub</a>.</p></details>
       </div>
     </section>
   </div>

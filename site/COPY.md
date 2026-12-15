@@ -12,7 +12,7 @@ Facts come only from the brief, README and docs. No dates, user counts or quotes
 **Subhead:** Tell it what you need done. Second Hand does it on your screen while you
 watch, and lets go the moment you reach for the mouse.
 
-**Status line:** Free and open source. Early days: not ready to download yet.
+**Status line:** Free and open source. Early days: version 0.1 is here.
 
 **Clock caption (the name):** A clock's second hand keeps watch. A second pair of
 hands does the work.
@@ -104,11 +104,22 @@ either. Your keys stay in your Mac's Keychain.
 
 **H2:** Get it
 
-Second Hand isn't ready to download yet. When it is, it'll be on GitHub.
+This is the first version, so expect rough edges. Open the download, then drag Second
+Hand into Applications.
 
-Button: Releases on GitHub
+Button: Download for Mac
 
-Homebrew (coming soon): `brew install --cask second-hand`
+Or with Homebrew: `brew install --cask ben4mn/second-hand/second-hand`
+
+**Your Mac will stop you the first time.** It will say Apple could not verify Second
+Hand. That's true: this version isn't signed with an Apple developer certificate, so Apple
+hasn't checked it. Go on only if you're happy to trust it. All the code is public.
+1. Click Done, not Move to Trash.
+2. Open System Settings, choose Privacy & Security, and scroll down.
+3. Next to the line about Second Hand, click Open Anyway.
+
+Prefer Terminal? This does the same for Second Hand alone:
+`xattr -dr com.apple.quarantine "/Applications/Second Hand.app"`
 
 You'll need:
 - A Mac with Apple silicon (M1 or newer)
@@ -135,12 +146,13 @@ That depends on the provider you pick, not on us. Here are their policies:
 Anthropic, OpenAI, Google. A model you run yourself keeps everything on your own machines.
 
 **Why does it ask for so many permissions?**
-It needs Screen Recording to see the screen and Accessibility to move the pointer and
-type. macOS asks you for each one, and you can take them back any time in System
+It needs Screen Recording to see the screen, Accessibility to move the pointer and type,
+and Input Monitoring so you can interrupt it. Microphone is for talking to it, which
+isn't built yet, so leave that off. macOS asks you for each one, and you can take them back any time in System
 Settings.
 
 **Is it finished?**
-No. It's early and hasn't been released. You can follow along on GitHub.
+No. Version 0.1 is the first one out, and it's early. You can follow along on GitHub.
 
 ## Footer
 
@@ -192,7 +204,7 @@ Earlier drafts and what changed:
 | "It keeps a diary." | Cute, but makes the log sound informal. | "It writes down everything it does." |
 | "Lightning fast: 0.5 s." | Hype word, number without context. | "Usually about a second ... one tick of the second hand." Measured on whole tasks. |
 | "Your data never leaves your Mac." | False for cloud models. | Says exactly where pictures go: the provider you chose, or nowhere. |
-| "Download now" | It isn't downloadable. | "isn't ready to download yet" plus a "Releases on GitHub" button. |
+| "Download now" | Pushy. | "Download for Mac", followed by the truth about the macOS warning. |
 | "We'll never train on your data." | Not ours to promise. | "That depends on the provider you pick," with links. |
 | "Coming soon to Windows." | A promise. | "Not yet." |
 | "AI agent", "computer-use agent" on the main page | Jargon for a parent or teacher. | Main page says "AI model" once, where you must choose one. Jargon lives on How it works. |

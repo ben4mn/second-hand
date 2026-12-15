@@ -398,6 +398,13 @@ kbd {
 .get-row { display: flex; flex-wrap: wrap; gap: 1rem 1.5rem; align-items: center; margin: 1.75rem 0 0; }
 .brew { font: 0.9375rem/1.5 var(--sans); color: var(--ink-2); margin: 0; }
 .brew code { font-family: var(--mono); font-size: 0.875rem; color: var(--ink); background: var(--paper-2); padding: 0.2rem 0.45rem; border-radius: 0.3rem; }
+.first-open { margin: 2rem 0 0; padding: 1.25rem 0 0; border-top: 1px solid color-mix(in srgb, var(--ink) 18%, transparent); max-width: 36rem; }
+.first-open h3 { font-size: 1.1875rem; line-height: 1.35; margin: 0 0 0.5rem; }
+.first-open p, .first-open ol { margin: 0 0 0.9rem; }
+.first-open ol { padding-left: 1.4rem; }
+.first-open li { margin-bottom: 0.35rem; }
+.first-open summary { cursor: pointer; }
+.first-open code { display: inline-block; max-width: 100%; overflow-x: auto; font-family: var(--mono); font-size: 0.875rem; background: var(--paper-2); padding: 0.3rem 0.5rem; border-radius: 0.3rem; }
 .needs-box { padding-top: 0.6rem; }
 .needs-title { font-weight: 600; margin: 0 0 0.6rem; }
 .needs { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--rule); }

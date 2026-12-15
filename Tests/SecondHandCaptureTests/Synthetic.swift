@@ -117,6 +117,6 @@ func eventually(_ condition: () -> Bool) async -> Bool {
 /// Wall-clock timing helpers.
 func medianNs(_ samples: [UInt64]) -> UInt64 { samples.sorted()[samples.count / 2] }
 
-/// Performance budgets are asserted at this multiple on CI runners (shared VMs,
-/// paravirtual GPU); locally at 1x.
-let perfBudgetFactor: Double = ProcessInfo.processInfo.environment["CI"] != nil ? 4 : 1
+/// Performance budgets are asserted at this multiple on CI runners (shared 3-core
+/// VMs with a paravirtual GPU, where Core Image JPEG takes ~40-70 ms); locally at 1x.
+let perfBudgetFactor: Double = ProcessInfo.processInfo.environment["CI"] != nil ? 6 : 1

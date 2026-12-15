@@ -234,11 +234,13 @@ private func simulate(after: FrameID?, minQuietMs: Int, timeoutMs: Int, changeTi
             source.ingest(CapturedFrame(pixelBuffer: boxed.buffer, capturedAt: .now(), geometry: testGeometry))
         }
         let start = MonotonicInstant.now()
-        let r = await source.waitForSettle(after: f0, minQuietMs: 30, timeoutMs: 2000)
+        // Generous timeout: on loaded CI runners the cooperative pool can be busy for seconds.
+        let r = await source.waitForSettle(after: f0, minQuietMs: 30, timeoutMs: 20_000)
         _ = await feeder.value
         #expect(r.settled)
         let elapsed = MonotonicInstant.now().nanoseconds - start.nanoseconds
-        #expect(elapsed >= 50 * ms && elapsed < 1500 * ms)
+        #expect(elapsed >= 50 * ms)
+        #expect(r.waitedNanoseconds >= 50 * ms && r.waitedNanoseconds <= elapsed)
     }
 
     @Test func manualClockBasics() async throws {

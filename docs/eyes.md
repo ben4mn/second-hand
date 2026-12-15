@@ -131,4 +131,5 @@ The live test needs Screen Recording permission for the process running the test
 and an awake, unlocked display. It opens a 240x240 window that changes color every
 16 ms (with own-process exclusion turned off) and asserts > 20 complete frames in 3 s,
 exact geometry, the sized picture and a decodable JPEG. Performance budgets are
-asserted at 1x locally and 4x when `CI` is set.
+asserted at 1x locally and 6x when `CI` is set (GitHub macOS runners have a
+paravirtual GPU: JPEG encode there measured 41-71 ms, change detection 0.5-1.0 ms).

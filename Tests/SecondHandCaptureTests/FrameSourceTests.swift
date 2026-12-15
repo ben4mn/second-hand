@@ -192,8 +192,9 @@ import Testing
     /// One writer, many readers, Swift 6 strict concurrency, ring smaller than the run.
     @Test func ringUnderConcurrency() async throws {
         let (source, _, clock) = makeSource(CaptureConfiguration(ringCapacity: 16, pixelRetention: 3))
-        var frames: [PixelBufferBox] = []
-        for i in 0..<8 { frames.append(PixelBufferBox(Scene(width: 320, height: 200, rects: [LumaRect(x: i * 30, y: 50, w: 40, h: 40, luma: 0)]).render())) }
+        var built: [PixelBufferBox] = []
+        for i in 0..<8 { built.append(PixelBufferBox(Scene(width: 320, height: 200, rects: [LumaRect(x: i * 30, y: 50, w: 40, h: 40, luma: 0)]).render())) }
+        let frames = built
         let geometry = DisplayGeometry(displayID: 1, frame: CGRect(x: 0, y: 0, width: 320, height: 200), scale: 1)
         let writes = 400
         try await withThrowingTaskGroup(of: Int.self) { group in

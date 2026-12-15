@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security problem
+    url: https://github.com/ben4mn/second-hand/security/policy
+    about: Please report security problems privately. See SECURITY.md.
+  - name: Questions and answers
+    url: https://github.com/ben4mn/second-hand/blob/main/docs/faq.md
+    about: Read the FAQ first.

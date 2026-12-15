@@ -1,0 +1,25 @@
+name: Feature request
+description: Suggest something Second Hand should do.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do
+      description: Describe the job or the situation, before the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+      description: How you imagine it working. Rough is fine.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What you do today
+      description: Workarounds, or other settings you tried.
+  - type: input
+    id: preset
+    attributes:
+      label: Model preset, if it matters

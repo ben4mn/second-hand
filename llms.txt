@@ -1,0 +1,39 @@
+# Second Hand
+
+> Second Hand is an open-source computer use agent for macOS, written in Swift (Apache-2.0). It watches the screen live and does tasks with its own cursor while the user watches. The user brings their own model: Claude, GPT, Gemini, or a local model through Ollama. Pre-release: build from source with scripts/build.sh. Requires macOS 15 or later.
+
+Second Hand streams actions line by line, waits for the screen to settle, ties each command to the frame it was written for, and always yields to the user's own mouse and keyboard. It is macOS only.
+
+## Start here
+
+- [README](https://github.com/ben4mn/second-hand/blob/main/README.md): what it is, example tasks, model presets with measured speeds, install, status
+- [FAQ](https://github.com/ben4mn/second-hand/blob/main/docs/faq.md): can AI control my Mac, local models, safety, speed, Windows
+- [AGENTS.md](https://github.com/ben4mn/second-hand/blob/main/AGENTS.md): module boundaries, branches, build and test commands, clean-room and secrets rules
+
+## How it works
+
+- [Action language](https://github.com/ben4mn/second-hand/blob/main/docs/action-language.md): the line-oriented command language the model writes
+- [Agent loop](https://github.com/ben4mn/second-hand/blob/main/docs/agent-loop.md): states, transitions and the frame, command and receipt contract
+- [Brain](https://github.com/ben4mn/second-hand/blob/main/docs/brain.md): provider clients, the loop in detail, safety policy and audit log
+- [Eyes](https://github.com/ben4mn/second-hand/blob/main/docs/eyes.md): screen capture, change and settle detection
+- [Hands](https://github.com/ben4mn/second-hand/blob/main/docs/hands.md): synthetic input, overlay and user-input-wins
+- [App, runtime and CLI](https://github.com/ben4mn/second-hand/blob/main/docs/app.md): menu bar app, command bar, HUD and the secondhand command
+
+## Models and safety
+
+- [Model setups](https://github.com/ben4mn/second-hand/blob/main/docs/model-setups.md): roles, catalog, presets, measured latency and grounding, readiness grades
+- [Local model benchmarks](https://github.com/ben4mn/second-hand/blob/main/docs/benchmarks/local-models-2026-12-14.md): method and caveats for the Ollama results
+- [Safety](https://github.com/ben4mn/second-hand/blob/main/docs/brain.md#safety-secondhandsafety): blocked apps, confirmation rules, audit log
+
+## Testing
+
+- [Proving Ground](https://github.com/ben4mn/second-hand/blob/main/Tools/ProvingGround/README.md): the deterministic test app that grades pointing and typing
+- [VM tests](https://github.com/ben4mn/second-hand/blob/main/scripts/vm/README.md): the disposable macOS VM that runs end-to-end tests
+
+## Optional
+
+- [Roadmap](https://github.com/ben4mn/second-hand/blob/main/docs/ROADMAP.md)
+- [Architecture decision](https://github.com/ben4mn/second-hand/blob/main/docs/adr/0001-architecture.md)
+- [Contributing](https://github.com/ben4mn/second-hand/blob/main/CONTRIBUTING.md)
+- [Security policy](https://github.com/ben4mn/second-hand/blob/main/SECURITY.md)
+- [Full documentation in one file](https://github.com/ben4mn/second-hand/blob/main/llms-full.txt)

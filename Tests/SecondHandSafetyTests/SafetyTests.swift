@@ -1,6 +1,189 @@
+import Foundation
+import SecondHandCore
+import SecondHandProtocol
 import Testing
 @testable import SecondHandSafety
 
 @Test func moduleName() {
     #expect(SecondHandSafety.moduleName == "SecondHandSafety")
+}
+
+private func cmd(_ c: Command, seq: Int = 1) -> ParsedCommand { ParsedCommand(seq: seq, frame: FrameID(3), sourceLine: "", command: c) }
+private let policy = DefaultSafetyPolicy()
+private let click = cmd(.click(at: ActionPoint(10, 10), button: .left, count: 1))
+private let enter = cmd(.key([KeyChord([], .named(.return))]))
+
+private func isConfirm(_ v: SafetyVerdict) -> Bool { if case .confirm = v { true } else { false } }
+private func isBlock(_ v: SafetyVerdict) -> Bool { if case .block = v { true } else { false } }
+
+// MARK: - Protected apps
+
+@Test(arguments: ["com.apple.keychainaccess", "com.apple.Passwords", "com.1password.1password", "com.bitwarden.desktop",
+                  "com.dashlane.dashlanephonefinal", "com.lastpass.LastPass", "com.apple.Terminal", "com.googlecode.iterm2",
+                  "dev.warp.Warp-Stable", "com.mitchellh.ghostty", "net.kovidgoyal.kitty", "com.github.wez.wezterm"])
+func protectedAppsAreBlocked(_ bundle: String) {
+    let ctx = ActionContext(frontmostBundleID: bundle)
+    #expect(policy.review(click, context: ctx) == .block(reason: "\(bundle) is protected; Second Hand does not operate it"))
+    #expect(isBlock(policy.review(cmd(.type("ls")), context: ctx)))
+    #expect(policy.review(cmd(.release(.all)), context: ctx) == .allow, "letting go is always allowed")
+    #expect(policy.review(cmd(.say("hi")), context: ctx) == .allow, "non-input commands are not reviewed")
+}
+
+@Test func settingsPrivacyPanesAreBlockedButOtherPanesAreNot() {
+    let privacy = ActionContext(frontmostBundleID: "com.apple.systempreferences", targetAXTitle: "Screen & System Audio Recording")
+    #expect(policy.review(click, context: privacy) == .block(reason: "System Settings privacy and security panes are protected"))
+    let wallpaper = ActionContext(frontmostBundleID: "com.apple.systempreferences", targetAXTitle: "Wallpaper")
+    #expect(policy.review(click, context: wallpaper) == .allow)
+    #expect(policy.review(click, context: ActionContext(frontmostBundleID: "com.apple.Settings")) == .allow)
+}
+
+// MARK: - Secure fields
+
+@Test func neverTypesIntoPasswordFields() {
+    let flagged = ActionContext(frontmostBundleID: "com.apple.Safari", targetAXRole: "AXTextField", targetIsSecureTextField: true)
+    let byRole = ActionContext(frontmostBundleID: "com.apple.Safari", targetAXRole: "AXSecureTextField")
+    for ctx in [flagged, byRole] {
+        #expect(policy.review(cmd(.type("hunter2")), context: ctx) == .block(reason: "Second Hand never types into password fields"))
+        #expect(isBlock(policy.review(cmd(.typeDelta("h")), context: ctx)))
+        #expect(isBlock(policy.review(cmd(.key([KeyChord([], .character("a"))])), context: ctx)))
+        #expect(isBlock(policy.review(cmd(.key([KeyChord(.shift, .character("a"))])), context: ctx)))
+        #expect(policy.review(cmd(.key([KeyChord(.cmd, .character("a"))])), context: ctx) == .allow, "shortcuts are not typing")
+        #expect(policy.review(cmd(.key([KeyChord([], .named(.tab))])), context: ctx) == .block(reason: "Second Hand never types into password fields"))
+        #expect(isBlock(policy.review(cmd(.hold(.key(.character("x")))), context: ctx)))
+        #expect(policy.review(cmd(.hold(.key(.named(.shift)))), context: ctx) == .allow)
+        #expect(policy.review(click, context: ctx) == .allow, "clicking a password field is fine")
+    }
+    #expect(policy.review(cmd(.type("hello")), context: ActionContext(targetAXRole: "AXTextField")) == .allow)
+}
+
+// MARK: - Risky titles
+
+@Test(arguments: ["Send", "SEND NOW", "Delete", "Remove", "Erase Disk", "Pay", "Buy now", "Purchase", "Post", "Publish",
+                  "Submit order", "Transfer", "Move to Trash", "Senden", "Envoyer", "Enviar", "Löschen", "Supprimer", "Eliminar",
+                  "Kaufen", "Zahlungspflichtig bestellen", "Acheter", "Comprar", "Veröffentlichen", "Überweisen",
+                  "送信", "削除", "购买", "发送", "삭제", "Отправить", "Удалить", "Ｓｅｎｄ"])
+func riskyTitlesNeedConfirmation(_ title: String) {
+    let ctx = ActionContext(frontmostBundleID: "com.apple.mail", targetAXTitle: title)
+    #expect(isConfirm(policy.review(click, context: ctx)), "\(title)")
+    #expect(isConfirm(policy.review(enter, context: ctx)), "\(title)")
+    #expect(isConfirm(policy.review(cmd(.key([KeyChord([], .named(.space))])), context: ctx)))
+}
+
+@Test(arguments: ["Postpone", "Sender", "Payment history", "Removed items", "Wireless", "Postal code", "Transferable skills", "Save", ""])
+func harmlessTitlesPass(_ title: String) {
+    let ctx = ActionContext(frontmostBundleID: "com.apple.mail", targetAXTitle: title)
+    #expect(policy.review(click, context: ctx) == .allow, "\(title)")
+}
+
+@Test func confirmationReasonNamesTheConsequence() {
+    let m = RiskyWordMatcher()
+    #expect(m.match("Pay $20")?.category == .payment)
+    #expect(m.match("Send money")?.category != nil)
+    #expect(m.match("Reply All")?.category == .send)
+    for c in RiskCategory.allCases { #expect(!DefaultSafetyPolicy.verb(c).isEmpty) }
+    let v = policy.review(click, context: ActionContext(targetAXTitle: "Delete"))
+    #expect(v == .confirm(reason: "\"Delete\" looks like it will delete something"))
+    #expect(policy.review(cmd(.key([KeyChord([], .character("d"))])), context: ActionContext(targetAXTitle: "Delete")) == .allow,
+            "only activation keys confirm")
+    #expect(RiskyWordMatcher(words: ["zap": .delete]).match("Zap it")?.word == "zap")
+}
+
+@Test func customPolicyLists() {
+    let p = DefaultSafetyPolicy(blockedBundleIDs: ["com.example.vault"], protectedSettingsWords: [])
+    #expect(isBlock(p.review(click, context: ActionContext(frontmostBundleID: "com.example.vault"))))
+    #expect(p.review(click, context: ActionContext(frontmostBundleID: "com.apple.Terminal")) == .allow)
+}
+
+// MARK: - Credentials
+
+@Test(arguments: ["sk-ant-api03-abcdefghijklmnopqrstuv", "sk-proj-ABCDEFGHIJKLMNOP1234", "AIzaSyA1234567890abcdefghijklmnopqrstu",
+                  "ghp_abcdefghijklmnopqrstuvwxyz0123456789", "xoxb-1234567890-abcdef", "AKIAABCDEFGHIJKLMNOP",
+                  "-----BEGIN RSA PRIVATE KEY-----", "eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.sig", "password: hunter2", "API_KEY=abc",
+                  "Tr0ub4dor&3", "my pass is X9#kLm2$qq", "aB3dE5gH7jK9mN1pQ3sT5vW7"])
+func credentialsAreDetected(_ text: String) {
+    #expect(CredentialDetector.looksLikeCredential(text), "\(text)")
+}
+
+@Test(arguments: ["hello world", "Groceries: milk, eggs", "https://example.com/Path?x=1&Y=2", "ben@example.com",
+                  "/Users/me/Documents/Report2026.pdf", "Meeting at 10:30 AM", "Short1!", "iPhone15Pro"])
+func ordinaryTextIsNotACredential(_ text: String) {
+    #expect(!CredentialDetector.looksLikeCredential(text), "\(text)")
+}
+
+@Test func credentialTypingNeedsConfirmation() {
+    #expect(policy.review(cmd(.type("token: abc123")), context: ActionContext()) == .confirm(reason: "The text looks like a password or key"))
+}
+
+// MARK: - Execution gate
+
+@Test func executionGateOnlyPassesBlocks() {
+    let gate = ExecutionGate(policy: policy)
+    #expect(gate.check(click, context: ActionContext(targetAXTitle: "Send")) == .allow, "confirmations were already answered")
+    #expect(isBlock(gate.check(click, context: ActionContext(frontmostBundleID: "com.apple.Terminal"))))
+    #expect(isBlock(gate.check(cmd(.typeDelta("x")), context: ActionContext(targetIsSecureTextField: true))))
+}
+
+// MARK: - Audit
+
+@Test func auditRecordFromCommand() {
+    let start = MonotonicInstant(nanoseconds: 1_000_000)
+    let receipt = Receipt(seq: 4, outcome: .ok, startedAt: start, finishedAt: MonotonicInstant(nanoseconds: 3_500_000))
+    let ctx = ActionContext(frontmostBundleID: "com.apple.mail", targetAXTitle: "Send", targetAXRole: "AXButton")
+    let r = AuditRecord(session: "s1", command: cmd(.click(at: ActionPoint(5, 6), button: .left, count: 1), seq: 4),
+                        verdict: .confirm(reason: "why"), context: ctx, receipt: receipt, time: Date(timeIntervalSince1970: 0))
+    #expect(r.command == "click 5,6")
+    #expect(r.category == "pointer")
+    #expect(r.verdict == "confirm" && r.reason == "why")
+    #expect(r.bundleID == "com.apple.mail" && r.targetTitle == "Send" && r.targetRole == "AXButton")
+    #expect(r.outcome == "ok" && r.durationMs == 2.5 && r.frame == 3 && r.seq == 4)
+    let blocked = AuditRecord(session: "s", command: click, verdict: .block(reason: "no"), context: nil, receipt: nil)
+    #expect(blocked.verdict == "block" && blocked.outcome == nil && blocked.durationMs == nil)
+    #expect(AuditRecord(session: "s", command: click, verdict: .allow, context: nil, receipt: nil).verdict == "allow")
+    #expect(AuditRecord(session: "s", command: click, verdict: nil, context: nil, receipt: nil).verdict == nil)
+}
+
+@Test func auditRedactsCredentials() {
+    #expect(AuditRecord.redactedLine(.type("sk-ant-api03-abcdefghijklmnopqrstuv")) == #"type "[redacted]""#)
+    #expect(AuditRecord.redactedLine(.typeDelta("hello")) == #"type "hello""#)
+    #expect(AuditRecord.redactedLine(.key([KeyChord(.cmd, .character("s"))])) == "key cmd+s")
+}
+
+@Test func auditLogWritesPrivateJSONLines() async throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "sh-audit-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let log = AuditLog(directory: dir)
+    let day1 = Date(timeIntervalSince1970: 1_800_000_000)
+    let day2 = day1.addingTimeInterval(86_400 * 2)
+    await log.record(AuditRecord(time: day1, session: "a", seq: 1, frame: 1, command: "click 1,1", category: "pointer", verdict: "allow"))
+    await log.record(AuditRecord(time: day1, session: "a", seq: 2, frame: nil, command: "type \"x\"", category: "keyboard"))
+    await log.record(AuditRecord(time: day2, session: "a", seq: 3, frame: nil, command: "key return", category: "keyboard"))
+    await log.close()
+
+    let url1 = await log.fileURL(for: day1)
+    let lines = try String(contentsOf: url1, encoding: .utf8).split(separator: "\n")
+    #expect(lines.count == 2)
+    let decoder = JSONDecoder()
+    decoder.dateDecodingStrategy = .iso8601
+    let first = try decoder.decode(AuditRecord.self, from: Data(lines[0].utf8))
+    #expect(first.command == "click 1,1" && first.verdict == "allow")
+    #expect(try String(contentsOf: await log.fileURL(for: day2), encoding: .utf8).contains("key return"))
+    let perms = try FileManager.default.attributesOfItem(atPath: url1.path)[.posixPermissions] as? Int
+    #expect(perms == 0o600)
+    #expect(await log.failures == 0)
+
+    // Appends after reopening.
+    let again = AuditLog(directory: dir)
+    await again.record(AuditRecord(time: day1, session: "b", seq: 9, frame: nil, command: "wait 1", category: "timing"))
+    await again.close()
+    #expect(try String(contentsOf: url1, encoding: .utf8).split(separator: "\n").count == 3)
+    #expect(AuditLog.defaultDirectory.path.hasSuffix("Application Support/SecondHand/Audit"))
+}
+
+@Test func auditLogCountsFailuresInsteadOfThrowing() async throws {
+    let file = FileManager.default.temporaryDirectory.appending(path: "sh-audit-file-\(UUID().uuidString)")
+    try Data("x".utf8).write(to: file)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let log = AuditLog(directory: file) // a file, not a directory
+    await log.record(AuditRecord(session: "a", seq: 1, frame: nil, command: "click 1,1", category: "pointer"))
+    #expect(await log.failures == 1)
 }

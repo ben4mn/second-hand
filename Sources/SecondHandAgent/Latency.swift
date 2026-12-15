@@ -1,7 +1,9 @@
+import Foundation
 import SecondHandCore
+import Synchronization
 
 /// The latency stages the agent measures on every turn. See docs/agent-loop.md.
-public enum LatencyStage: String, Hashable, Sendable, CaseIterable {
+public enum LatencyStage: String, Hashable, Sendable, CaseIterable, Codable {
     /// `FrameInfo.capturedAt` → `EncodedFrame.encodedAt`.
     case captureToEncoded
     /// `ModelSession.send` called → first `actionText`/`textDelta` event.
@@ -10,48 +12,105 @@ public enum LatencyStage: String, Hashable, Sendable, CaseIterable {
     case firstTokenToFirstCommand
     /// Command parsed → its receipt's `finishedAt`.
     case commandToExecuted
-    /// Receipt `finishedAt` → `SettleResult` returned for the following `wait-change`.
+    /// Receipt `finishedAt` → `SettleResult` returned for the following `wait-change`
+    /// (or the settle after the turn).
     case actionToSettle
+    /// Turn start (before encoding) → ready for the next turn (after the settle).
+    case turnTotal
 }
 
 /// One measurement.
-public struct LatencySample: Hashable, Sendable {
+public struct LatencySample: Hashable, Sendable, Codable {
     public let stage: LatencyStage
     public let nanoseconds: UInt64
     /// Command sequence number, when the sample belongs to one command.
     public let seq: Int?
+    /// Turn number (1-based), when known.
+    public let turn: Int?
 
-    public init(stage: LatencyStage, nanoseconds: UInt64, seq: Int? = nil) {
+    public init(stage: LatencyStage, nanoseconds: UInt64, seq: Int? = nil, turn: Int? = nil) {
         self.stage = stage
         self.nanoseconds = nanoseconds
         self.seq = seq
+        self.turn = turn
     }
 
     /// Sample from two monotonic instants (0 if `end` precedes `start`).
-    public init(stage: LatencyStage, from start: MonotonicInstant, to end: MonotonicInstant, seq: Int? = nil) {
-        self.init(stage: stage, nanoseconds: end.nanoseconds >= start.nanoseconds ? end.nanoseconds - start.nanoseconds : 0, seq: seq)
+    public init(stage: LatencyStage, from start: MonotonicInstant, to end: MonotonicInstant, seq: Int? = nil, turn: Int? = nil) {
+        self.init(stage: stage, nanoseconds: end.nanoseconds >= start.nanoseconds ? end.nanoseconds - start.nanoseconds : 0, seq: seq, turn: turn)
     }
 
     public var milliseconds: Double { Double(nanoseconds) / 1_000_000 }
 }
 
-/// Collects samples and summarizes them. Shared by the agent and SecondHandBench.
-public actor LatencyRecorder {
-    private var samples: [LatencySample] = []
+/// The agent's latency export: Core's per-stage summaries plus every sample with
+/// its command and turn, and free-form labels.
+public struct AgentLatencyReport: Hashable, Sendable, Codable {
+    public var version: Int
+    /// Free-form labels, e.g. `mode: streaming`, `model: ...`.
+    public var metadata: [String: String]
+    /// Rolling window of the underlying `LatencyRecorder`.
+    public var window: Int
+    /// Summary per stage, keyed by `LatencyStage.rawValue`.
+    public var summary: [String: StageSummary]
+    public var samples: [Sample]
 
-    public init() {}
+    public struct Sample: Hashable, Sendable, Codable {
+        public var stage: LatencyStage
+        public var ms: Double
+        public var seq: Int?
+        public var turn: Int?
+    }
+}
 
-    public func record(_ sample: LatencySample) { samples.append(sample) }
+/// Per-turn latency for the agent. Statistics come from Core's `LatencyRecorder`
+/// (shared with SecondHandBench); this adds which command and turn each sample
+/// belongs to, for the JSON export.
+public final class AgentLatency: Sendable {
+    /// The shared recorder, keyed by `LatencyStage.rawValue`.
+    public let recorder: LatencyRecorder
+    private let trail = Mutex<[LatencySample]>([])
 
-    public func all() -> [LatencySample] { samples }
-
-    /// Nearest-rank percentile (0...100) for a stage, in milliseconds.
-    public func percentile(_ p: Double, of stage: LatencyStage) -> Double? {
-        let values = samples.filter { $0.stage == stage }.map(\.milliseconds).sorted()
-        guard !values.isEmpty else { return nil }
-        let rank = Int((p / 100 * Double(values.count)).rounded(.up))
-        return values[min(max(rank, 1), values.count) - 1]
+    public init(window: Int = LatencyRecorder.defaultWindow) {
+        recorder = LatencyRecorder(window: window)
     }
 
-    public func reset() { samples.removeAll() }
+    public func record(_ sample: LatencySample) {
+        recorder.record(sample.stage.rawValue, nanoseconds: sample.nanoseconds)
+        let window = recorder.window * LatencyStage.allCases.count
+        trail.withLock {
+            $0.append(sample)
+            if $0.count > window { $0.removeFirst($0.count - window) }
+        }
+    }
+
+    /// Samples in recording order (bounded by the recorder's window per stage).
+    public func all() -> [LatencySample] { trail.withLock { $0 } }
+
+    /// Nearest-rank percentile (0...100) for a stage, in milliseconds.
+    public func percentile(_ p: Double, of stage: LatencyStage) -> Double? { recorder.percentile(p, of: stage.rawValue) }
+
+    public func reset() {
+        recorder.reset()
+        trail.withLock { $0.removeAll() }
+    }
+
+    public func report(metadata: [String: String] = [:]) -> AgentLatencyReport {
+        var summary: [String: StageSummary] = [:]
+        for s in recorder.summaries() { summary[s.stage] = s }
+        return AgentLatencyReport(version: 1, metadata: metadata, window: recorder.window, summary: summary,
+                                  samples: all().map { .init(stage: $0.stage, ms: $0.milliseconds, seq: $0.seq, turn: $0.turn) })
+    }
+
+    /// The report as pretty, key-sorted JSON.
+    public func exportJSON(metadata: [String: String] = [:]) throws -> Data {
+        let e = JSONEncoder()
+        e.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try e.encode(report(metadata: metadata))
+    }
+
+    /// Nearest-rank percentile of millisecond values (helper for one-off lists).
+    static func percentile(_ p: Double, _ ms: [Double]) -> Double? {
+        LatencyRecorder.percentile(p, sorted: ms.map { UInt64(max(0, $0) * 1_000_000) }.sorted()).map { Double($0) / 1_000_000 }
+    }
 }

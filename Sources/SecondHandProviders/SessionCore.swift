@@ -1,0 +1,257 @@
+import Foundation
+import SecondHandCore
+import SecondHandProtocol
+
+/// What a provider's stream decoder reports.
+enum WireEvent: Equatable {
+    /// Output for the action channel.
+    case text(String)
+    /// Reasoning or refusal text: shown, never parsed.
+    case reasoning(String)
+    /// Token counts; non-nil fields replace earlier values.
+    case usage(input: Int?, output: Int?, cacheRead: Int?, cacheWrite: Int?)
+    case stop(StopReason)
+    case error(ModelError)
+    /// The stream is complete.
+    case done
+}
+
+/// Decodes one provider's SSE events.
+protocol WireDecoder {
+    mutating func decode(_ event: SSEEvent) -> [WireEvent]
+}
+
+/// One earlier exchange in a stateful session.
+struct HistoryEntry {
+    var input: TurnInput
+    var output: String
+    var includeImages: Bool
+}
+
+/// Everything a provider needs to build one request.
+struct RequestContext {
+    var config: SessionConfig
+    var key: String?
+    /// Earlier turns, oldest first (empty for stateless roles).
+    var history: [HistoryEntry]
+    var input: TurnInput
+    /// True for actor and planner sessions, which keep history and cache it.
+    var stateful: Bool
+    var promptCaching: Bool
+}
+
+/// A provider's request format and stream format.
+protocol WireAdapter: Sendable {
+    var requiresKey: Bool { get }
+    var prewarmURL: URL? { get }
+    func makeRequest(_ context: RequestContext) throws -> URLRequest
+    func makeDecoder() -> any WireDecoder
+}
+
+/// Settings shared by every HTTP session.
+public struct SessionOptions: Hashable, Sendable {
+    /// Earlier turns whose pictures stay in the request. Older pictures are dropped in
+    /// batches (when twice this many have piled up) so the cached prefix rarely changes.
+    public var maxHistoryImages: Int
+    /// Earlier turns kept at all; trimmed to half when exceeded.
+    public var maxHistoryTurns: Int
+    /// Mark cache breakpoints (where the provider supports them).
+    public var promptCaching: Bool
+    /// Output cap when `SessionConfig.maxOutputTokens` is nil: actor and planner.
+    public var defaultMaxOutputTokens: Int
+    /// Output cap when `SessionConfig.maxOutputTokens` is nil: watcher and safety.
+    public var classifierMaxOutputTokens: Int
+
+    public init(maxHistoryImages: Int = 2, maxHistoryTurns: Int = 30, promptCaching: Bool = true,
+                defaultMaxOutputTokens: Int = 4096, classifierMaxOutputTokens: Int = 1024) {
+        self.maxHistoryImages = maxHistoryImages
+        self.maxHistoryTurns = maxHistoryTurns
+        self.promptCaching = promptCaching
+        self.defaultMaxOutputTokens = defaultMaxOutputTokens
+        self.classifierMaxOutputTokens = classifierMaxOutputTokens
+    }
+
+    func maxOutputTokens(_ config: SessionConfig) -> Int {
+        config.maxOutputTokens ?? (config.role == .actor || config.role == .planner ? defaultMaxOutputTokens : classifierMaxOutputTokens)
+    }
+}
+
+/// The turn engine shared by every HTTP provider: lifecycle, history, streaming,
+/// interruption. Providers only supply a `WireAdapter`.
+actor SessionCore {
+    nonisolated let events: AsyncStream<ModelEvent>
+    private let continuation: AsyncStream<ModelEvent>.Continuation
+    private let wire: any WireAdapter
+    private let http: StreamingHTTPClient
+    private let keys: any APIKeyResolver
+    let options: SessionOptions
+
+    private(set) var config: SessionConfig?
+    private var key: String?
+    private(set) var history: [HistoryEntry] = []
+    private var turnTask: Task<Void, Never>?
+    private var turnID = 0
+    private(set) var turnOpen = false
+    private var closed = false
+    private var output = ""
+    private var usage = TokenUsage()
+    private var stopReason: StopReason?
+    private var currentInput: TurnInput?
+
+    init(wire: any WireAdapter, keys: any APIKeyResolver, environment: ProviderEnvironment, options: SessionOptions) {
+        self.wire = wire
+        self.keys = keys
+        self.options = options
+        http = StreamingHTTPClient(environment: environment)
+        (events, continuation) = AsyncStream.makeStream()
+    }
+
+    private var secrets: [String] { key.map { [$0] } ?? [] }
+
+    func start(_ config: SessionConfig) throws {
+        guard !closed else { throw ModelError(kind: .invalidRequest, message: "The session is closed") }
+        let k: String?
+        do { k = try keys.apiKey(for: config.apiKey) } catch {
+            throw ModelError(kind: .auth, message: "Could not read the API key (\(config.apiKey))")
+        }
+        if wire.requiresKey, (k ?? "").isEmpty {
+            throw ModelError(kind: .auth, message: "No API key stored for \(config.apiKey)")
+        }
+        self.config = config
+        key = (k ?? "").isEmpty ? nil : k
+        if http.environment.prewarm, let url = wire.prewarmURL { http.prewarm(url) }
+    }
+
+    func send(_ input: TurnInput) throws {
+        guard !closed else { throw ModelError(kind: .invalidRequest, message: "The session is closed") }
+        guard let config else { throw ModelError(kind: .invalidRequest, message: "The session was not started") }
+        guard !turnOpen else { throw ModelError(kind: .invalidRequest, message: "A turn is already running") }
+        let stateful = config.role == .actor || config.role == .planner
+        let ctx = RequestContext(config: config, key: key, history: stateful ? history : [], input: input,
+                                 stateful: stateful, promptCaching: options.promptCaching)
+        let request: URLRequest
+        do { request = try wire.makeRequest(ctx) } catch let e as ModelError { throw e } catch {
+            throw ModelError(kind: .invalidRequest, message: Redactor.redact("Could not build the request: \(error)", secrets: secrets))
+        }
+        turnID += 1
+        turnOpen = true
+        output = ""
+        usage = TokenUsage()
+        stopReason = nil
+        currentInput = input
+        let id = turnID
+        turnTask = Task { await self.run(id: id, request: request) }
+    }
+
+    func interrupt() {
+        guard turnOpen else { return }
+        turnTask?.cancel()
+        finish(id: turnID, reason: .interrupted)
+    }
+
+    func close() {
+        interrupt()
+        closed = true
+        continuation.finish()
+    }
+
+    // MARK: Turn
+
+    private func run(id: Int, request: URLRequest) async {
+        do {
+            let bytes = try await http.open(request, secrets: secrets)
+            var parser = SSEParser()
+            var decoder = wire.makeDecoder()
+            var done = false
+            for try await b in bytes {
+                guard let e = parser.push(b) else { continue }
+                if apply(decoder.decode(e), id: id) { done = true; break }
+            }
+            if !done {
+                for e in parser.finish() where !done { done = apply(decoder.decode(e), id: id) }
+            }
+            if !done { endOfStream(id: id) }
+        } catch let e as ModelError {
+            if e.kind == .cancelled || Task.isCancelled { finish(id: id, reason: .interrupted) } else { fail(id: id, e) }
+        } catch is CancellationError {
+            finish(id: id, reason: .interrupted)
+        } catch let e as URLError {
+            let err = HTTPErrorMapper.error(e, secrets: secrets)
+            if err.kind == .cancelled || Task.isCancelled { finish(id: id, reason: .interrupted) } else { fail(id: id, err) }
+        } catch {
+            if Task.isCancelled { finish(id: id, reason: .interrupted) } else {
+                fail(id: id, ModelError(kind: .network, message: Redactor.redact("\(error)", secrets: secrets)))
+            }
+        }
+    }
+
+    /// Applies decoded events. Returns true when the turn is over.
+    private func apply(_ events: [WireEvent], id: Int) -> Bool {
+        for e in events {
+            guard turnOpen, id == turnID else { return true }
+            switch e {
+            case .text(let t):
+                guard !t.isEmpty else { continue }
+                output += t
+                continuation.yield(.actionText(t))
+            case .reasoning(let t):
+                if !t.isEmpty { continuation.yield(.textDelta(t)) }
+            case .usage(let input, let out, let read, let write):
+                if let input { usage.inputTokens = input }
+                if let out { usage.outputTokens = out }
+                if let read { usage.cachedInputTokens = read }
+                if let write { usage.cacheWriteInputTokens = write }
+            case .stop(let r):
+                stopReason = r
+            case .error(let err):
+                fail(id: id, err)
+                return true
+            case .done:
+                finish(id: id, reason: stopReason ?? .completed)
+                return true
+            }
+        }
+        return false
+    }
+
+    private func endOfStream(id: Int) {
+        guard turnOpen, id == turnID else { return }
+        if let r = stopReason {
+            finish(id: id, reason: r)
+        } else if !output.isEmpty {
+            finish(id: id, reason: .completed)
+        } else {
+            fail(id: id, ModelError(kind: .network, message: "The stream ended before the reply finished", retryable: true))
+        }
+    }
+
+    private func fail(id: Int, _ error: ModelError) {
+        guard turnOpen, id == turnID else { return }
+        let safe = ModelError(kind: error.kind, message: Redactor.redact(error.message, secrets: secrets), retryable: error.retryable)
+        continuation.yield(.error(safe))
+        finish(id: id, reason: .error)
+    }
+
+    private func finish(id: Int, reason: StopReason) {
+        guard turnOpen, id == turnID else { return }
+        turnOpen = false
+        turnTask = nil
+        if reason != .error, let input = currentInput, let config, config.role == .actor || config.role == .planner {
+            remember(input, output: output.isEmpty ? (reason == .interrupted ? "(interrupted before any output)" : "(no output)") : output)
+        }
+        currentInput = nil
+        continuation.yield(.turnFinished(usage, reason))
+    }
+
+    private func remember(_ input: TurnInput, output: String) {
+        history.append(HistoryEntry(input: input, output: output, includeImages: true))
+        if history.count > options.maxHistoryTurns {
+            history.removeFirst(history.count - max(1, options.maxHistoryTurns / 2))
+        }
+        let withImages = history.filter(\.includeImages).count
+        if withImages > 2 * options.maxHistoryImages || options.maxHistoryImages == 0 {
+            let keepFrom = max(0, history.count - options.maxHistoryImages)
+            for i in history.indices where i < keepFrom { history[i].includeImages = false }
+        }
+    }
+}

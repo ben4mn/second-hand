@@ -38,12 +38,19 @@ public struct CatalogModel: Hashable, Sendable, Codable {
     public var notes: String
     /// False until our bench measured `firstTokenMs` and `grounding`.
     public var verified: Bool
+    /// Coordinate space this model clicks most accurately in (nil: the provider default).
+    public var coordinates: CoordinateSpace?
+    /// Largest picture side worth sending (nil: the provider default).
+    public var maxImageLongSide: Int?
+    /// Only reachable through a realtime (live) session, not turn by turn.
+    public var liveOnly: Bool?
 
     public var choice: ModelChoice { ModelChoice(provider: provider, modelID: modelID) }
 
     public init(provider: ProviderKind, modelID: String, displayName: String, vision: Bool, liveVideo: Bool = false,
                 liveAudio: Bool = false, streaming: Bool = true, firstTokenMs: Int? = nil, grounding: GroundingTier? = nil,
-                recommendedRoles: [ModelRole] = [], cost: CostHint = .medium, notes: String = "", verified: Bool = false) {
+                recommendedRoles: [ModelRole] = [], cost: CostHint = .medium, notes: String = "", verified: Bool = false,
+                coordinates: CoordinateSpace? = nil, maxImageLongSide: Int? = nil, liveOnly: Bool? = nil) {
         self.provider = provider
         self.modelID = modelID
         self.displayName = displayName
@@ -57,6 +64,9 @@ public struct CatalogModel: Hashable, Sendable, Codable {
         self.cost = cost
         self.notes = notes
         self.verified = verified
+        self.coordinates = coordinates
+        self.maxImageLongSide = maxImageLongSide
+        self.liveOnly = liveOnly
     }
 }
 

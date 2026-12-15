@@ -1,10 +1,12 @@
+import CoreGraphics
+import Foundation
 import SecondHandCore
 import SecondHandProtocol
 import SecondHandSafety
+import Synchronization
 
-// Phase 1 outline of the coordinator. The state machine is real and tested; the
-// pipeline that drives it (model events -> parser -> safety -> executor) lands in
-// Phase 4. See docs/agent-loop.md.
+// The coordinator: model events -> parser -> stale check -> safety -> executor, with
+// settle-based pacing between turns. See docs/agent-loop.md and docs/brain.md.
 
 /// Why the agent waits for the user.
 public enum UserWait: Hashable, Sendable {
@@ -104,18 +106,29 @@ extension AgentState {
 }
 
 /// Everything the loop talks to, as protocols, so it never imports Capture or Input.
+///
+/// Sessions must already be started (`ModelSession.start`) with their role's system
+/// prompt (`AgentPrompts.system(for:coordinateSpace:)`); the loop only sends turns.
 public struct AgentDependencies: Sendable {
     public var frames: any FrameSource
     public var executor: any ActionExecutor
     public var overlay: any OverlayRenderer
+    /// The actor session.
     public var model: any ModelSession
     public var safety: any SafetyPolicy
     public var context: (any ActionContextProvider)?
+    /// Every timed wait goes through this clock (an `AgentClock` in tests).
     public var clock: any TimeSource
+    /// Sessions for planner, watcher and safety. A missing role falls back to the actor
+    /// session (`model`), between actor turns.
+    public var roles: [ModelRole: any ModelSession]
+    /// Where every command and receipt is recorded.
+    public var audit: (any AuditSink)?
 
     public init(frames: any FrameSource, executor: any ActionExecutor, overlay: any OverlayRenderer,
                 model: any ModelSession, safety: any SafetyPolicy,
-                context: (any ActionContextProvider)? = nil, clock: any TimeSource = SystemTimeSource()) {
+                context: (any ActionContextProvider)? = nil, clock: any TimeSource = SystemTimeSource(),
+                roles: [ModelRole: any ModelSession] = [:], audit: (any AuditSink)? = nil) {
         self.frames = frames
         self.executor = executor
         self.overlay = overlay
@@ -123,10 +136,35 @@ public struct AgentDependencies: Sendable {
         self.safety = safety
         self.context = context
         self.clock = clock
+        self.roles = roles
+        self.audit = audit
+    }
+
+    /// The session for `role`: its own, or the actor's.
+    public func session(for role: ModelRole) -> any ModelSession {
+        role == .actor ? model : (roles[role] ?? model)
     }
 }
 
-/// Tunables the Phase 4 loop will honor.
+/// How the loop paces itself.
+public enum LoopMode: String, Hashable, Sendable, Codable {
+    /// Execute each command as soon as it is parsed; wait for the screen to settle.
+    case streaming
+    /// Baseline for A/B benchmarks: wait for the whole reply, run it, sleep a fixed
+    /// pause, take a fresh frame. Same models, prompts and image sizes.
+    case classic
+}
+
+/// When the planner role is consulted.
+public enum PlanningMode: String, Hashable, Sendable, Codable {
+    /// Only if a planner session is configured.
+    case auto
+    /// Always (an unset planner falls back to the actor).
+    case always
+    case never
+}
+
+/// Tunables.
 public struct AgentSettings: Hashable, Sendable {
     /// Default timeout for `wait-change` without an argument.
     public var waitChangeTimeoutMs: Int = 3000
@@ -139,24 +177,104 @@ public struct AgentSettings: Hashable, Sendable {
     /// Image format sent to the model.
     public var encoding: ImageEncoding = .jpeg(quality: 0.7)
 
+    public var mode: LoopMode = .streaming
+    /// Classic mode: the fixed pause after actions (and for `wait-change`).
+    public var classicPauseMs: Int = 1000
+    /// After a turn's actions, how long to wait for the screen to start changing
+    /// before taking the next frame anyway.
+    public var turnChangeTimeoutMs: Int = 600
+    /// After a turn's actions, the longest total wait for the screen to settle.
+    public var turnSettleTimeoutMs: Int = 1500
+    /// Type `type` lines as they stream in.
+    public var instantTyping: Bool = true
+    /// Turns per task before the loop pauses.
+    public var maxTurns: Int = 50
+    /// Turns in a row without any screen change before the watcher classifies progress.
+    public var stallTurns: Int = 3
+    /// Failed turns in a row before the planner is asked for a new plan.
+    public var failedTurnsBeforePlanning: Int = 2
+    public var planning: PlanningMode = .auto
+    /// Ask the watcher to confirm `done` from a fresh frame.
+    public var verifyDone: Bool = true
+    /// Times the watcher may reject `done` before the loop accepts it unverified.
+    public var maxDoneRejections: Int = 2
+    /// Let the safety model approve a flagged command without asking the user.
+    public var safetyModelMayAutoApprove: Bool = false
+    /// Retries of a turn that failed with a retryable error before anything ran.
+    public var maxTurnRetries: Int = 2
+    /// Longest wait for a watcher, safety or planner reply.
+    public var roleTimeoutMs: Int = 10_000
+    /// Identifies this run in the audit log.
+    public var sessionID: String = UUID().uuidString
+
     public init() {}
 }
 
-/// The coordinator. Phase 1: owns the state machine only. Phase 4 adds `run`,
-/// which wires model events through `ActionStreamParser`, `SafetyPolicy`, the
-/// stale check and the executor, as described in docs/agent-loop.md.
+/// How a run ended.
+public enum RunOutcome: Hashable, Sendable {
+    /// `done` ran. `verified`: the watcher's verdict (nil when no check ran or it gave none).
+    case done(summary: String, verified: Bool?)
+    case paused(PauseReason)
+    case stopped
+    /// Grade F setup without "Run anyway".
+    case blockedByReadiness(String)
+}
+
+/// Things the UI shows while the agent works.
+public enum AgentUpdate: Hashable, Sendable {
+    case turnStarted(Int)
+    case thought(String)
+    case say(String)
+    case question(String)
+    case confirmationNeeded(reason: String)
+    case receipt(Receipt)
+    case warning(String)
+    case plan(String)
+    case watcher(String)
+    case turnFinished(Int, TokenUsage)
+}
+
+/// The coordinator. Drives turns on the actor session and executes each command as
+/// soon as the parser emits it, while the model is still streaming.
 public actor AgentLoop {
-    public let dependencies: AgentDependencies
-    public let settings: AgentSettings
+    public nonisolated let dependencies: AgentDependencies
+    public nonisolated let settings: AgentSettings
     public private(set) var state: AgentState = .idle
     /// Every state change, in order. Single consumer.
     public nonisolated let stateChanges: AsyncStream<AgentState>
     private let stateContinuation: AsyncStream<AgentState>.Continuation
+    /// UI updates (keeps the newest 512 if nobody reads). Single consumer.
+    public nonisolated let updates: AsyncStream<AgentUpdate>
+    private let updateContinuation: AsyncStream<AgentUpdate>.Continuation
+    /// Latency samples for every turn.
+    public nonisolated let latency = AgentLatency()
+
+    // Task state
+    private var task = ""
+    private var turnNumber = 0
+    private var pendingUserText: String?
+    private var pendingReceipts: [Receipt] = []
+    private var pendingNotes: [TurnNote] = []
+    private var stalledTurns = 0
+    private var failedTurns = 0
+    private var doneRejections = 0
+    private var planned = false
+
+    // Turn state
+    private var turn: TurnState?
+    private var stopRequested = false
+    private var userWait: CheckedContinuation<UserReply, Never>?
+    private var interruptMonitor: Task<Void, Never>?
+    private var lastInterruptKind: UserInterrupt.Kind?
+    private var channels: [ObjectIdentifier: SessionChannel] = [:]
+    /// Encoded size and geometry of every frame sent, for mapping commands bound to it.
+    private var sentFrames: [FrameID: SentFrame] = [:]
 
     public init(dependencies: AgentDependencies, settings: AgentSettings = AgentSettings()) {
         self.dependencies = dependencies
         self.settings = settings
         (stateChanges, stateContinuation) = AsyncStream.makeStream()
+        (updates, updateContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(512))
     }
 
     /// Applies an event. Returns the new state, or nil if the event was ignored.
@@ -167,4 +285,770 @@ public actor AgentLoop {
         stateContinuation.yield(next)
         return next
     }
+
+    // MARK: - Public control
+
+    /// Runs a task until it is done, paused or stopped. `ask` and `confirm` wait inside
+    /// (answer with `answer(_:)` / `confirm(_:)`). With a grade F `readiness` the task
+    /// does not start unless `runAnyway` is true.
+    public func run(task: String, readiness: SetupReadiness? = nil, runAnyway: Bool = false) async -> RunOutcome {
+        let decision = AgentReadiness.decide(readiness, runAnyway: runAnyway)
+        if case .blocked(let reason) = decision { return .blockedByReadiness(reason) }
+        if case .goWithWarning(let w) = decision { updateContinuation.yield(.warning(w)) }
+        guard state == .idle || isPaused else { return .paused(.error("A task is already running")) }
+        startInterruptMonitor()
+        self.task = task
+        turnNumber = 0
+        pendingUserText = task
+        pendingReceipts = []
+        pendingNotes = []
+        stalledTurns = 0
+        failedTurns = 0
+        doneRejections = 0
+        planned = false
+        stopRequested = false
+        handle(.userMessage(task))
+        return await drive()
+    }
+
+    /// Continues a paused task with a fresh frame.
+    public func resume(note: String? = nil) async -> RunOutcome {
+        guard isPaused else { return state == .idle ? .stopped : .paused(.error("Not paused")) }
+        startInterruptMonitor()
+        stopRequested = false
+        if let note { pendingNotes.append(.text(note)) }
+        handle(.resume)
+        return await drive()
+    }
+
+    /// Answers a pending `ask`.
+    public func answer(_ text: String) {
+        guard case .waitingForUser(.question) = state else { return }
+        resolveWait(.answer(text))
+    }
+
+    /// Approves or declines a pending confirmation.
+    public func confirm(_ approved: Bool) {
+        guard case .waitingForUser(.confirmation) = state else { return }
+        resolveWait(.confirmed(approved))
+    }
+
+    /// Stops the task: aborts input, interrupts the model, ends any wait.
+    public func stop() async {
+        stopRequested = true
+        resolveWait(.stop)
+        await abortTurn(.stopped)
+        handle(.stop)
+    }
+
+    private var isPaused: Bool {
+        if case .paused = state { return true }
+        return false
+    }
+
+    // MARK: - Driving turns
+
+    private func drive() async -> RunOutcome {
+        while true {
+            if stopRequested { return finishStopped() }
+            if turnNumber >= settings.maxTurns {
+                handle(.failed("Stopped after \(settings.maxTurns) turns"))
+                return .paused(.error("Stopped after \(settings.maxTurns) turns"))
+            }
+            if !planned, planningEnabled {
+                planned = true
+                await plan(reason: nil)
+            }
+            planned = true
+
+            let result = await runTurnWithRetries()
+            if stopRequested { return finishStopped() }
+
+            switch result.end {
+            case .interrupted(let kind):
+                pendingNotes.append(.userInterrupted(kind))
+                if kind == .doubleEscape {
+                    stopRequested = true
+                    return finishStopped()
+                }
+                handle(.userInterrupted(kind))
+                return .paused(.userInterrupt(kind))
+            case .failed(let message):
+                handle(.failed(message))
+                return .paused(.error(message))
+            case .question(let q):
+                updateContinuation.yield(.question(q))
+                handle(.needsUser(.question(q)))
+                switch await waitForUser() {
+                case .answer(let a):
+                    pendingNotes.append(.userAnswered(a))
+                    handle(.userAnswered(a))
+                case .stop, .confirmed:
+                    return finishStopped()
+                }
+                continue
+            case .done(let summary):
+                let verdict = await verifyDone(summary: summary)
+                if verdict.accepted {
+                    handle(.turnDrained(done: true))
+                    return .done(summary: summary, verified: verdict.verified)
+                }
+                if stopRequested { return finishStopped() }
+                pendingNotes.append(.text("A check of the screen says the task is not finished yet: \(verdict.reason). Continue the task."))
+                handle(.turnDrained(done: false))
+            case .continue:
+                handle(.turnDrained(done: false))
+            }
+            if stopRequested { return finishStopped() }
+            await afterTurnChecks(result)
+            if stopRequested { return finishStopped() }
+        }
+    }
+
+    private func finishStopped() -> RunOutcome {
+        resolveWait(.stop)
+        handle(.stop)
+        return .stopped
+    }
+
+    private var planningEnabled: Bool {
+        switch settings.planning {
+        case .never: false
+        case .always: true
+        case .auto: dependencies.roles[.planner] != nil
+        }
+    }
+
+    /// Runs a turn; retries the same input after a retryable error if nothing ran yet.
+    private func runTurnWithRetries() async -> TurnResult {
+        var attempt = 0
+        while true {
+            let r = await runTurn()
+            guard case .failed = r.end, let e = r.error, e.retryable, r.inputExecuted == 0,
+                  attempt < settings.maxTurnRetries, !stopRequested else { return r }
+            attempt += 1
+            updateContinuation.yield(.warning("Model error (\(e.kind.rawValue)); retrying"))
+            try? await dependencies.clock.agentSleep(ms: 500 * attempt)
+        }
+    }
+
+    // MARK: - One turn
+
+    private func runTurn() async -> TurnResult {
+        turnNumber += 1
+        let number = turnNumber
+        let turnStart = clock.now()
+        updateContinuation.yield(.turnStarted(number))
+
+        // Frame
+        guard let sent = await encodeLatest(maxLongSide: actorCaps.maxImageLongSide) else {
+            return TurnResult(end: .failed("No screen frame is available (is Screen Recording allowed?)"))
+        }
+        let startFrame = sent.info.id
+        let input = TurnInput(userText: pendingUserText, frames: [sent.frame], receipts: pendingReceipts, notes: pendingNotes)
+
+        // Send
+        let channel = channel(for: dependencies.model)
+        await channel.acquire()
+        let sendAt = clock.now()
+        do {
+            try await dependencies.model.send(input)
+        } catch {
+            await channel.release()
+            let e = error as? ModelError ?? ModelError(kind: .provider, message: "\(error)")
+            return TurnResult(end: .failed(e.message), error: e)
+        }
+        // The input is with the model now; the next turn starts fresh.
+        pendingUserText = nil
+        pendingReceipts = []
+        pendingNotes = []
+
+        let state = TurnState(number: number, sentFrame: sent.frame)
+        turn = state
+        let (items, itemSink) = AsyncStream<TurnItem>.makeStream()
+        let finishedFlag = state.modelFinished
+        let reader = Task { [settings, clock = dependencies.clock] in
+            await Self.read(channel: channel, sink: itemSink, finished: finishedFlag, initialFrame: sent.frame.encoded.frameID,
+                            instantTyping: settings.instantTyping && settings.mode == .streaming,
+                            buffered: settings.mode == .classic, clock: clock)
+        }
+
+        var firstTokenAt: MonotonicInstant?
+        var sawFirstCommand = false
+        var usage = TokenUsage()
+        var issues: [ParseIssue] = []
+        for await item in items {
+            switch item {
+            case .firstToken(let at):
+                firstTokenAt = at
+                await record(.sendToFirstToken, from: sendAt, to: at, turn: number)
+            case .thought(let t):
+                updateContinuation.yield(.thought(t))
+            case .command(let c, let parsedAt):
+                if !sawFirstCommand {
+                    sawFirstCommand = true
+                    await record(.firstTokenToFirstCommand, from: firstTokenAt ?? parsedAt, to: parsedAt, turn: number)
+                    if self.state == .thinking { handle(.firstCommand) }
+                }
+                await process(c, parsedAt: parsedAt, turn: state)
+            case .error(let e):
+                state.error = e
+            case .finished(let u, let reason, let parseIssues):
+                usage = u
+                state.stopReason = reason
+                issues = parseIssues
+            }
+        }
+        await reader.value
+        turn = nil
+        updateContinuation.yield(.turnFinished(number, usage))
+
+        // Carry the outcome into the next turn.
+        pendingReceipts = state.receipts
+        let bad = issues.filter { $0.kind == .invalidArguments || $0.kind == .lineTooLong }
+        if !bad.isEmpty { pendingNotes.append(.parseIssues(bad)) }
+        if state.declined { pendingNotes.append(.confirmation(approved: false)) }
+        if state.approvedConfirmations > 0, !state.declined { pendingNotes.append(.confirmation(approved: true)) }
+
+        var result = TurnResult(end: .continue, error: state.error, inputExecuted: state.inputExecuted, inputOK: state.inputOK,
+                                startFrame: startFrame)
+        switch state.abort {
+        case .userInterrupt(let k)?:
+            result.end = .interrupted(k)
+        case .stopped?:
+            result.end = .continue
+        default:
+            if let q = state.question {
+                result.end = .question(q)
+            } else if let e = state.error, state.stopReason == .error || state.stopReason == nil {
+                result.end = .failed(e.message)
+            } else if let d = state.doneSummary {
+                result.end = .done(d)
+            }
+        }
+
+        // Nothing ran and the turn failed: keep its input for the retry or the resume.
+        if case .failed = result.end, state.inputExecuted == 0 {
+            pendingUserText = input.userText
+            pendingReceipts = input.receipts + pendingReceipts
+            pendingNotes = input.notes + pendingNotes
+        }
+
+        // Settle before the next frame.
+        if case .interrupted = result.end {} else if !stopRequested, state.inputExecuted > 0, !state.settledAfterLastInput {
+            await settleAfterTurn(state, turn: number)
+        }
+        await record(.turnTotal, from: turnStart, to: clock.now(), turn: number)
+        return result
+    }
+
+    /// Reads one turn's events. Commands go to `sink` as soon as they parse (streaming)
+    /// or all at once after `turnFinished` (classic).
+    private static func read(channel: SessionChannel, sink: AsyncStream<TurnItem>.Continuation, finished: Flag, initialFrame: FrameID,
+                             instantTyping: Bool, buffered: Bool, clock: any TimeSource) async {
+        var parser = ActionStreamParser(options: .init(instantTyping: instantTyping, initialFrame: initialFrame))
+        var held: [TurnItem] = []
+        var sawToken = false
+        func emit(_ i: TurnItem) {
+            if buffered, case .command = i { held.append(i) } else { sink.yield(i) }
+        }
+        defer { sink.finish() }
+        while let e = await channel.next() {
+            switch e {
+            case .actionText(let t):
+                if !sawToken { sawToken = true; sink.yield(.firstToken(clock.now())) }
+                for c in parser.feed(t) { emit(.command(c, clock.now())) }
+            case .textDelta(let t):
+                if !sawToken { sawToken = true; sink.yield(.firstToken(clock.now())) }
+                sink.yield(.thought(t))
+            case .speech:
+                break
+            case .error(let m):
+                sink.yield(.error(m))
+            case .turnFinished(let usage, let reason):
+                finished.set()
+                for c in parser.finish() { emit(.command(c, clock.now())) }
+                for h in held { sink.yield(h) }
+                sink.yield(.finished(usage, reason, parser.takeIssues()))
+                await channel.release()
+                return
+            }
+        }
+        finished.set()
+        for h in held { sink.yield(h) }
+        sink.yield(.error(ModelError(kind: .provider, message: "The model session closed")))
+        sink.yield(.finished(TokenUsage(), .error, parser.takeIssues()))
+        await channel.release()
+    }
+
+    // MARK: - Commands
+
+    private func process(_ c: ParsedCommand, parsedAt: MonotonicInstant, turn t: TurnState) async {
+        let cmd = c.command
+        if t.abort != nil {
+            // Dropped after an interrupt, decline, stale target or stop.
+            if cmd.isInput, t.abort == .stale { addReceipt(Receipt(seq: c.seq, outcome: .skippedStale, startedAt: clock.now(), finishedAt: clock.now()), t) }
+            return
+        }
+        if t.doneSummary != nil, cmd.isInput { return } // nothing runs after `done`
+
+        switch cmd.category {
+        case .binding:
+            return
+        case .pointer, .keyboard:
+            await runInput(c, parsedAt: parsedAt, turn: t)
+        case .timing:
+            await runTiming(c, turn: t)
+        case .overlay:
+            let mapper = mapper(for: c.frame ?? t.sentFrame.encoded.frameID) ?? mapper(for: t.sentFrame)
+            let r = await dependencies.overlay.draw(c, mapper: mapper)
+            addReceipt(r, t)
+            await audit(c, verdict: nil, context: nil, receipt: r)
+        case .user:
+            await runUser(c, turn: t)
+        }
+    }
+
+    private func runInput(_ c: ParsedCommand, parsedAt: MonotonicInstant, turn t: TurnState) async {
+        let frameID = c.frame ?? t.sentFrame.encoded.frameID
+        guard let mapper = mapper(for: frameID) else {
+            let r = Receipt(seq: c.seq, outcome: .failed(reason: "frame \(frameID.rawValue) was not shown to you"), startedAt: clock.now(), finishedAt: clock.now())
+            addReceipt(r, t)
+            await audit(c, verdict: nil, context: nil, receipt: r)
+            return
+        }
+
+        // Stale check: the screen changed near the target since the command's frame.
+        let point = c.command.anchor.map { mapper.screenPoint($0) }
+        if let point, dependencies.frames.hasChanged(since: frameID, near: point, radius: CGFloat(settings.staleRadiusPoints)) {
+            let r = Receipt(seq: c.seq, outcome: .skippedStale, startedAt: clock.now(), finishedAt: clock.now())
+            addReceipt(r, t)
+            await audit(c, verdict: nil, context: nil, receipt: r)
+            await abortTurn(.stale)
+            return
+        }
+
+        // Safety.
+        let context = await dependencies.context?.context(at: point) ?? ActionContext()
+        var reviewed = c
+        if case .typeDelta(let fragment) = c.command {
+            t.typedSoFar[c.seq, default: ""] += fragment
+            reviewed = ParsedCommand(seq: c.seq, frame: c.frame, sourceLine: c.sourceLine, command: .typeDelta(t.typedSoFar[c.seq] ?? fragment))
+        }
+        var verdict = dependencies.safety.review(reviewed, context: context)
+        if case .confirm(let reason) = verdict, !(t.approvedSeqs.contains(c.seq)) {
+            verdict = await reviewWithSafetyModel(reviewed, context: context, reason: reason, turn: t)
+        } else if case .confirm = verdict {
+            verdict = .allow // this line was approved already (a later fragment of the same `type`)
+        }
+        switch verdict {
+        case .block(let reason):
+            let r = Receipt(seq: c.seq, outcome: .blocked(reason: reason), startedAt: clock.now(), finishedAt: clock.now())
+            addReceipt(r, t)
+            await audit(c, verdict: verdict, context: context, receipt: r)
+            await abortTurn(.blocked)
+            return
+        case .confirm(let reason):
+            guard await askUserToConfirm(reason, turn: t) else {
+                let r = Receipt(seq: c.seq, outcome: .blocked(reason: "declined by the user"), startedAt: clock.now(), finishedAt: clock.now())
+                addReceipt(r, t)
+                await audit(c, verdict: verdict, context: context, receipt: r)
+                return
+            }
+            t.approvedSeqs.insert(c.seq)
+        case .allow:
+            break
+        }
+        if t.abort != nil { return }
+
+        // Execute.
+        await dependencies.overlay.showIntent(c, mapper: mapper)
+        t.frameBeforeLastInput = dependencies.frames.latest()?.id ?? frameID
+        let receipt = await dependencies.executor.execute(c, mapper: mapper)
+        if !c.textAlreadyStreamed { await record(.commandToExecuted, from: parsedAt, to: receipt.finishedAt, seq: c.seq, turn: t.number) }
+        addReceipt(receipt, t)
+        await audit(c, verdict: verdict, context: context, receipt: receipt)
+        t.inputExecuted += 1
+        t.lastInputFinishedAt = receipt.finishedAt
+        t.settledAfterLastInput = false
+        if receipt.outcome == .ok { t.inputOK += 1 }
+        if receipt.outcome == .interrupted, t.abort == nil {
+            // The executor saw real user input; its interrupt event may still be in flight.
+            for _ in 0..<5 where lastInterruptKind == nil { await Task.yield() }
+            await abortTurn(.userInterrupt(lastInterruptKind ?? .mouse))
+        }
+    }
+
+    private func runTiming(_ c: ParsedCommand, turn t: TurnState) async {
+        let start = clock.now()
+        var outcome = ReceiptOutcome.ok
+        switch c.command {
+        case .wait(let ms):
+            try? await dependencies.clock.agentSleep(ms: min(max(0, ms), settings.maxWaitMs))
+        case .waitChange(let timeout):
+            if settings.mode == .classic {
+                try? await dependencies.clock.agentSleep(ms: settings.classicPauseMs)
+            } else {
+                let after = t.frameBeforeLastInput ?? dependencies.frames.latest()?.id
+                let r = await dependencies.frames.waitForSettle(after: after, minQuietMs: settings.settleQuietMs,
+                                                                timeoutMs: min(timeout ?? settings.waitChangeTimeoutMs, settings.maxWaitMs))
+                if let last = t.lastInputFinishedAt { await record(.actionToSettle, from: last, to: clock.now(), seq: c.seq, turn: t.number) }
+                if r.timedOut, !r.changed { outcome = .failed(reason: "no change within \(timeout ?? settings.waitChangeTimeoutMs) ms") }
+            }
+            t.settledAfterLastInput = true
+        default:
+            break
+        }
+        let r = Receipt(seq: c.seq, outcome: outcome, startedAt: start, finishedAt: clock.now(), frameAfter: dependencies.frames.latest()?.id)
+        addReceipt(r, t)
+        await audit(c, verdict: nil, context: nil, receipt: r)
+    }
+
+    private func runUser(_ c: ParsedCommand, turn t: TurnState) async {
+        let now = clock.now()
+        switch c.command {
+        case .say(let text):
+            updateContinuation.yield(.say(text))
+            addReceipt(Receipt(seq: c.seq, outcome: .ok, startedAt: now, finishedAt: now), t)
+        case .ask(let q):
+            t.question = q
+            addReceipt(Receipt(seq: c.seq, outcome: .needsUser, startedAt: now, finishedAt: now), t)
+            await abortTurn(.question)
+        case .confirm(let reason, _):
+            let approved = await askUserToConfirm(reason, turn: t)
+            addReceipt(Receipt(seq: c.seq, outcome: approved ? .ok : .blocked(reason: "declined by the user"), startedAt: now, finishedAt: clock.now()), t)
+        case .done(let summary):
+            t.doneSummary = summary
+            addReceipt(Receipt(seq: c.seq, outcome: .ok, startedAt: now, finishedAt: now), t)
+        default:
+            break
+        }
+        await audit(c, verdict: nil, context: nil, receipt: t.receipts.last { $0.seq == c.seq })
+    }
+
+    /// Blocks on the user's approval. A decline drops the rest of the turn.
+    private func askUserToConfirm(_ reason: String, turn t: TurnState) async -> Bool {
+        updateContinuation.yield(.confirmationNeeded(reason: reason))
+        handle(.needsUser(.confirmation(reason)))
+        switch await waitForUser() {
+        case .confirmed(true):
+            handle(.userConfirmed(approved: true))
+            t.approvedConfirmations += 1
+            return true
+        case .confirmed(false):
+            handle(.userConfirmed(approved: false))
+            t.declined = true
+            await abortTurn(.declined)
+            return false
+        case .stop, .answer:
+            await abortTurn(.stopped)
+            return false
+        }
+    }
+
+    /// Asks the safety role about a command the local policy flagged. The model may
+    /// escalate to a block; it may only approve on its own when settings allow it.
+    private func reviewWithSafetyModel(_ c: ParsedCommand, context: ActionContext, reason: String, turn t: TurnState) async -> SafetyVerdict {
+        var lines = ["The user's task: \(task)",
+                     "The assistant wants to run: \(AuditRecord.redactedLine(c.command))"]
+        if let title = context.targetAXTitle { lines.append("Target: \"\(title)\" (\(context.targetAXRole ?? "unknown role")) in \(context.frontmostBundleID ?? "unknown app")") }
+        lines.append("A local rule flagged it: \(reason)")
+        lines.append("Reply ALLOW, CONFIRM or BLOCK on the first line, then one short reason.")
+        let reply = await callRole(.safety, TurnInput(userText: lines.joined(separator: "\n"), frames: [t.sentFrame]))
+        guard let r = reply.flatMap({ RoleReply.parse($0, allowed: ["ALLOW", "CONFIRM", "BLOCK"]) }) else { return .confirm(reason: reason) }
+        switch r.verdict {
+        case "BLOCK": return .block(reason: r.reason.isEmpty ? reason : "safety check: \(r.reason)")
+        case "ALLOW" where settings.safetyModelMayAutoApprove: return .allow
+        default: return .confirm(reason: r.reason.isEmpty || r.verdict == "ALLOW" ? reason : "\(reason) (\(r.reason))")
+        }
+    }
+
+    // MARK: - Settling, roles, checks
+
+    private func settleAfterTurn(_ t: TurnState, turn number: Int) async {
+        if settings.mode == .classic {
+            try? await dependencies.clock.agentSleep(ms: settings.classicPauseMs)
+            return
+        }
+        let frames = dependencies.frames
+        let changed = t.frameBeforeLastInput.map { frames.hasChanged(since: $0, near: nil, radius: 0) } ?? true
+        if changed {
+            // Already changing: wait for quiet.
+            _ = await frames.waitForSettle(after: nil, minQuietMs: settings.settleQuietMs, timeoutMs: settings.turnSettleTimeoutMs)
+        } else {
+            // Not yet: give the app a short while to react, then wait for quiet. An action
+            // that changes nothing costs only `turnChangeTimeoutMs`.
+            let first = await frames.waitForSettle(after: t.frameBeforeLastInput, minQuietMs: settings.settleQuietMs,
+                                                   timeoutMs: min(settings.turnChangeTimeoutMs, settings.turnSettleTimeoutMs))
+            if first.changed, first.timedOut {
+                let rest = settings.turnSettleTimeoutMs - Int(first.waitedNanoseconds / 1_000_000)
+                if rest > 0 { _ = await frames.waitForSettle(after: nil, minQuietMs: settings.settleQuietMs, timeoutMs: rest) }
+            }
+        }
+        if let last = t.lastInputFinishedAt { await record(.actionToSettle, from: last, to: clock.now(), turn: number) }
+    }
+
+    /// Asks the watcher whether `done` is real, from a fresh frame.
+    private func verifyDone(summary: String) async -> (accepted: Bool, verified: Bool?, reason: String) {
+        guard settings.verifyDone, doneRejections < settings.maxDoneRejections, let frame = await encodeLatest(maxLongSide: caps(.watcher).maxImageLongSide) else {
+            return (true, nil, "")
+        }
+        let q = """
+        Task: \(task)
+        The assistant says the task is done: \(summary.isEmpty ? "(no summary)" : summary)
+        Look at the screen. Is the task complete? Reply YES or NO on the first line, then one short reason.
+        """
+        guard let text = await callRole(.watcher, TurnInput(userText: q, frames: [frame.frame])),
+              let r = RoleReply.parse(text, allowed: ["YES", "NO"]) else { return (true, nil, "") }
+        updateContinuation.yield(.watcher("\(r.verdict): \(r.reason)"))
+        if r.verdict == "YES" { return (true, true, r.reason) }
+        doneRejections += 1
+        return (false, false, r.reason.isEmpty ? "the screen does not show the result" : r.reason)
+    }
+
+    private func afterTurnChecks(_ r: TurnResult) async {
+        // Progress: did the screen change at all during the turn?
+        if let start = r.startFrame {
+            stalledTurns = dependencies.frames.hasChanged(since: start, near: nil, radius: 0) ? 0 : stalledTurns + 1
+        }
+        if stalledTurns >= settings.stallTurns {
+            stalledTurns = 0
+            await classifyStall()
+        }
+        // Failed turns: input ran and none of it worked, or nothing usable at all.
+        let failed = (r.inputExecuted > 0 && r.inputOK == 0) || (r.inputExecuted == 0 && pendingReceipts.contains { $0.outcome != .ok })
+        failedTurns = failed ? failedTurns + 1 : 0
+        if failedTurns >= settings.failedTurnsBeforePlanning, planningEnabled {
+            failedTurns = 0
+            await plan(reason: "The last \(settings.failedTurnsBeforePlanning) turns did not work.")
+        }
+    }
+
+    private func classifyStall() async {
+        guard let frame = await encodeLatest(maxLongSide: caps(.watcher).maxImageLongSide) else { return }
+        let q = """
+        Task: \(task)
+        The screen has not changed for \(settings.stallTurns) turns. Recent receipts: \(pendingReceipts.map(\.description).joined(separator: ", "))
+        Is the assistant making progress? Reply PROGRESSING, STUCK or BLOCKED on the first line, then one short reason.
+        """
+        guard let text = await callRole(.watcher, TurnInput(userText: q, frames: [frame.frame])),
+              let r = RoleReply.parse(text, allowed: ["PROGRESSING", "STUCK", "BLOCKED"]) else { return }
+        updateContinuation.yield(.watcher("\(r.verdict): \(r.reason)"))
+        switch r.verdict {
+        case "STUCK":
+            pendingNotes.append(.text("You seem stuck: \(r.reason). Try a different approach."))
+            if planningEnabled { await plan(reason: "The assistant is stuck: \(r.reason)") }
+        case "BLOCKED":
+            pendingNotes.append(.text("Something blocks the task: \(r.reason). If you need the user, use ask."))
+        default:
+            break
+        }
+    }
+
+    private func plan(reason: String?) async {
+        guard let frame = await encodeLatest(maxLongSide: caps(.planner).maxImageLongSide) else { return }
+        var q = "Task: \(task)"
+        if let reason { q += "\n\(reason) Recent receipts: \(pendingReceipts.map(\.description).joined(separator: ", "))" }
+        q += "\nWrite the plan."
+        guard let text = await callRole(.planner, TurnInput(userText: q, frames: [frame.frame])), !text.isEmpty else { return }
+        let plan = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        updateContinuation.yield(.plan(plan))
+        // Plans are notes, never parsed: a numbered step must not run as a command.
+        pendingNotes.append(.text("Plan:\n\(plan)"))
+    }
+
+    /// One role call with a timeout. Nil on error, interruption or timeout.
+    private func callRole(_ role: ModelRole, _ input: TurnInput) async -> String? {
+        let session = dependencies.session(for: role)
+        let channel = channel(for: session)
+        let timeout = Task { [clock = dependencies.clock, ms = settings.roleTimeoutMs] in
+            try? await clock.agentSleep(ms: ms)
+            if !Task.isCancelled { await session.interrupt() }
+        }
+        let result = await channel.call(input)
+        timeout.cancel()
+        if let e = result.error { updateContinuation.yield(.warning("\(role.rawValue) check failed: \(e.message)")) }
+        return result.ok ? result.text : nil
+    }
+
+    // MARK: - Interrupts and waits
+
+    private func startInterruptMonitor() {
+        guard interruptMonitor == nil else { return }
+        let stream = dependencies.executor.userInterrupts
+        interruptMonitor = Task { [weak self] in
+            for await i in stream { await self?.userInterrupted(i) }
+        }
+    }
+
+    private func userInterrupted(_ i: UserInterrupt) async {
+        lastInterruptKind = i.kind
+        switch state {
+        case .waitingForUser:
+            if i.kind == .doubleEscape {
+                stopRequested = true
+                resolveWait(.stop)
+            }
+        case .thinking, .acting:
+            if turn != nil { await abortTurn(.userInterrupt(i.kind)) }
+        default:
+            break
+        }
+    }
+
+    /// Stops the current turn: drops queued commands, releases input, interrupts the model.
+    private func abortTurn(_ reason: TurnState.Abort) async {
+        guard let t = turn else { return }
+        if let existing = t.abort {
+            // A user interrupt or stop outranks a softer reason.
+            guard existing != reason, reason == .stopped || { if case .userInterrupt = reason { true } else { false } }() else { return }
+        }
+        t.abort = reason
+        switch reason {
+        case .userInterrupt, .stopped:
+            await dependencies.executor.abortAll(reason: reason == .stopped ? "stopped" : "user input")
+        default:
+            break
+        }
+        if !t.modelFinished.value { await dependencies.model.interrupt() }
+    }
+
+    private func waitForUser() async -> UserReply {
+        if stopRequested { return .stop }
+        return await withCheckedContinuation { userWait = $0 }
+    }
+
+    private func resolveWait(_ reply: UserReply) {
+        userWait?.resume(returning: reply)
+        userWait = nil
+    }
+
+    // MARK: - Helpers
+
+    private var clock: any TimeSource { dependencies.clock }
+    private var actorCaps: ProviderCapabilities { dependencies.model.capabilities }
+    private func caps(_ role: ModelRole) -> ProviderCapabilities { dependencies.session(for: role).capabilities }
+
+    private func channel(for session: any ModelSession) -> SessionChannel {
+        let id = ObjectIdentifier(session)
+        if let c = channels[id] { return c }
+        let c = SessionChannel(session)
+        channels[id] = c
+        return c
+    }
+
+    private func encodeLatest(maxLongSide: Int) async -> (frame: SentFrame, info: FrameInfo)? {
+        guard let info = dependencies.frames.latest() else { return nil }
+        do {
+            let enc = try await dependencies.frames.encode(info.id, as: settings.encoding, maxLongSide: maxLongSide)
+            await record(.captureToEncoded, from: info.capturedAt, to: enc.encodedAt, turn: turnNumber)
+            let sent = SentFrame(encoded: enc, info: info)
+            sentFrames[info.id] = sent
+            if sentFrames.count > 64, let oldest = sentFrames.keys.min() { sentFrames[oldest] = nil }
+            return (sent, info)
+        } catch {
+            return nil
+        }
+    }
+
+    private func mapper(for id: FrameID) -> CoordinateMapper? {
+        guard let sent = sentFrames[id] else { return nil }
+        return mapper(for: sent)
+    }
+
+    private func mapper(for sent: SentFrame) -> CoordinateMapper {
+        CoordinateMapper(geometry: sent.info.geometry, pictureSize: sent.encoded.pixelSize, space: actorCaps.preferredCoordinates)
+    }
+
+    /// Keeps one receipt per command; fragments of one `type` line share a seq, and a
+    /// failure in any fragment wins over later `ok`s.
+    private func addReceipt(_ r: Receipt, _ t: TurnState) {
+        if let i = t.receipts.firstIndex(where: { $0.seq == r.seq }) {
+            if t.receipts[i].outcome == .ok { t.receipts[i] = r }
+        } else {
+            t.receipts.append(r)
+        }
+        updateContinuation.yield(.receipt(r))
+    }
+
+    private func record(_ stage: LatencyStage, from: MonotonicInstant, to: MonotonicInstant, seq: Int? = nil, turn: Int?) async {
+        latency.record(LatencySample(stage: stage, from: from, to: to, seq: seq, turn: turn))
+    }
+
+    private func audit(_ c: ParsedCommand, verdict: SafetyVerdict?, context: ActionContext?, receipt: Receipt?) async {
+        guard let sink = dependencies.audit else { return }
+        await sink.record(AuditRecord(session: settings.sessionID, command: c, verdict: verdict, context: context, receipt: receipt))
+    }
+}
+
+// MARK: - Internal types
+
+private enum UserReply: Sendable {
+    case answer(String)
+    case confirmed(Bool)
+    case stop
+}
+
+private enum TurnItem: Sendable {
+    case firstToken(MonotonicInstant)
+    case thought(String)
+    case command(ParsedCommand, MonotonicInstant)
+    case error(ModelError)
+    case finished(TokenUsage, StopReason, [ParseIssue])
+}
+
+/// Mutable state of the turn in flight. Only touched on the loop's actor.
+private final class TurnState {
+    enum Abort: Hashable {
+        case userInterrupt(UserInterrupt.Kind)
+        case stale, blocked, declined, question, stopped
+    }
+
+    let number: Int
+    let sentFrame: SentFrame
+    var receipts: [Receipt] = []
+    var abort: Abort?
+    var question: String?
+    var doneSummary: String?
+    var declined = false
+    var approvedConfirmations = 0
+    var approvedSeqs: Set<Int> = []
+    var typedSoFar: [Int: String] = [:]
+    var error: ModelError?
+    var stopReason: StopReason?
+    var inputExecuted = 0
+    var inputOK = 0
+    var lastInputFinishedAt: MonotonicInstant?
+    var frameBeforeLastInput: FrameID?
+    var settledAfterLastInput = true
+    /// Set by the reader once the model's `turnFinished` arrived (no interrupt needed then).
+    let modelFinished = Flag()
+
+    init(number: Int, sentFrame: SentFrame) {
+        self.number = number
+        self.sentFrame = sentFrame
+    }
+}
+
+/// A thread-safe one-way flag.
+private final class Flag: Sendable {
+    private let state = Mutex(false)
+    var value: Bool { state.withLock { $0 } }
+    func set() { state.withLock { $0 = true } }
+}
+
+private struct TurnResult {
+    enum End {
+        case `continue`
+        case done(String)
+        case question(String)
+        case interrupted(UserInterrupt.Kind)
+        case failed(String)
+    }
+
+    var end: End
+    var error: ModelError?
+    var inputExecuted = 0
+    var inputOK = 0
+    var startFrame: FrameID?
 }

@@ -5,43 +5,71 @@
       "provider": "anthropic", "modelID": "claude-sonnet-5-5", "displayName": "Claude Sonnet 5.5",
       "vision": true, "liveVideo": false, "liveAudio": false, "streaming": true,
       "firstTokenMs": 900, "grounding": "A", "recommendedRoles": ["actor"],
-      "cost": "medium", "notes": "Fast actor with strong grounding. Numbers unverified.", "verified": false
+      "cost": "medium", "notes": "Fast actor with strong grounding (provider latency class: Fast). ID verified 2026-12-14; latency and grounding unverified.", "verified": false,
+      "coordinates": "pixels", "maxImageLongSide": 1568
     },
     {
       "provider": "anthropic", "modelID": "claude-haiku-5-5", "displayName": "Claude Haiku 5.5",
       "vision": true, "liveVideo": false, "liveAudio": false, "streaming": true,
       "firstTokenMs": 500, "grounding": "B", "recommendedRoles": ["watcher", "safety"],
-      "cost": "low", "notes": "Cheap, fast classifier. Numbers unverified.", "verified": false
+      "cost": "low", "notes": "Cheap, fast classifier (provider latency class: Fastest). ID verified 2026-12-14; latency and grounding unverified.", "verified": false,
+      "coordinates": "pixels", "maxImageLongSide": 1568
     },
     {
       "provider": "anthropic", "modelID": "claude-opus-5-5", "displayName": "Claude Opus 5.5",
       "vision": true, "liveVideo": false, "liveAudio": false, "streaming": true,
       "firstTokenMs": 2000, "grounding": "A", "recommendedRoles": ["planner"],
-      "cost": "high", "notes": "Strongest planner; too slow to be the actor. Numbers unverified.", "verified": false
+      "cost": "high", "notes": "Strong planner; too slow to be the actor (provider latency class: Moderate). ID verified 2026-12-14; latency unverified.", "verified": false,
+      "coordinates": "pixels", "maxImageLongSide": 1568
     },
     {
-      "provider": "gemini", "modelID": "gemini-live-latest", "displayName": "Gemini Live",
+      "provider": "anthropic", "modelID": "claude-fable-5-2", "displayName": "Claude Fable 5.2",
+      "vision": true, "liveVideo": false, "liveAudio": false, "streaming": true,
+      "firstTokenMs": 2500, "grounding": "A", "recommendedRoles": ["planner"],
+      "cost": "high", "notes": "Most capable Anthropic model, for planning hard tasks (provider latency class: Moderate). ID verified 2026-12-14; latency unverified.", "verified": false,
+      "coordinates": "pixels", "maxImageLongSide": 1568
+    },
+    {
+      "provider": "gemini", "modelID": "gemini-4-live", "displayName": "Gemini 4 Live",
       "vision": true, "liveVideo": true, "liveAudio": true, "streaming": true,
       "firstTokenMs": 700, "grounding": "B", "recommendedRoles": ["actor"],
-      "cost": "medium", "notes": "Realtime video and audio session. Placeholder id: set the current live model id. Numbers unverified.", "verified": false
+      "cost": "medium", "notes": "Realtime video and audio over the Live API (WebSocket) only; Second Hand has no live session yet, so this model cannot run turn by turn. ID verified 2026-12-14; latency unverified.", "verified": false,
+      "coordinates": "norm1000", "liveOnly": true
     },
     {
-      "provider": "gemini", "modelID": "gemini-flash-latest", "displayName": "Gemini Flash",
+      "provider": "gemini", "modelID": "gemini-4-hydrogen", "displayName": "Gemini 4 Hydrogen",
+      "vision": true, "liveVideo": false, "liveAudio": false, "streaming": true,
+      "firstTokenMs": 800, "grounding": "B", "recommendedRoles": ["actor"],
+      "cost": "medium", "notes": "Everyday Gemini model built for speed; turn-based actor through the OpenAI-compatible endpoint. ID verified 2026-12-14; latency and grounding unverified.", "verified": false,
+      "coordinates": "norm1000"
+    },
+    {
+      "provider": "gemini", "modelID": "gemini-3.5-flash-lite", "displayName": "Gemini 3.5 Flash-Lite",
       "vision": true, "liveVideo": false, "liveAudio": false, "streaming": true,
       "firstTokenMs": 500, "grounding": "B", "recommendedRoles": ["watcher", "safety"],
-      "cost": "low", "notes": "Cheap, fast classifier. Numbers unverified.", "verified": false
+      "cost": "low", "notes": "Fastest, cheapest Gemini model; good classifier. ID verified 2026-12-14; latency and grounding unverified.", "verified": false,
+      "coordinates": "norm1000"
     },
     {
-      "provider": "openAI", "modelID": "gpt-5", "displayName": "GPT (vision)",
+      "provider": "openAI", "modelID": "gpt-6.1-terra", "displayName": "GPT-6.1 Terra",
       "vision": true, "liveVideo": false, "liveAudio": false, "streaming": true,
-      "firstTokenMs": 1200, "grounding": "B", "recommendedRoles": ["actor", "planner"],
-      "cost": "medium", "notes": "Placeholder id: set the current vision-capable GPT model. Numbers unverified.", "verified": false
+      "firstTokenMs": 1000, "grounding": "B", "recommendedRoles": ["actor"],
+      "cost": "medium", "notes": "OpenAI's fast, efficient model for visual reasoning. ID verified 2026-12-14; latency and grounding unverified.", "verified": false,
+      "coordinates": "pixels", "maxImageLongSide": 1280
     },
     {
-      "provider": "openAI", "modelID": "gpt-5-mini", "displayName": "GPT mini",
+      "provider": "openAI", "modelID": "gpt-6.3-astra", "displayName": "GPT-6.3 Astra",
+      "vision": true, "liveVideo": false, "liveAudio": false, "streaming": true,
+      "firstTokenMs": 2000, "grounding": "B", "recommendedRoles": ["planner"],
+      "cost": "high", "notes": "OpenAI flagship, for planning. ID verified 2026-12-14; latency unverified.", "verified": false,
+      "coordinates": "pixels", "maxImageLongSide": 1280
+    },
+    {
+      "provider": "openAI", "modelID": "gpt-6-luna", "displayName": "GPT-6 Luna",
       "vision": true, "liveVideo": false, "liveAudio": false, "streaming": true,
       "firstTokenMs": 600, "grounding": "C", "recommendedRoles": ["watcher", "safety"],
-      "cost": "low", "notes": "Placeholder id: set the current mini model. Numbers unverified.", "verified": false
+      "cost": "low", "notes": "OpenAI's most efficient model; classifier. ID verified 2026-12-14; latency and grounding unverified.", "verified": false,
+      "coordinates": "pixels", "maxImageLongSide": 1280
     }
   ],
   "presets": [
@@ -57,27 +85,28 @@
     },
     {
       "id": "gemini-live", "name": "Gemini Live",
-      "summary": "A live Gemini session acts on streamed video and voice; Flash watches.",
+      "summary": "A live Gemini session acts on streamed video and voice; Flash-Lite watches. Needs the live session (not built yet).",
       "setup": {
-        "actor": {"provider": "gemini", "modelID": "gemini-live-latest"},
-        "watcher": {"provider": "gemini", "modelID": "gemini-flash-latest"},
-        "safety": {"provider": "gemini", "modelID": "gemini-flash-latest"}
+        "actor": {"provider": "gemini", "modelID": "gemini-4-live"},
+        "watcher": {"provider": "gemini", "modelID": "gemini-3.5-flash-lite"},
+        "safety": {"provider": "gemini", "modelID": "gemini-3.5-flash-lite"}
       }
     },
     {
       "id": "openai", "name": "OpenAI",
-      "summary": "A vision GPT model acts; a mini model watches and checks safety.",
+      "summary": "Terra acts, Luna watches and checks safety, Astra plans when needed.",
       "setup": {
-        "actor": {"provider": "openAI", "modelID": "gpt-5"},
-        "watcher": {"provider": "openAI", "modelID": "gpt-5-mini"},
-        "safety": {"provider": "openAI", "modelID": "gpt-5-mini"}
+        "actor": {"provider": "openAI", "modelID": "gpt-6.1-terra"},
+        "planner": {"provider": "openAI", "modelID": "gpt-6.3-astra"},
+        "watcher": {"provider": "openAI", "modelID": "gpt-6-luna"},
+        "safety": {"provider": "openAI", "modelID": "gpt-6-luna"}
       }
     },
     {
       "id": "budget", "name": "Budget",
       "summary": "One cheap model does every job.",
       "setup": {
-        "actor": {"provider": "gemini", "modelID": "gemini-flash-latest"}
+        "actor": {"provider": "gemini", "modelID": "gemini-3.5-flash-lite"}
       },
       "warning": "May be slow or inaccurate."
     }

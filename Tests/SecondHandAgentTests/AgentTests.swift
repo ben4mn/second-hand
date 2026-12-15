@@ -58,13 +58,18 @@ import Testing
 }
 
 @Test func latencyPercentiles() async {
-    let r = LatencyRecorder()
+    let r = AgentLatency()
     for ms in [10, 20, 30, 40, 100] {
-        await r.record(LatencySample(stage: .commandToExecuted, nanoseconds: UInt64(ms) * 1_000_000))
+        r.record(LatencySample(stage: .commandToExecuted, nanoseconds: UInt64(ms) * 1_000_000))
     }
-    #expect(await r.percentile(50, of: .commandToExecuted) == 30)
-    #expect(await r.percentile(95, of: .commandToExecuted) == 100)
-    #expect(await r.percentile(50, of: .actionToSettle) == nil)
+    #expect(r.percentile(50, of: .commandToExecuted) == 30)
+    #expect(r.percentile(95, of: .commandToExecuted) == 100)
+    #expect(r.percentile(50, of: .actionToSettle) == nil)
+    #expect(r.recorder.summary("commandToExecuted")?.count == 5, "backed by Core's LatencyRecorder")
+    #expect(r.all().count == 5)
+    #expect(AgentLatency.percentile(50, [3, 1, 2]) == 2)
+    r.reset()
+    #expect(r.all().isEmpty && r.recorder.stageNames.isEmpty)
     let s = LatencySample(stage: .captureToEncoded, from: MonotonicInstant(nanoseconds: 5), to: MonotonicInstant(nanoseconds: 2))
     #expect(s.nanoseconds == 0)
 }

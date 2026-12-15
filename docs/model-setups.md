@@ -25,7 +25,11 @@ which job it does. Where each role runs and what it costs: docs/agent-loop.md.
 `ModelCatalog` = `models` + `presets`, JSON. Model entry fields: `provider`,
 `modelID`, `displayName`, `vision`, `liveVideo`, `liveAudio`, `streaming`,
 `firstTokenMs` (typical, nullable), `grounding` (`A`/`B`/`C`, nullable),
-`recommendedRoles`, `cost` (`low`/`medium`/`high`), `notes`, `verified`.
+`recommendedRoles`, `cost` (`low`/`medium`/`high`), `notes`, `verified`, and
+optional `coordinates` (`pixels`/`norm1000`, the space the model clicks in best),
+`maxImageLongSide` (largest picture side worth sending) and `liveOnly` (reachable
+only through a realtime session). The provider factory uses `coordinates` and
+`maxImageLongSide` over the provider defaults.
 
 **Every number is unverified** (`verified: false`) until SecondHandBench measures
 it; the bench will update the bundled file.
@@ -46,12 +50,40 @@ must say so (do not silently fall back).
 | Preset | Actor | Watcher / safety | Planner | Note |
 |---|---|---|---|---|
 | Anthropic Fast | `claude-sonnet-5-5` | `claude-haiku-5-5` | `claude-opus-5-5` | Default recommendation. |
-| Gemini Live | `gemini-live-latest` (placeholder) | `gemini-flash-latest` | (actor) | Live video + audio. |
-| OpenAI | `gpt-5` (placeholder) | `gpt-5-mini` (placeholder) | (actor) | |
-| Budget | `gemini-flash-latest` for every role | | | Flagged "may be slow or inaccurate". |
+| Gemini Live | `gemini-4-live` | `gemini-3.5-flash-lite` | (actor) | Live API only (`liveOnly`); needs the live session, not built yet. |
+| OpenAI | `gpt-6.1-terra` | `gpt-6-luna` | `gpt-6.3-astra` | |
+| Budget | `gemini-3.5-flash-lite` for every role | | | Flagged "may be slow or inaccurate". |
 
-Placeholder ids must be replaced with the providers' current ids (override file or
-catalog PR) before release.
+Also in the catalog: `claude-fable-5-2` (planner, high cost) and `gemini-4-hydrogen`
+(turn-based Gemini actor while the live session does not exist).
+
+### Model IDs and sources (checked 2026-12-14)
+
+The IDs below were read from each provider's current model list. **Latency
+(`firstTokenMs`) and grounding tiers are estimates, not measurements**: every entry
+stays `verified: false` until the readiness check or SecondHandBench measures it.
+Provider latency classes (Fast, Fastest, Moderate) are quoted in the notes.
+
+| Provider | IDs | Source |
+|---|---|---|
+| Anthropic | `claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5` (all vision) | https://platform.claude.com/docs/en/about-claude/models/overview |
+| OpenAI | `gpt-6.3-astra` (flagship), `gpt-6.2-sol`, `gpt-6.1-terra` (fast, visual reasoning), `gpt-6-luna` (most efficient); all text + image, Responses API | https://developers.openai.com/api/docs/models |
+| Gemini | `gemini-4-carbon`, `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-4-live` (Live API, WebSocket only), `gemini-3.8-flash`, `gemini-3.5-flash-lite` | https://aistudio.google.com/docs/models |
+
+API details the clients follow:
+
+- Anthropic Messages streaming, `anthropic-version: 2026-10-21`, `output_config.effort`,
+  `cache_control` breakpoints: https://platform.claude.com/docs/en/api/versioning,
+  https://platform.claude.com/docs/en/build-with-claude/streaming,
+  https://platform.claude.com/docs/en/build-with-claude/effort,
+  https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+- OpenAI Responses streaming events and prompt caching:
+  https://developers.openai.com/api/docs/guides/streaming-responses,
+  https://developers.openai.com/api/docs/guides/prompt-caching
+- Gemini runs through its OpenAI-compatible endpoint
+  (`https://generativelanguage.googleapis.com/v1beta/openai/`, Bearer key, streaming,
+  `image_url` data URIs): https://aistudio.google.com/docs/openai. A native Gemini
+  client and the Live API session are later work.
 
 ## Readiness grade
 

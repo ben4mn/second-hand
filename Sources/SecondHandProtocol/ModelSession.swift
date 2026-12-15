@@ -132,13 +132,19 @@ public struct AudioChunk: Hashable, Sendable {
 
 /// Token accounting for one turn.
 public struct TokenUsage: Hashable, Sendable {
+    /// Input tokens as the provider reports them (Anthropic: tokens after the last
+    /// cache breakpoint; OpenAI: all input tokens, cached ones included).
     public var inputTokens: Int
     public var outputTokens: Int
+    /// Input tokens read from the prompt cache.
     public var cachedInputTokens: Int
-    public init(inputTokens: Int = 0, outputTokens: Int = 0, cachedInputTokens: Int = 0) {
+    /// Input tokens written to the prompt cache (0 when the provider does not say).
+    public var cacheWriteInputTokens: Int
+    public init(inputTokens: Int = 0, outputTokens: Int = 0, cachedInputTokens: Int = 0, cacheWriteInputTokens: Int = 0) {
         self.inputTokens = inputTokens
         self.outputTokens = outputTokens
         self.cachedInputTokens = cachedInputTokens
+        self.cacheWriteInputTokens = cacheWriteInputTokens
     }
 }
 

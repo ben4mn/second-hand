@@ -125,12 +125,13 @@ and `jpegRepresentation` / `pngRepresentation` writes sRGB in one pass; the outp
 the only full-size allocation. Measured JPEG q0.8 on Apple M4: 1022x664 1.7-2.1 ms,
 1280x800 2.2-2.3 ms, 2880x1800 -> 1280x800 2.5 ms.
 
-## Latency utilities (`SecondHandBench.LatencyRecorder`)
+## Latency utilities (`LatencyRecorder`, in SecondHandCore)
 
 Named stages (strings), a rolling window of 512 samples per stage, nearest-rank
 p50/p90/p99 plus min/mean/max, `time { }` helpers and `exportJSON()`. Synchronous and
-lock-based, safe on hot paths. (Distinct from the agent's `LatencyStage`-keyed actor
-in `SecondHandAgent`; the agent can feed this one with `stage.rawValue`.)
+lock-based, safe on hot paths. It lives in SecondHandCore (SecondHandBench keeps a
+typealias) so the agent records its `LatencyStage`s into the same type, keyed by
+`stage.rawValue`.
 
 ## Tests
 

@@ -94,10 +94,13 @@ Each role gets its own `ModelSession` with `SessionConfig.role` set.
 | `sendToFirstToken` | `model.send` called → first `actionText`/`textDelta` |
 | `firstTokenToFirstCommand` | first token → first `ParsedCommand` out of the parser |
 | `commandToExecuted` | command parsed → its `Receipt.finishedAt` |
-| `actionToSettle` | receipt `finishedAt` → `waitForSettle` returns |
+| `actionToSettle` | receipt `finishedAt` → `waitForSettle` returns (after a `wait-change` or the turn's last input) |
+| `turnTotal` | turn start (before encoding) → ready for the next turn (after the settle) |
 
-`LatencyRecorder` stores samples (monotonic ns) and gives nearest-rank
-percentiles; SecondHandBench reports p50/p95 per stage. Frame → first command
+`AgentLoop.latency` (`AgentLatency`) records each stage into Core's
+`LatencyRecorder` (keyed by `stage.rawValue`, nearest-rank percentiles, the same
+type SecondHandBench uses) and keeps the command and turn of every sample;
+`exportJSON(metadata:)` writes the summaries plus samples. Frame → first command
 (the readiness headline) is `captureToEncoded + encode→send + sendToFirstToken +
 firstTokenToFirstCommand`.
 

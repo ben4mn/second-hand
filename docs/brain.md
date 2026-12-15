@@ -1,0 +1,196 @@
+# Brain: providers, agent loop, safety
+
+Phase 4. Code: `Sources/SecondHandProviders`, `Sources/SecondHandAgent`,
+`Sources/SecondHandSafety`. The loop's contract and state machine are in
+docs/agent-loop.md; the command language in docs/action-language.md; models and
+grading in docs/model-setups.md.
+
+## Providers (`SecondHandProviders`)
+
+Three turn-based clients implement `ModelSession` on plain `URLSession` (no
+third-party code):
+
+| Client | API | Used for |
+|---|---|---|
+| `AnthropicSession` | Messages, `stream: true` | Anthropic models |
+| `OpenAIResponsesSession` | Responses, `stream: true` | OpenAI models |
+| `OpenAICompatibleSession` | `/v1/chat/completions`, `stream: true` | Gemini (OpenAI-compatible endpoint), OpenRouter, Ollama, LM Studio, vLLM |
+
+They share one core (`SessionCore`): key lookup at `start`, one turn at a time,
+history, retries, redaction and the event stream. Each provider only adds a wire
+adapter (request JSON) and a decoder (SSE events to text, reasoning, usage, stop,
+error).
+
+- **Streaming.** `SSEParser` is a byte-level WHATWG event-stream parser (CR, LF,
+  CRLF, BOM, comments, multi-line `data`, `id`, `retry`, lenient flush at EOF).
+  Output text is emitted as `actionText` the moment it arrives; reasoning text as
+  `textDelta`.
+- **Pictures.** Frames go inline as base64 (Anthropic `image` blocks, OpenAI
+  `input_image` / `image_url` data URIs) with a `Frame N (WxH pixels):` label.
+  History keeps the newest `maxHistoryImages` (2) earlier pictures; older ones are
+  replaced by `Frame N (picture no longer shown).` in batches, so the cached prefix
+  changes rarely. History is trimmed to half once it passes `maxHistoryTurns`.
+  Watcher and safety sessions are stateless (no history).
+- **Prompt caching.** Request JSON is built with sorted keys so the prefix is
+  byte-stable. Anthropic: `cache_control` on the system prompt and on the last block
+  of the newest user message (2 of the 4 allowed breakpoints). OpenAI: automatic
+  prefix caching with a stable `prompt_cache_key` per role and system prompt;
+  explicit breakpoints are opt-in. Cache reads and writes are reported in
+  `TokenUsage.cachedInputTokens` / `cacheWriteInputTokens`.
+- **Retries.** 408, 429, 5xx (including Anthropic 529 overloaded) and network
+  errors are retried before the stream starts: exponential backoff from 0.5 s,
+  capped at 8 s, honoring `retry-after`, up to 3 retries. A stream that fails after
+  it started ends the turn with a retryable `ModelError`; the agent loop decides
+  whether to resend.
+- **Interrupt.** `interrupt()` cancels the HTTP task and emits
+  `turnFinished(.interrupted)` at once; the partial reply stays in history.
+- **Connections.** One ephemeral `URLSession` per client (HTTP/2 reuse). `start`
+  sends a HEAD to the API host to open the connection early (`prewarm`).
+- **Keys.** Read from the Keychain by account (`KeychainKeyResolver`) at `start`,
+  kept in memory only for the session. Keys are never logged; every error message
+  passes through `Redactor` (the key itself plus `sk-…`, `AIza…`, bearer tokens and
+  key headers become `[redacted]`).
+- **Coordinates.** `ProviderSessionFactory` sets each session's coordinate space and
+  picture size from the catalog entry (`coordinates`, `maxImageLongSide`), falling
+  back to the provider default (Anthropic and OpenAI: pixels; Gemini: norm1000).
+  `liveOnly` models (Gemini Live) are refused until a live session exists.
+
+## Agent loop (`SecondHandAgent`)
+
+One `AgentLoop` actor per task. Each turn:
+
+1. Encode the **latest** frame at the actor's picture size (older frames may have
+   lost their pixels).
+2. Send it with the instruction, receipts of the last turn and notes (interrupts,
+   answers, confirmations, parse issues, watcher and planner notes).
+3. Feed streamed text into `ActionStreamParser`; run each command as soon as its line
+   is complete, while the model is still writing.
+4. Before each pointer command, check that the area near its target has not changed
+   since the frame it was written for; if it has, drop it (`stale` receipt) and cut
+   the turn short.
+5. `wait-change` waits for the screen to change and settle (120 ms quiet) instead
+   of sleeping.
+6. After the turn, if input ran, wait briefly (600 ms) for a change and then for it
+   to settle (1.5 s total cap); the next turn starts as soon as the screen is quiet.
+
+### Roles
+
+All roles are `ModelSession`s. A role the setup leaves unset falls back to the
+actor's session; `SessionChannel` serializes calls so a fallback call waits for
+the actor's turn to end.
+
+- **Watcher**: verifies `done` from a fresh frame (YES/NO; NO adds a note and the task
+  continues, at most `maxDoneRejections` times), and classifies stalls after
+  `stallTurns` turns without input (PROGRESSING / STUCK / BLOCKED).
+- **Safety**: reviews commands the local policy flags with `confirm`. It can BLOCK;
+  it can only ALLOW without asking the user if `safetyModelMayAutoApprove` is on
+  (off by default). Otherwise the user confirms.
+- **Planner** (optional): a first plan, and a new plan after
+  `failedTurnsBeforePlanning` (2) consecutive failed turns or a STUCK stall.
+
+Role calls have a timeout (`roleTimeoutMs`, 10 s) and never block the loop for
+longer.
+
+### User interrupts
+
+The executor reports user input. The loop aborts the turn, interrupts the model,
+releases everything held (`abortAll`) and pauses; `resume(note:)` continues with an
+`userInterrupted` note. Escape twice stops the task, also while waiting for a
+confirmation or an answer.
+
+### Readiness gate
+
+`run(task:readiness:runAnyway:)` refuses to start a grade F setup unless
+`runAnyway` is true (the UI's "Run anyway"). Grade C starts with a warning
+(`AgentReadiness.decide`). `ReadinessCheckRunner` runs proving-ground probes
+against a started actor session and produces a `ReadinessCheckResult` (first-token
+and frame-to-first-command p50, grounding hits, basic failures).
+
+### Latency
+
+`AgentLoop.latency` records six stages per turn into Core's `LatencyRecorder`:
+`captureToEncoded`, `sendToFirstToken`, `firstTokenToFirstCommand`,
+`commandToExecuted`, `actionToSettle`, `turnTotal`. `exportJSON(metadata:)` writes
+the per-stage summaries plus every sample with its command and turn.
+
+### Classic mode (the baseline)
+
+`AgentSettings.mode = .classic` is the honest comparison: the **same** models,
+prompts and picture sizes, but it waits for the whole reply, then runs the
+commands, treats `wait-change` as a fixed 1 s pause, and pauses 1 s after the turn
+before taking a fresh screenshot. Only the pacing differs.
+
+Speed proof (unit test, virtual clock, 700 ms first token, 100 ms per line, screen
+reacts in 50 ms and animates 150 ms): a 5-step task (open Spotlight, type "Notes",
+Return, new note, type text) then `done`.
+
+| Script | Streaming + settle | Classic | Ratio |
+|---|---|---|---|
+| Commands chained in one turn | 3.26 s | 7.46 s | 2.29x |
+| One action per turn | 6.02 s | 9.82 s | 1.63x |
+
+These are simulated timings that show the pacing difference, not measurements
+against real models.
+
+## Safety (`SecondHandSafety`)
+
+`DefaultSafetyPolicy` (pure, no I/O):
+
+- **Blocks** all input into Keychain Access, Passwords, 1Password, Bitwarden,
+  Dashlane, LastPass, Terminal, iTerm2, Warp, Ghostty, kitty and WezTerm, and into
+  the privacy and security panes of System Settings.
+- **Blocks** typing into secure text fields (`ActionContext.targetIsSecureTextField`
+  or an `AXSecureTextField` role). Shortcuts and clicks there are allowed.
+- **Confirms** clicks, Return and Space on a control whose title says send, delete,
+  remove, erase, pay, buy, purchase, post, publish, submit order, transfer and
+  similar (case- and diacritic-insensitive, whole words, with German, French,
+  Spanish, Italian, Dutch, Portuguese, Japanese, Chinese, Korean and Russian
+  equivalents).
+- **Confirms** typing text that looks like a credential (API key shapes, private
+  keys, JWTs, `password: …`, mixed-class password-like tokens).
+- `release` is always allowed.
+
+Streamed typing is reviewed per line: the first fragment that needs confirmation
+asks once for the whole line.
+
+`ExecutionGate` wraps a policy for Hands' optional `InputGate` (a last check with a
+fresh context right before events are posted). It passes only hard blocks, since
+confirmations were already answered. The app wires it:
+
+```swift
+let gate = ExecutionGate(policy: DefaultSafetyPolicy())
+InputExecutor(..., gate: { command, context in
+    switch gate.check(command, context: context) {
+    case .block(let reason): .block(reason: reason)
+    default: .allow
+    }
+})
+```
+
+**Audit log.** `AuditLog` appends one JSON line per input command (command, frame,
+policy verdict, target app/title/role, receipt, duration) to
+`~/Library/Application Support/SecondHand/Audit/audit-YYYY-MM-DD.jsonl`, file mode
+0600. Credential-looking typed text is written as `[redacted]`. Write failures are
+counted, never thrown into the loop.
+
+## Contract changes (additive)
+
+- `TokenUsage.cacheWriteInputTokens` (default 0).
+- `CatalogModel.coordinates`, `maxImageLongSide`, `liveOnly` (optional, default nil).
+- `LatencyRecorder` moved from SecondHandBench to SecondHandCore so the agent can use
+  it (AGENTS.md forbids Agent → Bench); Bench keeps typealiases.
+
+## Tests
+
+- SSE fuzz: every fixture parsed with 200 random byte-level chunkings and every
+  single split point must equal the one-shot parse; random garbage never crashes.
+- Providers: a `URLProtocol` stub asserts exact request JSON (model, images,
+  `cache_control` placement, headers, no key in errors), replays fixtures, 429 with
+  `retry-after`, 5xx give-up, mid-stream overload, mid-stream cancel.
+- Agent: virtual clock and fakes (`VirtualModel`, `VirtualScreen`, `VirtualHands`)
+  cover streaming execution, stale drops, settle pacing, classic timing, interrupts,
+  watcher, safety confirm flows, planner, role fallback, retries, readiness, latency
+  JSON and the speed proof.
+- Live tests run one tiny call per provider when `ANTHROPIC_API_KEY`,
+  `OPENAI_API_KEY`, `GEMINI_API_KEY` or `SH_OPENAI_COMPAT_BASE_URL` (+
+  `SH_OPENAI_COMPAT_MODEL`) is set, and are skipped otherwise.

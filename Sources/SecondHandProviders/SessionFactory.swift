@@ -74,6 +74,7 @@ public struct ProviderSessionFactory: Sendable {
         var sessionOptions = sessionOptions
         if let m = catalog.model(choice) {
             sessionOptions.extraBody.merge(m.extraParams ?? [:]) { _, model in model }
+            sessionOptions.turnReminder = m.turnReminder ?? sessionOptions.turnReminder
         }
         sessionOptions.imageResize = caps.modelImageResize
         switch choice.provider {

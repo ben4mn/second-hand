@@ -41,6 +41,9 @@ optional:
 - `extraParams`: extra top-level request parameters merged into every request
   (they override the client's), e.g. `{"reasoning_effort": "none"}` for Gemma 4 on
   Ollama, which otherwise spends its budget thinking and returns nothing.
+- `turnReminder`: text added to the end of the newest actor turn (not kept in
+  history, chat-completions servers only). Holo-3.1 9B needs it: with the system
+  prompt alone it answers with prose or JSON instead of commands.
 
 The provider factory uses these over the provider defaults.
 

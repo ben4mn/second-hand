@@ -210,7 +210,11 @@
       "notes": "Local actor: first command p50 0.90 s, 100% grounding at 1280 px (98% and 0.53 s at 768 px), watcher 98%. 6.1 GB VRAM. Answers in 0-1000. Measured 2026-12-14 (Ollama 0.40.15, RTX 3080, synthetic set, n=40; see docs/benchmarks/local-models-2026-12-14.md).",
       "verified": true,
       "coordinateSpace": "norm1000",
-      "maxImageLongSide": 1280
+      "maxImageLongSide": 1280,
+      "extraParams": {
+        "temperature": 0
+      },
+      "turnReminder": "Reply only with command lines in the form:\nclick <x>,<y>\ntype \"<text>\"\nkey <combo>\nwait-change\ndone \"<summary>\"\nTake coordinates from the newest picture. Use done only when every part of the task is visibly finished. No JSON and no prose. Next commands:"
     },
     {
       "provider": "openAICompatible",

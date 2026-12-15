@@ -40,6 +40,8 @@ struct RequestContext {
     var promptCaching: Bool
     var extraBody: [String: JSONValue] = [:]
     var imageResize: ImageResizeRule?
+    /// Added after the newest turn's parts (nil for none).
+    var turnReminder: String?
 
     /// `body` with the catalog's extra parameters merged in, as JSON.
     func encode(_ body: [String: Any]) throws -> Data {
@@ -76,11 +78,15 @@ public struct SessionOptions: Hashable, Sendable {
     /// The model's server resizes pictures (`resizedPixels` models): frame labels
     /// state the size the model sees, so its pixel answers match the label.
     public var imageResize: ImageResizeRule?
+    /// The catalog's `turnReminder`; sent with actor turns on chat-completions servers.
+    public var turnReminder: String?
 
     public init(maxHistoryImages: Int = 2, maxHistoryTurns: Int = 30, promptCaching: Bool = true,
                 defaultMaxOutputTokens: Int = 4096, classifierMaxOutputTokens: Int = 1024,
-                extraBody: [String: JSONValue] = [:], imageResize: ImageResizeRule? = nil) {
+                extraBody: [String: JSONValue] = [:], imageResize: ImageResizeRule? = nil,
+                turnReminder: String? = nil) {
         self.extraBody = extraBody
+        self.turnReminder = turnReminder
         self.imageResize = imageResize
         self.maxHistoryImages = maxHistoryImages
         self.maxHistoryTurns = maxHistoryTurns
@@ -147,7 +153,8 @@ actor SessionCore {
         let stateful = config.role == .actor || config.role == .planner
         let ctx = RequestContext(config: config, key: key, history: stateful ? history : [], input: input,
                                  stateful: stateful, promptCaching: options.promptCaching, extraBody: options.extraBody,
-                                 imageResize: options.imageResize)
+                                 imageResize: options.imageResize,
+                                 turnReminder: config.role == .actor ? options.turnReminder : nil)
         let request: URLRequest
         do { request = try wire.makeRequest(ctx) } catch let e as ModelError { throw e } catch {
             throw ModelError(kind: .invalidRequest, message: Redactor.redact("Could not build the request: \(error)", secrets: secrets))

@@ -88,7 +88,9 @@ struct OpenAICompatibleWire: WireAdapter {
             messages.append(["role": "user", "content": content(TurnRenderer.parts(h.input, includeImages: h.includeImages, space: space, resize: ctx.imageResize))])
             messages.append(["role": "assistant", "content": h.output])
         }
-        messages.append(["role": "user", "content": content(TurnRenderer.parts(ctx.input, includeImages: true, space: space, resize: ctx.imageResize))])
+        var current = TurnRenderer.parts(ctx.input, includeImages: true, space: space, resize: ctx.imageResize)
+        if let r = ctx.turnReminder { current.append(.text(r)) }
+        messages.append(["role": "user", "content": content(current)])
         var body: [String: Any] = [
             "model": ctx.config.modelID,
             "stream": true,

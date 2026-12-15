@@ -29,18 +29,21 @@ public struct ReadinessBanner: Hashable, Sendable {
     /// A better preset to switch to.
     public var recommendation: CatalogPreset?
     public var basis: String
+    /// The actor's speed or accuracy was never measured: show "untested" beside the grade.
+    public var untested: Bool
 
     public var allowsRunAnyway: Bool { style == .blocked }
 
     public init(_ r: SetupReadiness, catalog: ModelCatalog, measuredAt: Date? = nil) {
         grade = r.grade
+        untested = r.untested
         switch r.grade {
         case .A, .B:
             style = .none
             title = r.grade == .A ? "Ready" : "Ready, a little slower"
         case .C:
             style = .caution
-            title = "This setup may be slow or miss clicks"
+            title = r.untested ? "Untested setup: it may be slow or miss clicks" : "This setup may be slow or miss clicks"
         case .F:
             style = .blocked
             title = "This setup cannot drive the screen well"
@@ -74,6 +77,8 @@ public struct PresetOption: Hashable, Sendable, Identifiable {
     public var summary: String
     public var warning: String?
     public var grade: ReadinessGrade
+    /// Never measured here; the grade is capped at C until it is.
+    public var untested: Bool
     /// False when the preset needs something this build lacks (a live session).
     public var runnable: Bool
 }
@@ -90,9 +95,10 @@ public struct ModelOption: Hashable, Sendable, Identifiable {
 public enum SetupPicker {
     /// Catalog presets in catalog order; unrunnable ones last.
     public static func presets(_ catalog: ModelCatalog) -> [PresetOption] {
-        let all = catalog.presets.map { p in
-            PresetOption(id: p.id, name: p.name, summary: p.summary, warning: p.warning,
-                         grade: SetupGrader.grade(p.setup, catalog: catalog).grade,
+        let all = catalog.presets.map { p -> PresetOption in
+            let graded = SetupGrader.grade(preset: p, catalog: catalog)
+            return PresetOption(id: p.id, name: p.name, summary: p.summary, warning: p.warning,
+                         grade: graded.grade, untested: graded.untested,
                          runnable: RuntimeCatalog.isRunnable(p, catalog: catalog))
         }
         return all.filter(\.runnable) + all.filter { !$0.runnable }

@@ -71,7 +71,7 @@ struct SetupPane: View {
 
             Section("Readiness") {
                 HStack(alignment: .firstTextBaseline) {
-                    GradeBadge(grade: model.banner.grade)
+                    GradeBadge(grade: model.banner.grade, untested: model.banner.untested)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(model.banner.title).font(.headline)
                         Text(model.banner.basis).font(.caption).foregroundStyle(.secondary)
@@ -136,7 +136,7 @@ private struct PresetRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(option.name).font(.body.weight(.medium))
-                        GradeBadge(grade: option.grade)
+                        GradeBadge(grade: option.grade, untested: option.untested)
                         if !option.runnable {
                             Text("Coming later").font(.caption2).padding(.horizontal, 5).padding(.vertical, 1)
                                 .background(.quaternary, in: Capsule())

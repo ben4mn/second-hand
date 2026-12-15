@@ -44,8 +44,11 @@ optional:
 
 The provider factory uses these over the provider defaults.
 
-**Every number is unverified** (`verified: false`) until SecondHandBench measures
-it; the bench will update the bundled file.
+**Every cloud number is unverified** (`verified: false`) until SecondHandBench measures
+it; the bench will update the bundled file. Model IDs and display names are a
+separate matter: see "Model ID sources".
+
+Preset field `weak` (optional bool): flagged as weak; graded at most C until measured.
 
 Model ids live only in this data and in user settings, never in logic.
 
@@ -68,7 +71,7 @@ must say so (do not silently fall back).
 | Budget | `gemini-3.5-flash-lite` for every role | | | Flagged "may be slow or inaccurate". |
 
 | Local (Ollama) | `Holo-3.1-9B` | `gemma4:e4b` | (actor) | Measured. About 11 GB VRAM for both; on a 10 GB card use Holo-3.1-9B as watcher too. |
-| Local Budget (Ollama) | `Holo-3.1-4B` for every role | | | Measured. About 4 GB VRAM. |
+| Local Budget (Ollama) | `Holo-3.1-4B` for every role | | | Experimental, capped at C. About 4 GB VRAM. |
 
 Also in the catalog: `claude-fable-5-2` (planner, high cost) and `gemini-4-hydrogen`
 (turn-based Gemini actor while the live session does not exist).
@@ -79,12 +82,15 @@ Also in the catalog: `claude-fable-5-2` (planner, high cost) and `gemini-4-hydro
 SH_LIVE_RUNS=5`: a fresh session per call, the action-language prompt, one 640x400
 synthetic picture with a blue OK button, `effort: low`, from a home connection.
 
+Isolated test, not real tasks. On real tasks in the test VM, Anthropic Fast measured
+frame → first command p50 0.89 s and p90 2.05 s (n=78 turns, 20 runs, all passed).
+
 | Model | First token p50 | First command p50 | Hits |
 |---|---|---|---|
 | `claude-sonnet-5-5` | 502 ms | 580 ms | 5/5 |
 | `claude-haiku-5-5` | 505 ms | 511 ms | 5/5 |
 
-Five calls on one easy target: this sets `firstTokenMs`, not the grounding tier, and
+Five calls on one easy target (isolated): this sets `firstTokenMs`, not the grounding tier, and
 the entries stay `verified: false` until the proving ground measures grounding.
 
 ### Local models (measured 2026-12-14)
@@ -159,8 +165,38 @@ basis, recommendedPresetID}`. Grade = worst cap among the warnings (A if none).
 
 Estimated frame → first command = `firstTokenMs` + 300 ms overhead; estimated
 grounding = tier A → 90%, B → 75%, C → 0%. Graded with the thresholds below.
-Actor with no numbers → C ("run the readiness check"). Unverified numbers add an
-info note.
+Actor with no numbers → C ("run the readiness check").
+
+**End-to-end evidence decides the preset grade.** A preset may carry
+`taskResults: {suite, passed, total, date, firstCommandP50Ms?}`: how many real test
+tasks the whole setup passed (Proving Ground, in the test VM) and the frame → first
+command p50 over those runs. It belongs to the preset because it depends on every
+role together. Rules, applied by `SetupGrader.grade(preset:)`:
+
+| Evidence | Grade |
+|---|---|
+| Pass rate under 75% | C, reason "Passed N of M test tasks" |
+| 75% to under 90% | B at most |
+| 90% or more **and** measured first-command p50 under 1.5 s | A allowed |
+| 90% or more, latency unknown or over the limit | B (or C past 3 s) |
+| No task results, actor's latency and grounding both measured (`verified: true`) | B at most |
+| No task results, actor not measured | C, shown as "untested" |
+| `weak: true` | C, always |
+
+A readiness check (a user's own run) measures speed and clicks, not tasks. It can
+lift "untested" to B at most, and it cannot override failing task results. A bare
+setup (an edited preset, no preset at all) has no place to keep task results and is
+graded on catalog or measured numbers alone.
+
+Current evidence (update when a suite is rerun): Anthropic Fast 20 of 20, 2026-12-14,
+first command p50 0.89 s, p90 2.05 s (n=78 turns, 20 runs, about $0.50 total) → A.
+Local (Holo-3.1 9B) 0 of 10, 2026-12-14 (a rerun with a format fix is in progress)
+→ C, flagged experimental. Local Budget is marked `weak` (C), because the larger Holo model failed the tasks. OpenAI, Gemini Live: no task results.
+Budget: weak → C. The Local models' own numbers are real
+(`docs/benchmarks/local-models-2026-12-14.json`: Holo-3.1 9B first command p50
+0.90 s, 100% grounding at 1280 px on the synthetic set; Holo-3.1 4B 0.57 s,
+97.5%), and a test checks that, but a synthetic grounding set does not show a model
+can finish a task.
 
 ### Measured (readiness check, after Phase 3/4)
 
@@ -187,4 +223,30 @@ A result replaces the catalog estimate (hard rules still apply).
   explicitly.
 - All warnings listed under the grade; info notes in secondary text.
 - A "Run readiness check" button whenever the basis is "estimated" or the setup changed.
+- "untested" beside the grade whenever the actor was never measured and the preset has no task results.
 - Preset warnings (e.g. Budget's "may be slow or inaccurate") shown on the preset itself.
+
+## Model ID sources
+
+OpenAI and Gemini IDs and display names were checked against the providers' own
+model pages, accessed 2026-12-14. A model is kept only if its ID appears there.
+These checks confirm that the IDs exist and what the provider says each model is
+for; they do not measure latency or click accuracy.
+
+| Provider | ID | Display name | Source |
+|---|---|---|---|
+| OpenAI | `gpt-6.1-terra` | GPT-6.1 Terra | https://developers.openai.com/api/docs/models/gpt-6.1-terra |
+| OpenAI | `gpt-6.3-astra` | GPT-6.3 Astra | https://developers.openai.com/api/docs/models/gpt-6.3-astra |
+| OpenAI | `gpt-6-luna` | GPT-6 Luna | https://developers.openai.com/api/docs/models/gpt-6-luna |
+| Gemini | `gemini-4-live` | Gemini 4 Live | https://aistudio.google.com/docs/models/gemini-4-live |
+| Gemini | `gemini-4-hydrogen` | Gemini 4 Hydrogen | https://aistudio.google.com/docs/models/gemini-4-hydrogen |
+| Gemini | `gemini-3.5-flash-lite` | Gemini 3.5 Flash-Lite | https://aistudio.google.com/docs/models/gemini-3.5-flash-lite |
+
+Index pages: https://developers.openai.com/api/docs/models (platform.openai.com/docs/models
+redirects there) and https://aistudio.google.com/docs/models (ai.google.dev/gemini-api/docs/models
+redirects there). All six IDs are listed; none changed. Description corrections:
+Gemini 4 Hydrogen is a general-purpose model for everyday coding and agentic
+workflows (not "built for speed"); Gemini 3.5 Flash-Lite is a low-latency,
+cost-effective model for high-volume subagent work; Gemini 4 Live runs on the
+Live API. Anthropic IDs and local Ollama entries were verified earlier and are
+unchanged.

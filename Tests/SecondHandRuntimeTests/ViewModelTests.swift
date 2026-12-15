@@ -152,7 +152,7 @@ import Testing
     #expect(s.measured(for: ModelSetup(actor: TestCatalog.slow))?.frameToFirstCommandP50Ms == 800)
     let r = s.readiness(catalog: TestCatalog.catalog)
     #expect(r.basis == .measured)
-    #expect(r.grade == .A, "a good measurement beats the catalog estimate")
+    #expect(r.grade == .B, "a good check beats the catalog estimate, but without task results it reaches B at most")
     for i in 0..<30 { s.record(result(ModelSetup(actor: ModelChoice(provider: .openAI, modelID: "m\(i)")), 1)) }
     #expect(s.measuredChecks.count == 20)
 }

@@ -133,7 +133,9 @@ Return, new note, type text) then `done`.
 | One action per turn | 6.02 s | 9.82 s | 1.63x |
 
 These are simulated timings that show the pacing difference, not measurements
-against real models.
+against real models. In matched real runs (form, grounding and wait-load tasks, two
+seeds each) streaming took 62.7 s in total against 68.2 s for classic, about 8% less
+time, with only six runs per mode; the 2.29x above is the simulated figure.
 
 ## Safety (`SecondHandSafety`)
 

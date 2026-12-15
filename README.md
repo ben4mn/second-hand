@@ -35,16 +35,16 @@ More in [docs/brain.md](docs/brain.md#safety-secondhandsafety).
 
 Second Hand does the looking and the clicking. The thinking comes from a model you choose, with your own key or on your own hardware. A weak or slow model makes the whole thing feel broken, so the app grades your setup and warns you when it falls short.
 
-| Preset | Models | First action | Notes |
-|---|---|---|---|
-| Anthropic Fast | Claude Sonnet 5.5 acts, Haiku 5.5 watches and checks safety, Opus 5.5 plans | 0.58 s (Sonnet 5.5), 0.51 s (Haiku 5.5) | The default recommendation. Measured with five calls from a home connection. |
-| OpenAI | GPT-6.1 Terra acts, GPT-6 Luna watches | Not measured yet | |
-| Gemini | Gemini 4 Hydrogen acts turn by turn, Gemini 3.5 Flash-Lite watches and checks safety | Not measured yet | The realtime Gemini Live session is not built. |
-| Local (Ollama) | Holo-3.1-9B acts, Gemma 4 e4b watches | 0.9 s on an RTX 3080 | Your screen never leaves your machines. About 11 GB of VRAM for both. |
-| Local Budget (Ollama) | Holo-3.1-4B for every role | 0.57 s on an RTX 3080 | About 4 GB of VRAM. |
-| Budget | Gemini 3.5 Flash-Lite for every role | Not measured yet | Flagged as possibly slow or inaccurate. |
+| Preset | Models | First action | Notes | Grade |
+|---|---|---|---|---|
+| Anthropic Fast | Claude Sonnet 5.5 acts, Haiku 5.5 watches and checks safety, Opus 5.5 plans | 0.89 s median, 2.05 s p90 on real tasks (n=78 turns); 0.58 s and 0.51 s in an isolated test of five calls | The default recommendation. Passed 20 of 20 test tasks in the test VM, 2026-12-14. | A |
+| OpenAI | GPT-6.1 Terra acts, GPT-6 Luna watches | Not measured yet | No test tasks run yet. | C, untested |
+| Gemini | Gemini 4 Hydrogen acts turn by turn, Gemini 3.5 Flash-Lite watches and checks safety | Not measured yet | The realtime Gemini Live session is not built. | C, untested |
+| Local (Ollama) | Holo-3.1-9B acts, Gemma 4 e4b watches | 0.9 s on an RTX 3080 (synthetic set) | Experimental. Passed 0 of 10 real test tasks so far, despite 100% on the synthetic grounding set; a rerun is in progress. About 11 GB of VRAM for both. | C |
+| Local Budget (Ollama) | Holo-3.1-4B for every role | 0.57 s on an RTX 3080 (synthetic set) | Experimental: no test tasks run yet, and the larger Holo failed them. About 4 GB of VRAM. | C |
+| Budget | Gemini 3.5 Flash-Lite for every role | Not measured yet | Flagged as possibly slow or inaccurate. | C, untested |
 
-"First action" is the time from a captured frame to the first command the model writes. Any OpenAI-compatible endpoint also works, such as OpenRouter, LM Studio or vLLM. Method, raw data and caveats: [docs/model-setups.md](docs/model-setups.md) and [docs/benchmarks/](docs/benchmarks/).
+"First action" is the time from a captured frame to the first command the model writes. "Grade" is what the app shows: A needs at least 90% of real test tasks passed plus a first action under 1.5 s, under 75% is C, and a setup nobody has tested shows as "untested". Any OpenAI-compatible endpoint also works, such as OpenRouter, LM Studio or vLLM. Method, raw data and caveats: [docs/model-setups.md](docs/model-setups.md) and [docs/benchmarks/](docs/benchmarks/).
 
 ## Privacy
 

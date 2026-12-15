@@ -141,8 +141,9 @@ func grade(_ setup: ModelSetup, measured: ReadinessCheckResult? = nil) -> SetupR
     #expect(noData.grade == .C)
 
     let unverified = grade(ModelSetup(actor: m("unverified")))
-    #expect(unverified.grade == .A)
-    #expect(unverified.warnings.contains { $0.severity == .info && $0.message.contains("unverified") })
+    #expect(unverified.grade == .C)
+    #expect(unverified.untested)
+    #expect(unverified.warnings.contains { $0.message.contains("untested") })
 }
 
 @Test func helperRolesAreChecked() {
@@ -194,6 +195,8 @@ func grade(_ setup: ModelSetup, measured: ReadinessCheckResult? = nil) -> SetupR
 
 @Test func bundledPresetsGradeWell() throws {
     let cat = try ModelCatalog.bundled()
-    let fast = SetupGrader.grade(try #require(cat.preset(id: "anthropic-fast")).setup, catalog: cat)
-    #expect(fast.grade == .A)
+    // 20 of 20 real test tasks and measured first-command latency under 1.5 s: A.
+    let fast = SetupGrader.grade(preset: try #require(cat.preset(id: "anthropic-fast")), catalog: cat)
+    #expect(fast.grade == .A && !fast.untested)
+    #expect(fast.recommendedPresetID == nil)
 }

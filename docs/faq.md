@@ -12,10 +12,10 @@ Second Hand is one. It is written entirely in Swift and licensed Apache-2.0. The
 
 ## Can I use a local model for computer use?
 
-Yes, through Ollama or any OpenAI-compatible server (LM Studio and vLLM also work). The app ships two local presets, measured on an RTX 3080 (10 GB):
+Yes, through Ollama or any OpenAI-compatible server (LM Studio and vLLM also work). The app ships two local presets, measured on an RTX 3080 (10 GB). Treat both as experimental: speed and the synthetic grounding set look good, but real task results are thin.
 
-- Local (Ollama): Holo-3.1-9B acts and Gemma 4 e4b watches. About 0.9 s from frame to first command, 100% on the synthetic grounding set, about 11 GB of VRAM for both models.
-- Local Budget (Ollama): Holo-3.1-4B for every role. About 0.57 s, about 4 GB of VRAM, with less accuracy at small picture sizes.
+- Local (Ollama): Holo-3.1-9B acts and Gemma 4 e4b watches. About 0.9 s from frame to first command and 100% on the synthetic grounding set, but it passed 0 of 10 real test tasks on 2026-12-14 (grade C, experimental; a rerun is in progress). About 11 GB of VRAM for both models.
+- Local Budget (Ollama): Holo-3.1-4B for every role. About 0.57 s on the synthetic set, about 4 GB of VRAM, with less accuracy at small picture sizes. No real test tasks have been run with it yet (grade C at most).
 
 The grounding set is synthetic, so treat the percentages as a ranking rather than a promise. With a local model your screen never leaves your machines. Method, raw data and every model tried: [model-setups.md](model-setups.md) and [benchmarks/](benchmarks/local-models-2026-12-14.md).
 
@@ -33,9 +33,9 @@ Your screen frames go to the model provider you pick, using your key, and nowher
 
 ## How fast is it?
 
-Measured on 2026-12-14 with five calls per model, a fresh session each, one synthetic picture, from a home connection: Claude Sonnet 5.5 took 0.58 s from frame to first command (p50) and Claude Haiku 5.5 took 0.51 s. Locally, Holo-3.1-9B took 0.9 s on an RTX 3080. OpenAI, Gemini and the Budget preset have not been measured yet.
+On real tasks in the test VM, the Anthropic Fast preset took 0.89 s from frame to first command at the median and 2.05 s at p90 (78 turns across 20 runs, all 20 passed, about $0.50 in total). In a much smaller isolated test on 2026-12-14 (five calls per model, a fresh session each, one synthetic button, from a home connection), Claude Sonnet 5.5 took 0.58 s and Claude Haiku 5.5 took 0.51 s. Locally, Holo-3.1-9B took 0.9 s on an RTX 3080, on the synthetic set. OpenAI, Gemini and the Budget preset have not been measured yet.
 
-Beyond the model, the speed comes from streaming commands line by line and running each as it arrives, waiting for the screen to settle instead of sleeping, and sending small frames. In a simulated test with a virtual clock, this finished a five-step task in 3.26 s against 7.46 s for the classic screenshot, think, act loop with the same models. That figure shows the pacing difference and is not a measurement against real models. See [model-setups.md](model-setups.md) and [brain.md](brain.md).
+Beyond the model, the speed comes from streaming commands line by line and running each as it arrives, waiting for the screen to settle instead of sleeping, and sending small frames. In a simulated test with a virtual clock, this finished a five-step task in 3.26 s against 7.46 s for the classic screenshot, think, act loop with the same models (2.29x). That figure shows the pacing difference and is not a measurement against real models. In matched real runs (form, grounding and wait-load tasks, two seeds each), streaming took 62.7 s in total against 68.2 s for classic, about 8% less time, with only six runs per mode. See [model-setups.md](model-setups.md) and [brain.md](brain.md).
 
 ## Does it work on Windows?
 

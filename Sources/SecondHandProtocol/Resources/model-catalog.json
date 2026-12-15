@@ -92,7 +92,7 @@
         "actor"
       ],
       "cost": "medium",
-      "notes": "Realtime video and audio over the Live API (WebSocket) only; Second Hand has no live session yet, so this model cannot run turn by turn. ID verified 2026-12-14; latency unverified.",
+      "notes": "Real-time voice, image and video model on the Gemini Live API (WebSocket); Second Hand has no live session yet, so this model cannot run turn by turn. ID and display name confirmed against the official Gemini models page 2026-12-14; latency unmeasured.",
       "verified": false,
       "coordinateSpace": "norm1000",
       "liveOnly": true
@@ -111,7 +111,7 @@
         "actor"
       ],
       "cost": "medium",
-      "notes": "Everyday Gemini model built for speed; turn-based actor through the OpenAI-compatible endpoint. ID verified 2026-12-14; latency and grounding unverified.",
+      "notes": "General-purpose Gemini model for everyday coding and agentic workflows (1M-token context); turn-based actor through the OpenAI-compatible endpoint. ID and display name confirmed against the official Gemini models page 2026-12-14; latency and grounding unmeasured.",
       "verified": false,
       "coordinateSpace": "norm1000"
     },
@@ -130,7 +130,7 @@
         "safety"
       ],
       "cost": "low",
-      "notes": "Fastest, cheapest Gemini model; good classifier. ID verified 2026-12-14; latency and grounding unverified.",
+      "notes": "Low-latency, cost-effective multimodal model for high-volume subagent work; used as a classifier. ID and display name confirmed against the official Gemini models page 2026-12-14; latency and grounding unmeasured.",
       "verified": false,
       "coordinateSpace": "norm1000"
     },
@@ -148,7 +148,7 @@
         "actor"
       ],
       "cost": "medium",
-      "notes": "OpenAI's fast, efficient model for visual reasoning. ID verified 2026-12-14; latency and grounding unverified.",
+      "notes": "OpenAI's fast, efficient model for visual reasoning and computer use (Responses API computer_use tool). ID and display name confirmed against the official OpenAI models page 2026-12-14; latency and grounding unmeasured.",
       "verified": false,
       "coordinateSpace": "pixels",
       "maxImageLongSide": 1280
@@ -167,7 +167,7 @@
         "planner"
       ],
       "cost": "high",
-      "notes": "OpenAI flagship, for planning. ID verified 2026-12-14; latency unverified.",
+      "notes": "OpenAI reasoning model for complex coding, visual design and research; planner. ID and display name confirmed against the official OpenAI models page 2026-12-14; latency unmeasured.",
       "verified": false,
       "coordinateSpace": "pixels",
       "maxImageLongSide": 1280
@@ -187,7 +187,7 @@
         "safety"
       ],
       "cost": "low",
-      "notes": "OpenAI's most efficient model; classifier. ID verified 2026-12-14; latency and grounding unverified.",
+      "notes": "OpenAI's most efficient model for focused, high-volume tasks; classifier. ID and display name confirmed against the official OpenAI models page 2026-12-14; latency and grounding unmeasured.",
       "verified": false,
       "coordinateSpace": "pixels",
       "maxImageLongSide": 1280
@@ -401,6 +401,7 @@
       "id": "anthropic-fast",
       "name": "Anthropic Fast",
       "summary": "Sonnet acts, Haiku watches and checks safety, Opus plans when needed.",
+      "taskResults": {"suite": "proving-ground", "passed": 20, "total": 20, "date": "2026-12-14", "firstCommandP50Ms": 890},
       "setup": {
         "actor": {
           "provider": "anthropic",
@@ -472,12 +473,14 @@
           "modelID": "gemini-3.5-flash-lite"
         }
       },
-      "warning": "May be slow or inaccurate."
+      "warning": "May be slow or inaccurate.",
+      "weak": true
     },
     {
       "id": "local",
       "name": "Local (Ollama)",
       "summary": "Holo-3.1 9B acts on your own GPU, Gemma 4 E4B watches and checks safety. Nothing leaves your network.",
+      "taskResults": {"suite": "proving-ground", "passed": 0, "total": 10, "date": "2026-12-14", "firstCommandP50Ms": 900},
       "setup": {
         "actor": {
           "provider": "openAICompatible",
@@ -492,7 +495,7 @@
           "modelID": "gemma4:e4b"
         }
       },
-      "warning": "Needs an OpenAI-compatible Ollama server. Both models together need about 11 GB of VRAM; on a 10 GB card, use Holo-3.1 9B as the watcher too (98% at 0.43 s) so Ollama does not swap models."
+      "warning": "Experimental: passed 0 of 10 real test tasks so far (a rerun is in progress). Needs an OpenAI-compatible Ollama server. Both models together need about 11 GB of VRAM; on a 10 GB card, use Holo-3.1 9B as the watcher too (98% at 0.43 s) so Ollama does not swap models."
     },
     {
       "id": "local-budget",
@@ -504,7 +507,8 @@
           "modelID": "hf.co/mradermacher/Holo-3.1-4B-GGUF:Q4_K_M"
         }
       },
-      "warning": "Needs an OpenAI-compatible Ollama server with about 4 GB of free VRAM."
+      "warning": "Experimental: not tried on whole tasks, and the larger Holo model failed them. Needs an OpenAI-compatible Ollama server with about 4 GB of free VRAM.",
+      "weak": true
     }
   ]
 }

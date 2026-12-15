@@ -57,6 +57,18 @@ private let placeholderWords = ["todo", "tbd", "placeholder", "example", "lorem"
     #expect(ok.grade == .A && !ok.untested)
 }
 
+/// A run grades the bare setup. It used to miss the preset's test results: the suggested
+/// setup showed as untested, and Local hid that it fails most tasks.
+@Test func aPresetsSetupGradesLikeThePreset() throws {
+    let cat = try ModelCatalog.bundled()
+    for p in cat.presets { #expect(SetupGrader.grade(p.setup, catalog: cat) == SetupGrader.grade(preset: p, catalog: cat), "\(p.id)") }
+    let fast = try #require(cat.preset(id: "anthropic-fast"))
+    let r = SetupGrader.grade(fast.setup, catalog: cat)
+    #expect(r.grade == .A && !r.untested)
+    let local = try #require(cat.preset(id: "local"))
+    #expect(SetupGrader.grade(local.setup, catalog: cat).warnings.contains { $0.message == "Passed 5 of 20 test tasks" })
+}
+
 @Test func weakPresetIsCappedAtCEvenWithVerifiedModelsAndAMeasurement() {
     let cat = testCatalog()
     let weak = CatalogPreset(id: "weak", name: "Weak", summary: "s", setup: ModelSetup(actor: m("fast-a")), weak: true,

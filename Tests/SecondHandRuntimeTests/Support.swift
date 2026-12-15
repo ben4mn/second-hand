@@ -35,7 +35,8 @@ enum TestCatalog {
         CatalogModel(provider: .gemini, modelID: "live", displayName: "Live", vision: true, liveVideo: true, firstTokenMs: 400,
                      grounding: .A, verified: true, liveOnly: true),
     ], presets: [
-        CatalogPreset(id: "fast", name: "Fast One", summary: "fast", setup: ModelSetup(actor: fast)),
+        CatalogPreset(id: "fast", name: "Fast One", summary: "fast", setup: ModelSetup(actor: fast),
+                      taskResults: TaskResults(suite: "t", passed: 10, total: 10, date: "2026-12-14", firstCommandP50Ms: 700)),
         CatalogPreset(id: "blind", name: "Blind", summary: "cannot see", setup: ModelSetup(actor: blind)),
         CatalogPreset(id: "slow", name: "Slow", summary: "slow", setup: ModelSetup(actor: slow), warning: "slow"),
         CatalogPreset(id: "live", name: "Live", summary: "live only", setup: ModelSetup(actor: ModelChoice(provider: .gemini, modelID: "live"))),

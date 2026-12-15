@@ -116,9 +116,14 @@ public enum SetupGrader {
     /// estimating frame → first command from catalog numbers.
     public static let catalogOverheadMs: Double = 300
 
+    /// Grades a setup. One that is exactly a catalog preset's is graded as that preset, so
+    /// a run uses the same test results (good or bad) as the picker.
     public static func grade(_ setup: ModelSetup, catalog: ModelCatalog, measured: ReadinessCheckResult? = nil,
                              thresholds: ReadinessThresholds = .standard) -> SetupReadiness {
-        grade(setup, catalog: catalog, measured: measured, thresholds: thresholds, recommend: true, weakPreset: false)
+        if let preset = catalog.presets.first(where: { $0.setup == setup }) {
+            return grade(preset: preset, catalog: catalog, measured: measured, thresholds: thresholds)
+        }
+        return grade(setup, catalog: catalog, measured: measured, thresholds: thresholds, recommend: true, weakPreset: false)
     }
 
     /// Grades a catalog preset. Same as grading its setup, plus the preset's

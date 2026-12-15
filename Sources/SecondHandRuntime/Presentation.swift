@@ -197,6 +197,7 @@ public struct HUDState: Hashable, Sendable {
                 switch w {
                 case .question(let q): mode = .waiting(.question(q))
                 case .confirmation(let r): mode = .waiting(.confirm(r))
+                case .speech: if case .finished = mode {} else { mode = .running } // listening; the task goes on
                 }
             case .idle, .paused:
                 break

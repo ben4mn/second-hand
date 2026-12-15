@@ -24,16 +24,26 @@ public struct ProviderCapabilities: Hashable, Sendable {
     public var maxImageLongSide: Int
     /// Provider supports prompt caching (keep the system prompt byte-stable).
     public var supportsPromptCaching: Bool
+    /// Set when the model answers in pixels of a picture its server resized
+    /// (`ModelCoordinateSpace.resizedPixels`). The agent maps pointer coordinates
+    /// against `modelPictureSize(for:)` instead of the size it sent.
+    public var modelImageResize: ImageResizeRule?
 
     public init(liveVideo: LiveVideo? = nil, liveAudioIn: Bool = false, audioOut: Bool = false,
                 preferredCoordinates: CoordinateSpace = .pixels, maxImageLongSide: Int = 1568,
-                supportsPromptCaching: Bool = false) {
+                supportsPromptCaching: Bool = false, modelImageResize: ImageResizeRule? = nil) {
         self.liveVideo = liveVideo
         self.liveAudioIn = liveAudioIn
         self.audioOut = audioOut
         self.preferredCoordinates = preferredCoordinates
         self.maxImageLongSide = maxImageLongSide
         self.supportsPromptCaching = supportsPromptCaching
+        self.modelImageResize = modelImageResize
+    }
+
+    /// The picture size the model's coordinates refer to, for a picture sent at `sent`.
+    public func modelPictureSize(for sent: CGSize) -> CGSize {
+        modelImageResize?.resized(sent) ?? sent
     }
 }
 

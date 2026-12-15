@@ -600,7 +600,9 @@ public actor AgentLoop {
         case .timing:
             await runTiming(c, turn: t)
         case .overlay:
-            let mapper = mapper(for: c.frame ?? t.sentFrame.encoded.frameID) ?? mapper(for: t.sentFrame)
+            let sent = t.sentFrame
+            let bound = mapper(for: c.frame ?? sent.encoded.frameID)
+            let mapper = bound ?? mapper(for: sent)
             let r = await dependencies.overlay.draw(c, mapper: mapper)
             addReceipt(r, t)
             await audit(c, verdict: nil, context: nil, receipt: r)
@@ -610,7 +612,8 @@ public actor AgentLoop {
     }
 
     private func runInput(_ c: ParsedCommand, parsedAt: MonotonicInstant, turn t: TurnState) async {
-        let frameID = c.frame ?? t.sentFrame.encoded.frameID
+        let sentID = t.sentFrame.encoded.frameID
+        let frameID = c.frame ?? sentID
         guard let mapper = mapper(for: frameID) else {
             let r = Receipt(seq: c.seq, outcome: .failed(reason: "frame \(frameID.rawValue) was not shown to you"), startedAt: clock.now(), finishedAt: clock.now())
             addReceipt(r, t)
@@ -957,7 +960,8 @@ public actor AgentLoop {
     }
 
     private func mapper(for sent: SentFrame) -> CoordinateMapper {
-        CoordinateMapper(geometry: sent.info.geometry, pictureSize: sent.encoded.pixelSize, space: actorCaps.preferredCoordinates)
+        CoordinateMapper(geometry: sent.info.geometry, pictureSize: actorCaps.modelPictureSize(for: sent.encoded.pixelSize),
+                         space: actorCaps.preferredCoordinates)
     }
 
     /// Keeps one receipt per command; fragments of one `type` line share a seq, and a

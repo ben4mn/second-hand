@@ -38,19 +38,26 @@ public struct CatalogModel: Hashable, Sendable, Codable {
     public var notes: String
     /// False until our bench measured `firstTokenMs` and `grounding`.
     public var verified: Bool
-    /// Coordinate space this model clicks most accurately in (nil: the provider default).
-    public var coordinates: CoordinateSpace?
+    /// The coordinates this model answers in (nil: the provider default). Measured:
+    /// several local models answer in 0...1000 even when asked for pixels.
+    public var coordinateSpace: ModelCoordinateSpace?
+    /// For `resizedPixels`: how the server resizes pictures (nil: `ImageResizeRule.qwen25VL`).
+    public var imageResize: ImageResizeRule?
     /// Largest picture side worth sending (nil: the provider default).
     public var maxImageLongSide: Int?
     /// Only reachable through a realtime (live) session, not turn by turn.
     public var liveOnly: Bool?
+    /// Extra top-level request parameters for this model, merged into every request
+    /// (e.g. `{"reasoning_effort": "none"}` for Gemma 4 on Ollama).
+    public var extraParams: [String: JSONValue]?
 
     public var choice: ModelChoice { ModelChoice(provider: provider, modelID: modelID) }
 
     public init(provider: ProviderKind, modelID: String, displayName: String, vision: Bool, liveVideo: Bool = false,
                 liveAudio: Bool = false, streaming: Bool = true, firstTokenMs: Int? = nil, grounding: GroundingTier? = nil,
                 recommendedRoles: [ModelRole] = [], cost: CostHint = .medium, notes: String = "", verified: Bool = false,
-                coordinates: CoordinateSpace? = nil, maxImageLongSide: Int? = nil, liveOnly: Bool? = nil) {
+                coordinateSpace: ModelCoordinateSpace? = nil, imageResize: ImageResizeRule? = nil, maxImageLongSide: Int? = nil,
+                liveOnly: Bool? = nil, extraParams: [String: JSONValue]? = nil) {
         self.provider = provider
         self.modelID = modelID
         self.displayName = displayName
@@ -64,9 +71,11 @@ public struct CatalogModel: Hashable, Sendable, Codable {
         self.cost = cost
         self.notes = notes
         self.verified = verified
-        self.coordinates = coordinates
+        self.coordinateSpace = coordinateSpace
+        self.imageResize = imageResize
         self.maxImageLongSide = maxImageLongSide
         self.liveOnly = liveOnly
+        self.extraParams = extraParams
     }
 }
 

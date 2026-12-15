@@ -2,113 +2,509 @@
   "version": 1,
   "models": [
     {
-      "provider": "anthropic", "modelID": "claude-sonnet-5-5", "displayName": "Claude Sonnet 5.5",
-      "vision": true, "liveVideo": false, "liveAudio": false, "streaming": true,
-      "firstTokenMs": 900, "grounding": "A", "recommendedRoles": ["actor"],
-      "cost": "medium", "notes": "Fast actor with strong grounding (provider latency class: Fast). ID verified 2026-12-14; latency and grounding unverified.", "verified": false,
-      "coordinates": "pixels", "maxImageLongSide": 1568
+      "provider": "anthropic",
+      "modelID": "claude-sonnet-5-5",
+      "displayName": "Claude Sonnet 5.5",
+      "vision": true,
+      "liveVideo": false,
+      "liveAudio": false,
+      "streaming": true,
+      "firstTokenMs": 502,
+      "grounding": "A",
+      "recommendedRoles": [
+        "actor"
+      ],
+      "cost": "medium",
+      "notes": "Fast actor with strong grounding (provider latency class: Fast). Measured 2026-12-14, n=small (5 fresh sessions, one 640x400 synthetic button, effort low): first token p50 502 ms, first command p50 580 ms, 5/5 hits. Grounding tier not yet measured on the proving ground.",
+      "verified": false,
+      "coordinateSpace": "pixels",
+      "maxImageLongSide": 1568
     },
     {
-      "provider": "anthropic", "modelID": "claude-haiku-5-5", "displayName": "Claude Haiku 5.5",
-      "vision": true, "liveVideo": false, "liveAudio": false, "streaming": true,
-      "firstTokenMs": 500, "grounding": "B", "recommendedRoles": ["watcher", "safety"],
-      "cost": "low", "notes": "Cheap, fast classifier (provider latency class: Fastest). ID verified 2026-12-14; latency and grounding unverified.", "verified": false,
-      "coordinates": "pixels", "maxImageLongSide": 1568
+      "provider": "anthropic",
+      "modelID": "claude-haiku-5-5",
+      "displayName": "Claude Haiku 5.5",
+      "vision": true,
+      "liveVideo": false,
+      "liveAudio": false,
+      "streaming": true,
+      "firstTokenMs": 505,
+      "grounding": "B",
+      "recommendedRoles": [
+        "watcher",
+        "safety"
+      ],
+      "cost": "low",
+      "notes": "Cheap, fast classifier (provider latency class: Fastest). Measured 2026-12-14, n=small (5 fresh sessions, one 640x400 synthetic button, effort low): first token p50 505 ms, first command p50 511 ms, 5/5 hits. Grounding tier not yet measured on the proving ground.",
+      "verified": false,
+      "coordinateSpace": "pixels",
+      "maxImageLongSide": 1568
     },
     {
-      "provider": "anthropic", "modelID": "claude-opus-5-5", "displayName": "Claude Opus 5.5",
-      "vision": true, "liveVideo": false, "liveAudio": false, "streaming": true,
-      "firstTokenMs": 2000, "grounding": "A", "recommendedRoles": ["planner"],
-      "cost": "high", "notes": "Strong planner; too slow to be the actor (provider latency class: Moderate). ID verified 2026-12-14; latency unverified.", "verified": false,
-      "coordinates": "pixels", "maxImageLongSide": 1568
+      "provider": "anthropic",
+      "modelID": "claude-opus-5-5",
+      "displayName": "Claude Opus 5.5",
+      "vision": true,
+      "liveVideo": false,
+      "liveAudio": false,
+      "streaming": true,
+      "firstTokenMs": 2000,
+      "grounding": "A",
+      "recommendedRoles": [
+        "planner"
+      ],
+      "cost": "high",
+      "notes": "Strong planner; too slow to be the actor (provider latency class: Moderate). ID verified 2026-12-14; latency unverified.",
+      "verified": false,
+      "coordinateSpace": "pixels",
+      "maxImageLongSide": 1568
     },
     {
-      "provider": "anthropic", "modelID": "claude-fable-5-2", "displayName": "Claude Fable 5.2",
-      "vision": true, "liveVideo": false, "liveAudio": false, "streaming": true,
-      "firstTokenMs": 2500, "grounding": "A", "recommendedRoles": ["planner"],
-      "cost": "high", "notes": "Most capable Anthropic model, for planning hard tasks (provider latency class: Moderate). ID verified 2026-12-14; latency unverified.", "verified": false,
-      "coordinates": "pixels", "maxImageLongSide": 1568
+      "provider": "anthropic",
+      "modelID": "claude-fable-5-2",
+      "displayName": "Claude Fable 5.2",
+      "vision": true,
+      "liveVideo": false,
+      "liveAudio": false,
+      "streaming": true,
+      "firstTokenMs": 2500,
+      "grounding": "A",
+      "recommendedRoles": [
+        "planner"
+      ],
+      "cost": "high",
+      "notes": "Most capable Anthropic model, for planning hard tasks (provider latency class: Moderate). ID verified 2026-12-14; latency unverified.",
+      "verified": false,
+      "coordinateSpace": "pixels",
+      "maxImageLongSide": 1568
     },
     {
-      "provider": "gemini", "modelID": "gemini-4-live", "displayName": "Gemini 4 Live",
-      "vision": true, "liveVideo": true, "liveAudio": true, "streaming": true,
-      "firstTokenMs": 700, "grounding": "B", "recommendedRoles": ["actor"],
-      "cost": "medium", "notes": "Realtime video and audio over the Live API (WebSocket) only; Second Hand has no live session yet, so this model cannot run turn by turn. ID verified 2026-12-14; latency unverified.", "verified": false,
-      "coordinates": "norm1000", "liveOnly": true
+      "provider": "gemini",
+      "modelID": "gemini-4-live",
+      "displayName": "Gemini 4 Live",
+      "vision": true,
+      "liveVideo": true,
+      "liveAudio": true,
+      "streaming": true,
+      "firstTokenMs": 700,
+      "grounding": "B",
+      "recommendedRoles": [
+        "actor"
+      ],
+      "cost": "medium",
+      "notes": "Realtime video and audio over the Live API (WebSocket) only; Second Hand has no live session yet, so this model cannot run turn by turn. ID verified 2026-12-14; latency unverified.",
+      "verified": false,
+      "coordinateSpace": "norm1000",
+      "liveOnly": true
     },
     {
-      "provider": "gemini", "modelID": "gemini-4-hydrogen", "displayName": "Gemini 4 Hydrogen",
-      "vision": true, "liveVideo": false, "liveAudio": false, "streaming": true,
-      "firstTokenMs": 800, "grounding": "B", "recommendedRoles": ["actor"],
-      "cost": "medium", "notes": "Everyday Gemini model built for speed; turn-based actor through the OpenAI-compatible endpoint. ID verified 2026-12-14; latency and grounding unverified.", "verified": false,
-      "coordinates": "norm1000"
+      "provider": "gemini",
+      "modelID": "gemini-4-hydrogen",
+      "displayName": "Gemini 4 Hydrogen",
+      "vision": true,
+      "liveVideo": false,
+      "liveAudio": false,
+      "streaming": true,
+      "firstTokenMs": 800,
+      "grounding": "B",
+      "recommendedRoles": [
+        "actor"
+      ],
+      "cost": "medium",
+      "notes": "Everyday Gemini model built for speed; turn-based actor through the OpenAI-compatible endpoint. ID verified 2026-12-14; latency and grounding unverified.",
+      "verified": false,
+      "coordinateSpace": "norm1000"
     },
     {
-      "provider": "gemini", "modelID": "gemini-3.5-flash-lite", "displayName": "Gemini 3.5 Flash-Lite",
-      "vision": true, "liveVideo": false, "liveAudio": false, "streaming": true,
-      "firstTokenMs": 500, "grounding": "B", "recommendedRoles": ["watcher", "safety"],
-      "cost": "low", "notes": "Fastest, cheapest Gemini model; good classifier. ID verified 2026-12-14; latency and grounding unverified.", "verified": false,
-      "coordinates": "norm1000"
+      "provider": "gemini",
+      "modelID": "gemini-3.5-flash-lite",
+      "displayName": "Gemini 3.5 Flash-Lite",
+      "vision": true,
+      "liveVideo": false,
+      "liveAudio": false,
+      "streaming": true,
+      "firstTokenMs": 500,
+      "grounding": "B",
+      "recommendedRoles": [
+        "watcher",
+        "safety"
+      ],
+      "cost": "low",
+      "notes": "Fastest, cheapest Gemini model; good classifier. ID verified 2026-12-14; latency and grounding unverified.",
+      "verified": false,
+      "coordinateSpace": "norm1000"
     },
     {
-      "provider": "openAI", "modelID": "gpt-6.1-terra", "displayName": "GPT-6.1 Terra",
-      "vision": true, "liveVideo": false, "liveAudio": false, "streaming": true,
-      "firstTokenMs": 1000, "grounding": "B", "recommendedRoles": ["actor"],
-      "cost": "medium", "notes": "OpenAI's fast, efficient model for visual reasoning. ID verified 2026-12-14; latency and grounding unverified.", "verified": false,
-      "coordinates": "pixels", "maxImageLongSide": 1280
+      "provider": "openAI",
+      "modelID": "gpt-6.1-terra",
+      "displayName": "GPT-6.1 Terra",
+      "vision": true,
+      "liveVideo": false,
+      "liveAudio": false,
+      "streaming": true,
+      "firstTokenMs": 1000,
+      "grounding": "B",
+      "recommendedRoles": [
+        "actor"
+      ],
+      "cost": "medium",
+      "notes": "OpenAI's fast, efficient model for visual reasoning. ID verified 2026-12-14; latency and grounding unverified.",
+      "verified": false,
+      "coordinateSpace": "pixels",
+      "maxImageLongSide": 1280
     },
     {
-      "provider": "openAI", "modelID": "gpt-6.3-astra", "displayName": "GPT-6.3 Astra",
-      "vision": true, "liveVideo": false, "liveAudio": false, "streaming": true,
-      "firstTokenMs": 2000, "grounding": "B", "recommendedRoles": ["planner"],
-      "cost": "high", "notes": "OpenAI flagship, for planning. ID verified 2026-12-14; latency unverified.", "verified": false,
-      "coordinates": "pixels", "maxImageLongSide": 1280
+      "provider": "openAI",
+      "modelID": "gpt-6.3-astra",
+      "displayName": "GPT-6.3 Astra",
+      "vision": true,
+      "liveVideo": false,
+      "liveAudio": false,
+      "streaming": true,
+      "firstTokenMs": 2000,
+      "grounding": "B",
+      "recommendedRoles": [
+        "planner"
+      ],
+      "cost": "high",
+      "notes": "OpenAI flagship, for planning. ID verified 2026-12-14; latency unverified.",
+      "verified": false,
+      "coordinateSpace": "pixels",
+      "maxImageLongSide": 1280
     },
     {
-      "provider": "openAI", "modelID": "gpt-6-luna", "displayName": "GPT-6 Luna",
-      "vision": true, "liveVideo": false, "liveAudio": false, "streaming": true,
-      "firstTokenMs": 600, "grounding": "C", "recommendedRoles": ["watcher", "safety"],
-      "cost": "low", "notes": "OpenAI's most efficient model; classifier. ID verified 2026-12-14; latency and grounding unverified.", "verified": false,
-      "coordinates": "pixels", "maxImageLongSide": 1280
+      "provider": "openAI",
+      "modelID": "gpt-6-luna",
+      "displayName": "GPT-6 Luna",
+      "vision": true,
+      "liveVideo": false,
+      "liveAudio": false,
+      "streaming": true,
+      "firstTokenMs": 600,
+      "grounding": "C",
+      "recommendedRoles": [
+        "watcher",
+        "safety"
+      ],
+      "cost": "low",
+      "notes": "OpenAI's most efficient model; classifier. ID verified 2026-12-14; latency and grounding unverified.",
+      "verified": false,
+      "coordinateSpace": "pixels",
+      "maxImageLongSide": 1280
+    },
+    {
+      "provider": "openAICompatible",
+      "modelID": "hf.co/mradermacher/Holo-3.1-9B-GGUF:Q4_K_M",
+      "displayName": "Holo-3.1 9B (local)",
+      "vision": true,
+      "liveVideo": false,
+      "liveAudio": false,
+      "streaming": true,
+      "firstTokenMs": 799,
+      "grounding": "A",
+      "recommendedRoles": [
+        "actor",
+        "watcher"
+      ],
+      "cost": "low",
+      "notes": "Local actor: first command p50 0.90 s, 100% grounding at 1280 px (98% and 0.53 s at 768 px), watcher 98%. 6.1 GB VRAM. Answers in 0-1000. Measured 2026-12-14 (Ollama 0.40.15, RTX 3080, synthetic set, n=40; see docs/benchmarks/local-models-2026-12-14.md).",
+      "verified": true,
+      "coordinateSpace": "norm1000",
+      "maxImageLongSide": 1280
+    },
+    {
+      "provider": "openAICompatible",
+      "modelID": "hf.co/mradermacher/Holo-3.1-4B-GGUF:Q4_K_M",
+      "displayName": "Holo-3.1 4B (local)",
+      "vision": true,
+      "liveVideo": false,
+      "liveAudio": false,
+      "streaming": true,
+      "firstTokenMs": 499,
+      "grounding": "A",
+      "recommendedRoles": [
+        "actor",
+        "watcher"
+      ],
+      "cost": "low",
+      "notes": "Budget local actor: first command p50 0.57 s, 98% grounding at 1280 px; do not send 768 px (70%). 3.6 GB VRAM. Answers in 0-1000. Measured 2026-12-14 (Ollama 0.40.15, RTX 3080, synthetic set, n=40; see docs/benchmarks/local-models-2026-12-14.md).",
+      "verified": true,
+      "coordinateSpace": "norm1000",
+      "maxImageLongSide": 1280
+    },
+    {
+      "provider": "openAICompatible",
+      "modelID": "qwen3-vl:8b-instruct",
+      "displayName": "Qwen3-VL 8B (local)",
+      "vision": true,
+      "liveVideo": false,
+      "liveAudio": false,
+      "streaming": true,
+      "firstTokenMs": 848,
+      "grounding": "B",
+      "recommendedRoles": [
+        "actor"
+      ],
+      "cost": "low",
+      "notes": "Borderline actor: 92% grounding at 1280 px, first command 0.94 s; 768 px saves nothing. 6.9 GB VRAM. Answers in 0-1000 even when asked for pixels. Measured 2026-12-14 (Ollama 0.40.15, RTX 3080, synthetic set, n=40; see docs/benchmarks/local-models-2026-12-14.md).",
+      "verified": true,
+      "coordinateSpace": "norm1000",
+      "maxImageLongSide": 1280
+    },
+    {
+      "provider": "openAICompatible",
+      "modelID": "qwen3-vl:4b-instruct",
+      "displayName": "Qwen3-VL 4B (local)",
+      "vision": true,
+      "liveVideo": false,
+      "liveAudio": false,
+      "streaming": true,
+      "firstTokenMs": 506,
+      "grounding": "B",
+      "recommendedRoles": [
+        "actor",
+        "watcher"
+      ],
+      "cost": "low",
+      "notes": "Borderline actor: 92% grounding, first command 0.57 s; watcher 95%. 4.5 GB VRAM. Answers in 0-1000 even when asked for pixels. Measured 2026-12-14 (Ollama 0.40.15, RTX 3080, synthetic set, n=40; see docs/benchmarks/local-models-2026-12-14.md).",
+      "verified": true,
+      "coordinateSpace": "norm1000",
+      "maxImageLongSide": 1280
+    },
+    {
+      "provider": "openAICompatible",
+      "modelID": "hf.co/mradermacher/GUI-Owl-1.5-8B-Instruct-GGUF:Q4_K_M",
+      "displayName": "GUI-Owl 1.5 8B (local)",
+      "vision": true,
+      "liveVideo": false,
+      "liveAudio": false,
+      "streaming": true,
+      "firstTokenMs": 863,
+      "grounding": "B",
+      "recommendedRoles": [
+        "actor"
+      ],
+      "cost": "low",
+      "notes": "Actor: 95% grounding, first command 0.96 s; 768 px saves nothing. 6.5 GB VRAM. Answers in 0-1000. Measured 2026-12-14 (Ollama 0.40.15, RTX 3080, synthetic set, n=40; see docs/benchmarks/local-models-2026-12-14.md).",
+      "verified": true,
+      "coordinateSpace": "norm1000",
+      "maxImageLongSide": 1280
+    },
+    {
+      "provider": "openAICompatible",
+      "modelID": "qwen2.5vl:7b",
+      "displayName": "Qwen2.5-VL 7B (local)",
+      "vision": true,
+      "liveVideo": false,
+      "liveAudio": false,
+      "streaming": true,
+      "firstTokenMs": 829,
+      "grounding": "B",
+      "recommendedRoles": [
+        "actor"
+      ],
+      "cost": "low",
+      "notes": "Actor: 92% grounding at 1280 px, first command 0.91 s. Answers in pixels of Ollama's resized picture (1280x800 is seen as 1288x812), mapped with the Qwen2.5-VL resize rule. 6.6 GB VRAM. Measured 2026-12-14 (Ollama 0.40.15, RTX 3080, synthetic set, n=40; see docs/benchmarks/local-models-2026-12-14.md).",
+      "verified": true,
+      "coordinateSpace": "resizedPixels",
+      "maxImageLongSide": 1280
+    },
+    {
+      "provider": "openAICompatible",
+      "modelID": "gemma4:e4b",
+      "displayName": "Gemma 4 E4B (local)",
+      "vision": true,
+      "liveVideo": false,
+      "liveAudio": false,
+      "streaming": true,
+      "firstTokenMs": 148,
+      "grounding": "C",
+      "recommendedRoles": [
+        "watcher",
+        "safety"
+      ],
+      "cost": "low",
+      "notes": "Watcher only: 98% yes/no at 0.16 s (768 px); cannot ground (10-18%). Needs reasoning_effort none or it spends its budget thinking. 4.8 GB VRAM. Measured 2026-12-14 (Ollama 0.40.15, RTX 3080, synthetic set, n=40; see docs/benchmarks/local-models-2026-12-14.md).",
+      "verified": true,
+      "coordinateSpace": "norm1000",
+      "maxImageLongSide": 768,
+      "extraParams": {
+        "reasoning_effort": "none"
+      }
+    },
+    {
+      "provider": "openAICompatible",
+      "modelID": "gemma4:12b",
+      "displayName": "Gemma 4 12B (local)",
+      "vision": true,
+      "liveVideo": false,
+      "liveAudio": false,
+      "streaming": true,
+      "firstTokenMs": 278,
+      "grounding": "C",
+      "recommendedRoles": [
+        "watcher",
+        "safety"
+      ],
+      "cost": "medium",
+      "notes": "Watcher only: 95% yes/no at 0.28 s (768 px); cannot ground (10-20%). Needs reasoning_effort none. 8.1 GB VRAM. Measured 2026-12-14 (Ollama 0.40.15, RTX 3080, synthetic set, n=40; see docs/benchmarks/local-models-2026-12-14.md).",
+      "verified": true,
+      "coordinateSpace": "norm1000",
+      "maxImageLongSide": 768,
+      "extraParams": {
+        "reasoning_effort": "none"
+      }
+    },
+    {
+      "provider": "openAICompatible",
+      "modelID": "minicpm-v:8b",
+      "displayName": "MiniCPM-V 2.6 8B (local)",
+      "vision": true,
+      "liveVideo": false,
+      "liveAudio": false,
+      "streaming": true,
+      "firstTokenMs": 284,
+      "grounding": "C",
+      "recommendedRoles": [
+        "watcher",
+        "safety"
+      ],
+      "cost": "low",
+      "notes": "Watcher only: 95% yes/no at 0.30 s; cannot ground (8%). 5.5 GB VRAM. Measured 2026-12-14 (Ollama 0.40.15, RTX 3080, synthetic set, n=40; see docs/benchmarks/local-models-2026-12-14.md).",
+      "verified": true,
+      "coordinateSpace": "norm1000",
+      "maxImageLongSide": 768
+    },
+    {
+      "provider": "openAICompatible",
+      "modelID": "qwen3-vl:2b-instruct",
+      "displayName": "Qwen3-VL 2B (local)",
+      "vision": true,
+      "liveVideo": false,
+      "liveAudio": false,
+      "streaming": true,
+      "firstTokenMs": 397,
+      "grounding": "C",
+      "recommendedRoles": [
+        "watcher",
+        "safety"
+      ],
+      "cost": "low",
+      "notes": "Watcher only: 95% yes/no at 0.42 s; grounding 57-65%. 3.0 GB VRAM. Measured 2026-12-14 (Ollama 0.40.15, RTX 3080, synthetic set, n=40; see docs/benchmarks/local-models-2026-12-14.md).",
+      "verified": true,
+      "coordinateSpace": "norm1000",
+      "maxImageLongSide": 1280
     }
   ],
   "presets": [
     {
-      "id": "anthropic-fast", "name": "Anthropic Fast",
+      "id": "anthropic-fast",
+      "name": "Anthropic Fast",
       "summary": "Sonnet acts, Haiku watches and checks safety, Opus plans when needed.",
       "setup": {
-        "actor": {"provider": "anthropic", "modelID": "claude-sonnet-5-5"},
-        "planner": {"provider": "anthropic", "modelID": "claude-opus-5-5"},
-        "watcher": {"provider": "anthropic", "modelID": "claude-haiku-5-5"},
-        "safety": {"provider": "anthropic", "modelID": "claude-haiku-5-5"}
+        "actor": {
+          "provider": "anthropic",
+          "modelID": "claude-sonnet-5-5"
+        },
+        "planner": {
+          "provider": "anthropic",
+          "modelID": "claude-opus-5-5"
+        },
+        "watcher": {
+          "provider": "anthropic",
+          "modelID": "claude-haiku-5-5"
+        },
+        "safety": {
+          "provider": "anthropic",
+          "modelID": "claude-haiku-5-5"
+        }
       }
     },
     {
-      "id": "gemini-live", "name": "Gemini Live",
+      "id": "gemini-live",
+      "name": "Gemini Live",
       "summary": "A live Gemini session acts on streamed video and voice; Flash-Lite watches. Needs the live session (not built yet).",
       "setup": {
-        "actor": {"provider": "gemini", "modelID": "gemini-4-live"},
-        "watcher": {"provider": "gemini", "modelID": "gemini-3.5-flash-lite"},
-        "safety": {"provider": "gemini", "modelID": "gemini-3.5-flash-lite"}
+        "actor": {
+          "provider": "gemini",
+          "modelID": "gemini-4-live"
+        },
+        "watcher": {
+          "provider": "gemini",
+          "modelID": "gemini-3.5-flash-lite"
+        },
+        "safety": {
+          "provider": "gemini",
+          "modelID": "gemini-3.5-flash-lite"
+        }
       }
     },
     {
-      "id": "openai", "name": "OpenAI",
+      "id": "openai",
+      "name": "OpenAI",
       "summary": "Terra acts, Luna watches and checks safety, Astra plans when needed.",
       "setup": {
-        "actor": {"provider": "openAI", "modelID": "gpt-6.1-terra"},
-        "planner": {"provider": "openAI", "modelID": "gpt-6.3-astra"},
-        "watcher": {"provider": "openAI", "modelID": "gpt-6-luna"},
-        "safety": {"provider": "openAI", "modelID": "gpt-6-luna"}
+        "actor": {
+          "provider": "openAI",
+          "modelID": "gpt-6.1-terra"
+        },
+        "planner": {
+          "provider": "openAI",
+          "modelID": "gpt-6.3-astra"
+        },
+        "watcher": {
+          "provider": "openAI",
+          "modelID": "gpt-6-luna"
+        },
+        "safety": {
+          "provider": "openAI",
+          "modelID": "gpt-6-luna"
+        }
       }
     },
     {
-      "id": "budget", "name": "Budget",
+      "id": "budget",
+      "name": "Budget",
       "summary": "One cheap model does every job.",
       "setup": {
-        "actor": {"provider": "gemini", "modelID": "gemini-3.5-flash-lite"}
+        "actor": {
+          "provider": "gemini",
+          "modelID": "gemini-3.5-flash-lite"
+        }
       },
       "warning": "May be slow or inaccurate."
+    },
+    {
+      "id": "local",
+      "name": "Local (Ollama)",
+      "summary": "Holo-3.1 9B acts on your own GPU, Gemma 4 E4B watches and checks safety. Nothing leaves your network.",
+      "setup": {
+        "actor": {
+          "provider": "openAICompatible",
+          "modelID": "hf.co/mradermacher/Holo-3.1-9B-GGUF:Q4_K_M"
+        },
+        "watcher": {
+          "provider": "openAICompatible",
+          "modelID": "gemma4:e4b"
+        },
+        "safety": {
+          "provider": "openAICompatible",
+          "modelID": "gemma4:e4b"
+        }
+      },
+      "warning": "Needs an OpenAI-compatible Ollama server. Both models together need about 11 GB of VRAM; on a 10 GB card, use Holo-3.1 9B as the watcher too (98% at 0.43 s) so Ollama does not swap models."
+    },
+    {
+      "id": "local-budget",
+      "name": "Local Budget (Ollama)",
+      "summary": "Holo-3.1 4B does every job on a smaller GPU.",
+      "setup": {
+        "actor": {
+          "provider": "openAICompatible",
+          "modelID": "hf.co/mradermacher/Holo-3.1-4B-GGUF:Q4_K_M"
+        }
+      },
+      "warning": "Needs an OpenAI-compatible Ollama server with about 4 GB of free VRAM."
     }
   ]
 }

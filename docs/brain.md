@@ -51,8 +51,11 @@ error).
   passes through `Redactor` (the key itself plus `sk-…`, `AIza…`, bearer tokens and
   key headers become `[redacted]`).
 - **Coordinates.** `ProviderSessionFactory` sets each session's coordinate space and
-  picture size from the catalog entry (`coordinates`, `maxImageLongSide`), falling
-  back to the provider default (Anthropic and OpenAI: pixels; Gemini: norm1000).
+  picture size from the catalog entry (`coordinateSpace`, `imageResize`,
+  `maxImageLongSide`), falling back to the provider default (Anthropic and OpenAI:
+  pixels; Gemini: norm1000). For `resizedPixels` models the frame label states the
+  resized size and the agent maps clicks against it. Catalog `extraParams` are merged
+  into every request.
   `liveOnly` models (Gemini Live) are refused until a live session exists.
 
 ## Agent loop (`SecondHandAgent`)
@@ -176,7 +179,12 @@ counted, never thrown into the loop.
 ## Contract changes (additive)
 
 - `TokenUsage.cacheWriteInputTokens` (default 0).
-- `CatalogModel.coordinates`, `maxImageLongSide`, `liveOnly` (optional, default nil).
+- `CatalogModel.coordinateSpace` (`pixels`/`norm1000`/`resizedPixels`), `imageResize`,
+  `maxImageLongSide`, `liveOnly`, `extraParams` (all optional, default nil).
+- `ProviderCapabilities.modelImageResize` (default nil) and
+  `modelPictureSize(for:)`: the agent maps `resizedPixels` answers against the size
+  the model saw. New Protocol types `ImageResizeRule`, `ModelCoordinateSpace`,
+  `JSONValue`.
 - `LatencyRecorder` moved from SecondHandBench to SecondHandCore so the agent can use
   it (AGENTS.md forbids Agent → Bench); Bench keeps typealiases.
 

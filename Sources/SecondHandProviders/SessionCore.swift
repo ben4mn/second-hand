@@ -38,6 +38,15 @@ struct RequestContext {
     /// True for actor and planner sessions, which keep history and cache it.
     var stateful: Bool
     var promptCaching: Bool
+    var extraBody: [String: JSONValue] = [:]
+    var imageResize: ImageResizeRule?
+
+    /// `body` with the catalog's extra parameters merged in, as JSON.
+    func encode(_ body: [String: Any]) throws -> Data {
+        var b = body
+        for (k, v) in extraBody { b[k] = v.foundationValue }
+        return try JSON.data(b)
+    }
 }
 
 /// A provider's request format and stream format.
@@ -61,9 +70,18 @@ public struct SessionOptions: Hashable, Sendable {
     public var defaultMaxOutputTokens: Int
     /// Output cap when `SessionConfig.maxOutputTokens` is nil: watcher and safety.
     public var classifierMaxOutputTokens: Int
+    /// Extra top-level request parameters (from the catalog's `extraParams`); they
+    /// override what the client sets.
+    public var extraBody: [String: JSONValue]
+    /// The model's server resizes pictures (`resizedPixels` models): frame labels
+    /// state the size the model sees, so its pixel answers match the label.
+    public var imageResize: ImageResizeRule?
 
     public init(maxHistoryImages: Int = 2, maxHistoryTurns: Int = 30, promptCaching: Bool = true,
-                defaultMaxOutputTokens: Int = 4096, classifierMaxOutputTokens: Int = 1024) {
+                defaultMaxOutputTokens: Int = 4096, classifierMaxOutputTokens: Int = 1024,
+                extraBody: [String: JSONValue] = [:], imageResize: ImageResizeRule? = nil) {
+        self.extraBody = extraBody
+        self.imageResize = imageResize
         self.maxHistoryImages = maxHistoryImages
         self.maxHistoryTurns = maxHistoryTurns
         self.promptCaching = promptCaching
@@ -128,7 +146,8 @@ actor SessionCore {
         guard !turnOpen else { throw ModelError(kind: .invalidRequest, message: "A turn is already running") }
         let stateful = config.role == .actor || config.role == .planner
         let ctx = RequestContext(config: config, key: key, history: stateful ? history : [], input: input,
-                                 stateful: stateful, promptCaching: options.promptCaching)
+                                 stateful: stateful, promptCaching: options.promptCaching, extraBody: options.extraBody,
+                                 imageResize: options.imageResize)
         let request: URLRequest
         do { request = try wire.makeRequest(ctx) } catch let e as ModelError { throw e } catch {
             throw ModelError(kind: .invalidRequest, message: Redactor.redact("Could not build the request: \(error)", secrets: secrets))

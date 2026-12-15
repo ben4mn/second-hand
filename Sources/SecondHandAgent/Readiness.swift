@@ -136,7 +136,8 @@ public struct ReadinessCheckRunner: Sendable {
                 frameToCommandMs.append(max(0, encode) + at.seconds(since: sentAt) * 1000)
                 if let anchor = c.command.anchor {
                     tried += 1
-                    let mapper = CoordinateMapper(geometry: probe.frame.info.geometry, pictureSize: probe.frame.encoded.pixelSize, space: space)
+                    let mapper = CoordinateMapper(geometry: probe.frame.info.geometry,
+                                                  pictureSize: session.capabilities.modelPictureSize(for: probe.frame.encoded.pixelSize), space: space)
                     if probe.hitTest(anchor, mapper) { hits += 1 }
                 }
             } else if error == nil {

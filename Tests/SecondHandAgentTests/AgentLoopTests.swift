@@ -62,6 +62,28 @@ func overlayAndSayGoToTheirOwners() async {
     #expect(said == ["look"])
 }
 
+@Test(.timeLimit(.minutes(1)))
+func coordinatesFollowTheModelsOwnSpace() async throws {
+    // A Qwen2.5-VL-style model answers in pixels of the picture its server resized:
+    // 1280x800 is seen as 1288x812, so (644, 406) is the center of the display.
+    let resized = Rig(turns: [VM.turn(["click 644,406", "done"])],
+                      actorCapabilities: ProviderCapabilities(maxImageLongSide: 1280, modelImageResize: .qwen25VL))
+    _ = await resized.loop.run(task: "x")
+    let r = try #require(await resized.hands.records.first)
+    let p = r.mapper.screenPoint(ActionPoint(644, 406))
+    #expect(abs(p.x - 720) <= 1 && abs(p.y - 450) <= 1, "\(p)")
+    let unscaled = CoordinateMapper(geometry: r.mapper.geometry, pictureSize: CGSize(width: 1280, height: 800), space: .pixels).screenPoint(ActionPoint(644, 406))
+    #expect(unscaled.x > 724, "without the rule the click would land off-center")
+    #expect(await resized.actor.sent.first?.frames.first?.encoded.pixelSize == CGSize(width: 1280, height: 800))
+
+    // A norm1000 model.
+    let norm = Rig(turns: [VM.turn(["click 500,500", "done"])],
+                   actorCapabilities: ProviderCapabilities(preferredCoordinates: .norm1000, maxImageLongSide: 1280))
+    _ = await norm.loop.run(task: "x")
+    let n = try #require(await norm.hands.records.first)
+    #expect(n.mapper.screenPoint(ActionPoint(500, 500)) == CGPoint(x: 720, y: 450))
+}
+
 // MARK: - Stale commands
 
 @Test(.timeLimit(.minutes(1)))

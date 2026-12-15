@@ -430,12 +430,13 @@ struct Rig {
     init(turns: [[VirtualModel.Step]], roles: [ModelRole: [[VirtualModel.Step]]] = [:], settings: AgentSettings = .testing,
          safety: any SafetyPolicy = DefaultSafetyPolicy(), context: ActionContext = ActionContext(frontmostBundleID: "com.apple.TextEdit"),
          contextAt: @escaping @Sendable (CGPoint?) -> ActionContext? = { _ in nil },
+         actorCapabilities: ProviderCapabilities = ProviderCapabilities(maxImageLongSide: 1440),
          configure: (VirtualClock, VirtualScreen) -> Void = { _, _ in }) {
         clock = VirtualClock()
         screen = VirtualScreen(clock: clock)
         configure(clock, screen)
         hands = VirtualHands(clock: clock, screen: screen)
-        actor = VirtualModel(clock: clock, turns: turns)
+        actor = VirtualModel(clock: clock, turns: turns, capabilities: actorCapabilities)
         var roleSessions: [ModelRole: any ModelSession] = [:]
         for (role, t) in roles { roleSessions[role] = VirtualModel(clock: clock, turns: t) }
         loop = AgentLoop(dependencies: AgentDependencies(frames: screen, executor: hands, overlay: overlay, model: actor, safety: safety,

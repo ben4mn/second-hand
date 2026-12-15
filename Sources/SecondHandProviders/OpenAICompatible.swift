@@ -77,7 +77,7 @@ struct OpenAICompatibleWire: WireAdapter {
         r.setValue("text/event-stream", forHTTPHeaderField: "accept")
         for (k, v) in options.extraHeaders.sorted(by: { $0.key < $1.key }) { r.setValue(v, forHTTPHeaderField: k) }
         if let key = ctx.key { r.setValue("Bearer \(key)", forHTTPHeaderField: "authorization") }
-        r.httpBody = try JSON.data(body(ctx))
+        r.httpBody = try ctx.encode(body(ctx))
         return r
     }
 
@@ -85,10 +85,10 @@ struct OpenAICompatibleWire: WireAdapter {
         let space = ctx.config.coordinateSpace
         var messages: [[String: Any]] = [["role": "system", "content": ctx.config.systemPrompt]]
         for h in ctx.history {
-            messages.append(["role": "user", "content": content(TurnRenderer.parts(h.input, includeImages: h.includeImages, space: space))])
+            messages.append(["role": "user", "content": content(TurnRenderer.parts(h.input, includeImages: h.includeImages, space: space, resize: ctx.imageResize))])
             messages.append(["role": "assistant", "content": h.output])
         }
-        messages.append(["role": "user", "content": content(TurnRenderer.parts(ctx.input, includeImages: true, space: space))])
+        messages.append(["role": "user", "content": content(TurnRenderer.parts(ctx.input, includeImages: true, space: space, resize: ctx.imageResize))])
         var body: [String: Any] = [
             "model": ctx.config.modelID,
             "stream": true,

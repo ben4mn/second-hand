@@ -62,25 +62,56 @@ func syntheticButtonPNG() throws -> Data {
 }
 
 /// Sends the button picture and asks for a click; returns the parsed commands.
-private func liveCall(_ session: any ModelSession, model: String, account: String, space: CoordinateSpace = .pixels) async throws -> [ParsedCommand] {
+/// Sends the button picture and asks for a click; returns the parsed commands and
+/// the measured time to first token and to the first complete input command.
+private func liveCall(_ session: any ModelSession, model: String, account: String, space: CoordinateSpace = .pixels,
+                      startSession: Bool = true) async throws -> (commands: [ParsedCommand], firstTokenMs: Double?, firstCommandMs: Double?) {
     let png = try syntheticButtonPNG()
     let frame = SentFrame(encoded: EncodedFrame(frameID: FrameID(1), encoding: .png, pixelSize: CGSize(width: 640, height: 400), data: png, encodedAt: .now()),
                           info: FrameInfo(id: FrameID(1), capturedAt: .now(),
                                           geometry: DisplayGeometry(displayID: 1, frame: CGRect(x: 0, y: 0, width: 640, height: 400), scale: 1),
                                           pictureSize: CGSize(width: 640, height: 400), changeScore: 0))
-    let system = try ActionLanguagePrompt.render(coordinateSpace: space)
-    var reader = EventReader(session)
-    try await session.start(SessionConfig(systemPrompt: system, modelID: model, apiKey: APIKeyReference(keychainAccount: account), role: .actor,
-                                          coordinateSpace: space))
-    try await session.send(TurnInput(userText: "Click the blue OK button, then write done.", frames: [frame]))
-    let events = await reader.turn()
-    await session.close()
-    if let e = events.errors.first { Issue.record("provider error: \(e.message)") }
+    if startSession {
+        let system = try ActionLanguagePrompt.render(coordinateSpace: space)
+        try await session.start(SessionConfig(systemPrompt: system, modelID: model, apiKey: APIKeyReference(keychainAccount: account), role: .actor,
+                                              coordinateSpace: space))
+    }
     var parser = ActionStreamParser()
     parser.bind(frame: FrameID(1))
-    let commands = parser.feed(events.actionText) + parser.finish()
-    print("live \(model): \(events.actionText.debugDescription), usage \(String(describing: events.finish?.0))")
-    return commands
+    var commands: [ParsedCommand] = []
+    var text = ""
+    var firstToken: MonotonicInstant?, firstCommand: MonotonicInstant?
+    var usage: TokenUsage?
+    var iterator = session.events.makeAsyncIterator()
+    let sent = MonotonicInstant.now()
+    try await session.send(TurnInput(userText: "Click the blue OK button, then write done.", frames: [frame]))
+    reading: while let e = await iterator.next() {
+        switch e {
+        case .actionText(let t):
+            if firstToken == nil { firstToken = .now() }
+            text += t
+            let parsed = parser.feed(t)
+            if firstCommand == nil, parsed.contains(where: { $0.command.isInput }) { firstCommand = .now() }
+            commands += parsed
+        case .textDelta:
+            if firstToken == nil { firstToken = .now() }
+        case .error(let err):
+            Issue.record("provider error: \(err.message)")
+        case .turnFinished(let u, _):
+            usage = u
+            break reading
+        default:
+            break
+        }
+    }
+    let rest = parser.finish()
+    if firstCommand == nil, rest.contains(where: { $0.command.isInput }) { firstCommand = .now() }
+    commands += rest
+    let ft = firstToken.map { $0.seconds(since: sent) * 1000 }
+    let fc = firstCommand.map { $0.seconds(since: sent) * 1000 }
+    print("live \(model): first token \(ft.map { String(format: "%.0f", $0) } ?? "-") ms, first command \(fc.map { String(format: "%.0f", $0) } ?? "-") ms, "
+          + "text \(text.debugDescription), usage \(String(describing: usage))")
+    return (commands, ft, fc)
 }
 
 private func expectUsable(_ commands: [ParsedCommand]) {
@@ -89,18 +120,33 @@ private func expectUsable(_ commands: [ParsedCommand]) {
     if let p = clicks.first { print("live click at \(p)") }
 }
 
-@Test(.enabled(if: has("ANTHROPIC_API_KEY"), "set ANTHROPIC_API_KEY to run the live Anthropic test"), .timeLimit(.minutes(1)))
+@Test(.enabled(if: has("ANTHROPIC_API_KEY"), "set ANTHROPIC_API_KEY to run the live Anthropic test"), .timeLimit(.minutes(3)))
 func liveAnthropic() async throws {
-    let model = env["SH_LIVE_ANTHROPIC_MODEL"] ?? "claude-haiku-5-5"
-    let s = AnthropicSession(keys: StaticKeyResolver(["apikey.anthropic": env["ANTHROPIC_API_KEY"]!]))
-    expectUsable(try await liveCall(s, model: model, account: "apikey.anthropic"))
+    // SH_LIVE_ANTHROPIC_MODELS: comma-separated; SH_LIVE_RUNS: calls per model.
+    let models = (env["SH_LIVE_ANTHROPIC_MODELS"] ?? env["SH_LIVE_ANTHROPIC_MODEL"] ?? "claude-haiku-5-5").split(separator: ",").map(String.init)
+    let runs = max(1, Int(env["SH_LIVE_RUNS"] ?? "1") ?? 1)
+    for model in models {
+        var ft: [Double] = [], fc: [Double] = []
+        for _ in 0..<runs {
+            // A fresh session per run: no history, so every run is the same first turn
+            // (the system prompt is cached after the first run).
+            let s = AnthropicSession(keys: StaticKeyResolver(["apikey.anthropic": env["ANTHROPIC_API_KEY"]!]))
+            let r = try await liveCall(s, model: model, account: "apikey.anthropic")
+            await s.close()
+            expectUsable(r.commands)
+            if let x = r.firstTokenMs { ft.append(x) }
+            if let x = r.firstCommandMs { fc.append(x) }
+        }
+        func p50(_ v: [Double]) -> String { v.isEmpty ? "-" : String(format: "%.0f", v.sorted()[(v.count - 1) / 2]) }
+        print("live summary \(model): n=\(runs) first token p50 \(p50(ft)) ms \(ft.map { Int($0) }), first command p50 \(p50(fc)) ms \(fc.map { Int($0) })")
+    }
 }
 
 @Test(.enabled(if: has("OPENAI_API_KEY"), "set OPENAI_API_KEY to run the live OpenAI test"), .timeLimit(.minutes(1)))
 func liveOpenAI() async throws {
     let model = env["SH_LIVE_OPENAI_MODEL"] ?? "gpt-6-luna"
     let s = OpenAIResponsesSession(keys: StaticKeyResolver(["apikey.openAI": env["OPENAI_API_KEY"]!]))
-    expectUsable(try await liveCall(s, model: model, account: "apikey.openAI"))
+    expectUsable(try await liveCall(s, model: model, account: "apikey.openAI").commands)
 }
 
 @Test(.enabled(if: has("GEMINI_API_KEY"), "set GEMINI_API_KEY to run the live Gemini test"), .timeLimit(.minutes(1)))
@@ -108,7 +154,7 @@ func liveGemini() async throws {
     let model = env["SH_LIVE_GEMINI_MODEL"] ?? "gemini-3.5-flash-lite"
     let s = OpenAICompatibleSession(options: .gemini, capabilities: ProviderSessionFactory.defaultCapabilities(.gemini),
                                     keys: StaticKeyResolver(["apikey.gemini": env["GEMINI_API_KEY"]!]))
-    expectUsable(try await liveCall(s, model: model, account: "apikey.gemini", space: .norm1000))
+    expectUsable(try await liveCall(s, model: model, account: "apikey.gemini", space: .norm1000).commands)
 }
 
 @Test(.enabled(if: has("SH_OPENAI_COMPAT_BASE_URL") && has("SH_OPENAI_COMPAT_MODEL"),
@@ -118,5 +164,5 @@ func liveOpenAICompatible() async throws {
     let key = env["SH_OPENAI_COMPAT_API_KEY"] ?? ""
     let s = OpenAICompatibleSession(options: OpenAICompatibleOptions(baseURL: base, requiresKey: !key.isEmpty),
                                     keys: StaticKeyResolver(key.isEmpty ? [:] : ["apikey.openAICompatible": key]))
-    expectUsable(try await liveCall(s, model: env["SH_OPENAI_COMPAT_MODEL"]!, account: "apikey.openAICompatible"))
+    expectUsable(try await liveCall(s, model: env["SH_OPENAI_COMPAT_MODEL"]!, account: "apikey.openAICompatible").commands)
 }

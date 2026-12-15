@@ -52,7 +52,14 @@ public struct ProviderSessionFactory: Sendable {
     public func capabilities(for choice: ModelChoice) -> ProviderCapabilities {
         var caps = Self.defaultCapabilities(choice.provider)
         if let m = catalog.model(choice) {
-            if let c = m.coordinates { caps.preferredCoordinates = c }
+            switch m.coordinateSpace {
+            case .pixels: caps.preferredCoordinates = .pixels
+            case .norm1000: caps.preferredCoordinates = .norm1000
+            case .resizedPixels:
+                caps.preferredCoordinates = .pixels
+                caps.modelImageResize = m.imageResize ?? .qwen25VL
+            case nil: break
+            }
             if let s = m.maxImageLongSide { caps.maxImageLongSide = s }
         }
         return caps
@@ -64,6 +71,11 @@ public struct ProviderSessionFactory: Sendable {
             throw ModelError(kind: .invalidRequest, message: "\(choice) needs a live session, which is not available yet")
         }
         let caps = capabilities(for: choice)
+        var sessionOptions = sessionOptions
+        if let m = catalog.model(choice) {
+            sessionOptions.extraBody.merge(m.extraParams ?? [:]) { _, model in model }
+        }
+        sessionOptions.imageResize = caps.modelImageResize
         switch choice.provider {
         case .anthropic:
             return AnthropicSession(options: endpoints.anthropic, capabilities: caps, keys: keys, environment: environment, sessionOptions: sessionOptions)

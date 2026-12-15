@@ -13,12 +13,13 @@ enum TurnPart: Equatable {
 public enum TurnRenderer {
     /// Parts of one user turn: for each frame a label and its picture (or a note
     /// that the picture was dropped from history), then one text block.
-    static func parts(_ input: TurnInput, includeImages: Bool, space: CoordinateSpace) -> [TurnPart] {
+    static func parts(_ input: TurnInput, includeImages: Bool, space: CoordinateSpace, resize: ImageResizeRule? = nil) -> [TurnPart] {
         var parts: [TurnPart] = []
         for f in input.frames {
             let id = f.encoded.frameID.rawValue
             if includeImages {
-                let size = "\(Int(f.encoded.pixelSize.width))x\(Int(f.encoded.pixelSize.height))"
+                let seen = resize?.resized(f.encoded.pixelSize) ?? f.encoded.pixelSize
+                let size = "\(Int(seen.width))x\(Int(seen.height))"
                 parts.append(.text(space == .pixels ? "Frame \(id) (\(size) pixels):" : "Frame \(id):"))
                 parts.append(.image(f.encoded))
             } else {

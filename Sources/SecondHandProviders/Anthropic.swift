@@ -70,7 +70,7 @@ struct AnthropicWire: WireAdapter {
         r.setValue(options.apiVersion, forHTTPHeaderField: "anthropic-version")
         if let key = ctx.key { r.setValue(key, forHTTPHeaderField: "x-api-key") }
         if !options.betas.isEmpty { r.setValue(options.betas.joined(separator: ","), forHTTPHeaderField: "anthropic-beta") }
-        r.httpBody = try JSON.data(body(ctx))
+        r.httpBody = try ctx.encode(body(ctx))
         return r
     }
 
@@ -84,10 +84,10 @@ struct AnthropicWire: WireAdapter {
 
         var messages: [[String: Any]] = []
         for h in ctx.history {
-            messages.append(["role": "user", "content": blocks(TurnRenderer.parts(h.input, includeImages: h.includeImages, space: space))])
+            messages.append(["role": "user", "content": blocks(TurnRenderer.parts(h.input, includeImages: h.includeImages, space: space, resize: ctx.imageResize))])
             messages.append(["role": "assistant", "content": [["type": "text", "text": h.output]]])
         }
-        var current = blocks(TurnRenderer.parts(ctx.input, includeImages: true, space: space))
+        var current = blocks(TurnRenderer.parts(ctx.input, includeImages: true, space: space, resize: ctx.imageResize))
         if ctx.promptCaching, ctx.stateful, !current.isEmpty { current[current.count - 1]["cache_control"] = cache }
         messages.append(["role": "user", "content": current])
 

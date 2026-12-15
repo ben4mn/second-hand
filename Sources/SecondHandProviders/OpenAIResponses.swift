@@ -63,7 +63,7 @@ struct OpenAIResponsesWire: WireAdapter {
         r.setValue("application/json", forHTTPHeaderField: "content-type")
         r.setValue("text/event-stream", forHTTPHeaderField: "accept")
         if let key = ctx.key { r.setValue("Bearer \(key)", forHTTPHeaderField: "authorization") }
-        r.httpBody = try JSON.data(body(ctx))
+        r.httpBody = try ctx.encode(body(ctx))
         return r
     }
 
@@ -76,10 +76,10 @@ struct OpenAIResponsesWire: WireAdapter {
         if explicit { system["prompt_cache_breakpoint"] = breakpoint }
         var input: [[String: Any]] = [["role": "developer", "content": [system]]]
         for h in ctx.history {
-            input.append(["role": "user", "content": content(TurnRenderer.parts(h.input, includeImages: h.includeImages, space: space))])
+            input.append(["role": "user", "content": content(TurnRenderer.parts(h.input, includeImages: h.includeImages, space: space, resize: ctx.imageResize))])
             input.append(["role": "assistant", "content": h.output])
         }
-        var current = content(TurnRenderer.parts(ctx.input, includeImages: true, space: space))
+        var current = content(TurnRenderer.parts(ctx.input, includeImages: true, space: space, resize: ctx.imageResize))
         if explicit, ctx.stateful, !current.isEmpty { current[current.count - 1]["prompt_cache_breakpoint"] = breakpoint }
         input.append(["role": "user", "content": current])
 

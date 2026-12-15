@@ -28,7 +28,7 @@ jobs:
         run: swift build
 
       - name: swift test
-        run: swift test
+        run: swift test --no-parallel # parallel tests starve the 3-core runner
 
       - name: Install XcodeGen
         run: brew install xcodegen

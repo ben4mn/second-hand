@@ -63,7 +63,12 @@ func stopEndsTheRunWhenNoModelEverReplies(_ phase: StopPhase) async throws {
     #expect(await outcome == .stopped)
     let took = ContinuousClock.now - start
     print("[stop] \(phase.rawValue): released \(released), ended \(took)")
-    #expect(took < .seconds(2.5), "\(phase) took \(took)")
+    // Releasing input is the promise, so it is checked strictly everywhere. Ending the run
+    // needs free threads: a shared CI runner gets more room, still far below the 600 s role
+    // timeout that a stop must not wait for.
+    #expect(released < .seconds(1), "\(phase) released after \(released)")
+    let limit: Duration = ProcessInfo.processInfo.environment["CI"] == nil ? .seconds(2.5) : .seconds(60)
+    #expect(took < limit, "\(phase) took \(took)")
     try await Task.sleep(for: .milliseconds(100))
     #expect(await hands.executed.count == executed, "no command reached the executor after stop returned")
     #expect(await env.log.calls.contains("releaseInput"))

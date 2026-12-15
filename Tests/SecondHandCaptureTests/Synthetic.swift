@@ -62,6 +62,20 @@ final class SyntheticProducer: FrameProducer, @unchecked Sendable {
     private(set) var stopCount = 0
     private(set) var lastDisplayID: CGDirectDisplayID??
     var failNextStart = false
+    /// Set to make `refresh()` work: it emits what this returns, stamped now.
+    var onRefresh: (@Sendable () -> (CVPixelBuffer, MonotonicInstant)?)?
+    private(set) var refreshCount = 0
+    var supportsRefresh: Bool { lock.withLock { onRefresh != nil } }
+
+    func refresh() async -> Bool {
+        let (h, make) = lock.withLock { () -> ((@Sendable (CapturedFrame) -> Void)?, (@Sendable () -> (CVPixelBuffer, MonotonicInstant)?)?) in
+            refreshCount += 1
+            return (handler, onRefresh)
+        }
+        guard let h, let (pb, t) = make?() else { return false }
+        h(CapturedFrame(pixelBuffer: pb, capturedAt: t, geometry: testGeometry))
+        return true
+    }
 
     func start(displayID: CGDirectDisplayID?, handler: @escaping @Sendable (CapturedFrame) -> Void) async throws {
         try lock.withLock {
@@ -120,3 +134,8 @@ func medianNs(_ samples: [UInt64]) -> UInt64 { samples.sorted()[samples.count / 
 /// Performance budgets are asserted at this multiple on CI runners (shared 3-core
 /// VMs with a paravirtual GPU, where Core Image JPEG takes ~40-70 ms); locally at 1x.
 let perfBudgetFactor: Double = ProcessInfo.processInfo.environment["CI"] != nil ? 6 : 1
+
+struct UncheckedSendable<T>: @unchecked Sendable {
+    let value: T
+    init(_ value: T) { self.value = value }
+}

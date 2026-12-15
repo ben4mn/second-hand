@@ -48,6 +48,26 @@ the synthetic-event fields and reaction p50/p90. Generic hooks in `host-run.sh`:
 `<run-dir>/tools/` goes to `~/tools`, `<run-dir>/grant-paths.txt` lists binaries
 to grant by path.
 
+### Live test suites
+
+```sh
+scripts/vm/run-e2e.sh --live-tests                  # both suites (~70 s from the Air)
+scripts/vm/run-e2e.sh --live-tests --suite input    # SH_LIVE_INPUT=1, --filter LiveInput
+scripts/vm/run-e2e.sh --live-tests --suite capture  # SH_LIVE_CAPTURE=1, --filter LiveCaptureTests
+```
+
+The package is synced to `$SH_DIR/live/pkg` on the mini and built there
+(`swift build --build-tests`, same arch and macOS family as the guest). The host's
+Xcode is shared into the VM read-only (`SHARE_XCODE=1` in `host-run.sh`) and
+symlinked at the same absolute path, so the bundle's rpaths resolve. The guest
+copies the package to the same path and runs the bundle with SwiftPM's
+`swiftpm-testing-helper` (plus the `DYLD_*` paths `swift test` would set): `swift
+test` itself would call `xcrun`, which refuses to run until the Xcode license is
+accepted inside the guest. TCC attributes a process started over SSH to
+`/usr/libexec/sshd-keygen-wrapper`, so that path gets all four grants
+(`grant-paths.txt`). Logs come back as `live-input.log` / `live-capture.log` next
+to `cmd.out` and a screenshot after each suite.
+
 - The command runs in the VM as `admin`, inside the auto-login GUI session, so
   `open` works. `$RESULTS` is the folder to write into. `$APPS` lists the
   installed paths.

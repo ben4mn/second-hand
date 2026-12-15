@@ -169,6 +169,45 @@ private func simulate(after: FrameID?, minQuietMs: Int, timeoutMs: Int, changeTi
         #expect(r.frameID == FrameID(3))
     }
 
+    /// The stream missed a change: after `stillRefreshMs` with no frame, the settle
+    /// wait takes a still frame, sees the change, and settles on it.
+    @Test func stillRefreshCatchesAChangeTheStreamMissed() async throws {
+        let clock = ManualCaptureClock()
+        let (source, producer, _) = makeSource(CaptureConfiguration(stillRefreshMs: 150), clock: clock)
+        let screen = UncheckedSendable(boxed)
+        producer.onRefresh = { (screen.value, clock.now()) }
+        try await source.start()
+        let f0 = source.push(blank, clock: clock)
+        clock.advance(milliseconds: 1000)
+        let task = Task { await source.waitForSettle(after: f0.id, minQuietMs: 120, timeoutMs: 3000) }
+        // Two deadlines: the timeout and the still-refresh poll.
+        #expect(await eventually { clock.pendingDeadlines.count == 2 })
+        #expect(producer.refreshCount == 0)
+        clock.advance(milliseconds: 150)
+        #expect(await eventually { producer.refreshCount == 1 && source.latest()?.id == FrameID(2) })
+        #expect(source.stillRefreshes == 1)
+        // The still frame is the change; 120 ms of quiet after it settles.
+        let quietAt = MonotonicInstant(nanoseconds: clock.now().nanoseconds + 120 * ms)
+        #expect(await eventually { clock.pendingDeadlines.contains(quietAt) })
+        clock.advance(to: quietAt)
+        let r = await task.value
+        #expect(r.changed && !r.timedOut)
+        #expect(r.settled)
+    }
+
+    @Test func noStillRefreshWithoutAfterFrameOrWhenOff() async throws {
+        let clock = ManualCaptureClock()
+        let (off, offProducer, _) = makeSource(CaptureConfiguration(stillRefreshMs: nil), clock: clock)
+        offProducer.onRefresh = { nil }
+        try await off.start()
+        let f0 = off.push(blank, clock: clock)
+        let t1 = Task { await off.waitForSettle(after: f0.id, minQuietMs: 120, timeoutMs: 300) }
+        #expect(await eventually { clock.pendingDeadlines.count == 1 })
+        clock.advance(milliseconds: 300)
+        _ = await t1.value
+        #expect(offProducer.refreshCount == 0)
+    }
+
     @Test func timeoutOnManualClock() async {
         let (source, _, clock) = makeSource()
         let f0 = source.push(blank, clock: clock)

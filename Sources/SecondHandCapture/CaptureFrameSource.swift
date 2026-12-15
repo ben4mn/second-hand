@@ -36,6 +36,7 @@ public final class CaptureFrameSource: FrameSource {
     private let clock: any CaptureClock
     private let encoder: FrameEncoder
     private let lifecycle = AsyncLock()
+    private let stillRefreshCount = Atomic<Int>(0)
 
     /// A source backed by ScreenCaptureKit. Call `start()` to begin capturing.
     public convenience init(configuration: CaptureConfiguration = CaptureConfiguration()) {
@@ -188,7 +189,11 @@ public final class CaptureFrameSource: FrameSource {
 
         return await withTaskCancellationHandler {
             var timer: Task<Void, Never>?
-            defer { timer?.cancel() }
+            let refresher = after == nil ? nil : stillRefresher(from: request.baseline)
+            defer {
+                timer?.cancel()
+                refresher?.cancel()
+            }
             var iterator = wakes.makeAsyncIterator()
             while true {
                 let snapshot = changeSnapshot()
@@ -210,6 +215,28 @@ public final class CaptureFrameSource: FrameSource {
             wake.finish()
         }
     }
+
+    /// While a settle wait runs: every `stillRefreshMs` without a new frame, ask the
+    /// producer for a still frame (see `CaptureConfiguration.stillRefreshMs`).
+    private func stillRefresher(from baseline: FrameID?) -> Task<Void, Never>? {
+        guard let interval = configuration.stillRefreshMs, producer.supportsRefresh else { return nil }
+        let step = UInt64(interval) * 1_000_000
+        return Task { [weak self, clock] in
+            var seen = baseline
+            while !Task.isCancelled {
+                guard (try? await clock.sleep(until: MonotonicInstant(nanoseconds: clock.now().nanoseconds &+ step))) != nil,
+                      let self, !Task.isCancelled else { return }
+                let latest = self.state.withLock { $0.ring.latest?.info.id }
+                if latest == seen {
+                    if await self.producer.refresh() { self.stillRefreshCount.add(1, ordering: .relaxed) }
+                }
+                seen = self.state.withLock { $0.ring.latest?.info.id }
+            }
+        }
+    }
+
+    /// How many still frames settle waits have asked for (diagnostics, tests).
+    public var stillRefreshes: Int { stillRefreshCount.load(ordering: .relaxed) }
 
     func changeSnapshot() -> ChangeSnapshot {
         state.withLock { ChangeSnapshot(latest: $0.ring.latest?.info.id, lastChanged: $0.lastChanged, lastChangeAt: $0.lastChangeAt) }

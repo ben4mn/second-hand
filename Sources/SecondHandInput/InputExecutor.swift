@@ -113,6 +113,9 @@ public actor InputExecutor: ActionExecutor {
 
     private func attach(_ m: InputMonitor) { monitor = m }
 
+    /// The live event tap's classification totals (nil without a tap).
+    public var tapCounts: InputMonitor.TapCounts? { monitor?.tapCounts }
+
     /// Stops the event tap (live executors). The executor then fails closed:
     /// nothing will notice the user, so call this only when tearing down.
     public func shutdown() async {

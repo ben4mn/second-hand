@@ -28,11 +28,18 @@ public struct CaptureConfiguration: Hashable, Sendable {
     public var excludedBundleIDs: Set<String>
     /// Change detection thresholds.
     public var changeDetection: ChangeDetectionConfig
+    /// During `waitForSettle(after:)`, if no frame has arrived for this long, take
+    /// one still frame of the same content (`SCScreenshotManager`) and ingest it.
+    /// The stream can fail to deliver an isolated change (seen in the macOS 15 VM:
+    /// about one in three single updates never produced a frame until the next
+    /// change), and a settle wait must not mistake that for "nothing happened".
+    /// Nil turns it off.
+    public var stillRefreshMs: Int?
 
     public init(displayID: CGDirectDisplayID? = nil, tileBudget: TileBudget = .default, targetFps: Int = 30,
                 queueDepth: Int = 6, showsCursor: Bool = false, ringCapacity: Int = 90, pixelRetention: Int = 3,
                 excludeCurrentProcess: Bool = true, excludedBundleIDs: Set<String> = [],
-                changeDetection: ChangeDetectionConfig = .default) {
+                changeDetection: ChangeDetectionConfig = .default, stillRefreshMs: Int? = 150) {
         self.displayID = displayID
         self.tileBudget = tileBudget
         self.targetFps = min(120, max(1, targetFps))
@@ -43,6 +50,7 @@ public struct CaptureConfiguration: Hashable, Sendable {
         self.excludeCurrentProcess = excludeCurrentProcess
         self.excludedBundleIDs = excludedBundleIDs
         self.changeDetection = changeDetection
+        self.stillRefreshMs = stillRefreshMs.map { max(16, $0) }
     }
 
     /// `minimumFrameInterval` in seconds: 1 / (2 x targetFps).
@@ -67,4 +75,14 @@ protocol FrameProducer: AnyObject, Sendable {
     /// one at a time, in capture order.
     func start(displayID: CGDirectDisplayID?, handler: @escaping @Sendable (CapturedFrame) -> Void) async throws
     func stop() async
+    /// Delivers one fresh frame through the running handler, outside the stream's
+    /// own schedule. Returns false if not running or it could not capture.
+    func refresh() async -> Bool
+    /// Whether `refresh()` can work at all (settle waits only poll if it can).
+    var supportsRefresh: Bool { get }
+}
+
+extension FrameProducer {
+    func refresh() async -> Bool { false }
+    var supportsRefresh: Bool { false }
 }

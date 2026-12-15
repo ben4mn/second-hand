@@ -19,7 +19,11 @@ synthetic NV12 buffers (`Tests/SecondHandCaptureTests/Synthetic.swift`).
 
 - Persistent `SCStream` on one display (default: the main display). The content
   filter excludes this process (all Second Hand windows, including the overlay) and
-  any `excludedBundleIDs`.
+  any `excludedBundleIDs`. The on-screen shareable content lists only apps that
+  have a window on screen, so when this process has none yet (the overlay is made
+  lazily) the producer looks itself up in the full list, then in
+  `SCShareableContent.currentProcess`. Without that, windows opened after the
+  stream started were captured (found by the live test in the VM).
 - Output size from `TileBudgetSizer` (below), pixel format NV12 full range (420f),
   `minimumFrameInterval` = 1/(2 x targetFps) (target 30), `queueDepth` 6 (6-8),
   `showsCursor` off by default so our own pointer moves are not screen changes.
@@ -104,6 +108,14 @@ deadline it returns; tests drive it with a discrete-event simulation and a
 - `after: nil`: only waits for quiet. Returns immediately if the screen is already
   quiet; `changed` means "changed since the newest frame at the call".
 - Cancellation returns at once with `timedOut == true`.
+- Still refresh: with `after` set, every `stillRefreshMs` (default 150) without a
+  new frame the source asks the producer for one still frame of the same filter,
+  size and format (`SCScreenshotManager.captureSampleBuffer`) and ingests it like a
+  stream frame. In the macOS 15 VM the stream did not deliver about one in three
+  isolated updates (it sent an `idle` status instead) until something else changed,
+  while a screenshot showed the update at once; without the refresh a settle wait
+  after a single UI change timed out with `changed == false` in 3 of 4 runs. Not
+  yet measured on hardware. `stillRefreshes` counts them; nil turns it off.
 
 ## Encoding
 
@@ -124,12 +136,24 @@ in `SecondHandAgent`; the agent can feed this one with `stage.rawValue`.)
 
 ```sh
 swift test --filter SecondHandCaptureTests                       # all synthetic
-SH_LIVE_CAPTURE=1 swift test --filter LiveCaptureTests            # real SCStream, 3 s
+scripts/vm/run-e2e.sh --live-tests --suite capture               # real SCStream, in the test VM
 ```
 
-The live test needs Screen Recording permission for the process running the tests
-and an awake, unlocked display. It opens a 240x240 window that changes color every
-16 ms (with own-process exclusion turned off) and asserts > 20 complete frames in 3 s,
-exact geometry, the sized picture and a decodable JPEG. Performance budgets are
+The live tests need Screen Recording permission for the process running the tests
+and an awake, unlocked display; run them in the test VM (`scripts/vm/README.md`).
+`streamsCompleteFramesWithCorrectGeometry` animates a 240x240 window every 16 ms
+(own-process exclusion off) and asserts the frame rate, exact geometry, the sized
+picture, a decodable JPEG, no settle while animating, settle soon after it stops,
+and one isolated change seen near the window and not far from it.
+`excludesEveryWindowOfThisProcess` puts magenta windows of the test process (normal
+and screen-saver level, `sharingType` left on) on screen and checks frames never
+show them, whether they opened before or after capture started, with a
+non-excluding capture as the control.
+
+Measured in the VM (macOS 15.7.7, 1440x900 at scale 1, M1 host): 42-52 fps while
+animating at `targetFps` 30 (the stream interval is 1/(2 x target)), picture
+1088x680, JPEG q0.8 at 1022x639 about 203 KB, settle 98-131 ms after the animation
+stops (`minQuietMs` 100), one isolated change settled in 180-220 ms with one still
+refresh. Idle frames (0-28 per second, change score 0) do not count as changes. Performance budgets are
 asserted at 1x locally and 6x when `CI` is set (GitHub macOS runners have a
 paravirtual GPU: JPEG encode there measured 41-71 ms, change detection 0.5-1.0 ms).

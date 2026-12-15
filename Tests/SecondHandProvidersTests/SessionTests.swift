@@ -521,3 +521,10 @@ func localServerWithoutKeyAndEndOfStreamWithoutDone() async throws {
     #expect(norm.count == 2)
     #expect(stableHash("abc") == stableHash("abc") && stableHash("abc") != stableHash("abd"))
 }
+
+@Test func voiceInterruptNoteSaysTheUserSpoke() {
+    let text = TurnRenderer.text(for: TurnInput(userText: "use the blue folder", notes: [.userInterrupted(.voice)]))
+    #expect(text.hasPrefix("User: use the blue folder"))
+    #expect(text.contains("Note: The user started speaking while you worked, so your remaining commands were dropped."))
+    #expect(!text.contains("mouse") && !text.contains("pressed a key"))
+}

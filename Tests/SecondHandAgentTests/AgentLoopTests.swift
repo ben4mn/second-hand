@@ -329,6 +329,22 @@ struct AgentLoopTests {
         #expect(asked.userText?.contains("Task: save a note") == true)
     }
 
+    /// A slow local watcher timed out and an unfinished task was reported as plainly done.
+    @Test(.timeLimit(.minutes(1)))
+    func watcherTimeoutLeavesDoneUnverifiedAndWarns() async throws {
+        var s = AgentSettings.testing
+        s.verifyDone = true
+        s.roleTimeoutMs = 1000
+        let rig = Rig(turns: [VM.turn(["done \"saved\""])], roles: [.watcher: [VM.turn(ttftMs: 60_000, ["YES"])]], settings: s)
+        let updates = rig.loop.updates
+        let warned = Task {
+            for await u in updates { if case .warning(let m) = u { return m } }
+            return ""
+        }
+        #expect(await rig.loop.run(task: "x") == .done(summary: "saved", verified: nil))
+        #expect(await warned.value == "watcher check gave no answer in time")
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func watcherRejectedDoneContinuesTheTask() async throws {
         var s = AgentSettings.testing

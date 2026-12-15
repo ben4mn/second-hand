@@ -117,7 +117,7 @@ func cliRunDoneExitsZeroAndWritesLatency() async throws {
     let log = Lines(), out = Lines()
     let code = await runner(log, out).run(args, environment: env)
     #expect(code == 0)
-    #expect(out.all == ["Done: typed hello"])
+    #expect(out.all == ["Done: typed hello (not verified)"], "the fake watcher gives no verdict")
     #expect(log.all.contains("  > click 3,3"))
     let json = try JSONSerialization.jsonObject(with: Data(contentsOf: dir.appending(path: "lat.json"))) as? [String: Any]
     let meta = json?["metadata"] as? [String: String]

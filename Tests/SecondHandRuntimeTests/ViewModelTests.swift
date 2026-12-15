@@ -261,6 +261,8 @@ private func cmd(_ line: String, _ c: Command, seq: Int = 1) -> ParsedCommand {
     h.apply(.finished(.failed("No key")))
     #expect(h.title == "Failed: No key")
     #expect(SessionOutcome.done(summary: "", verified: false).summary == "Done (not verified)")
+    #expect(SessionOutcome.done(summary: "", verified: nil).summary == "Done (not verified)", "no answer from the check is not a yes")
+    #expect(SessionOutcome.done(summary: "", verified: true).summary == "Done")
     let long = String(repeating: "x", count: 80)
     #expect(HUDState.describe(cmd("type \"\(long)\"", .type(long))).count == 48)
 }

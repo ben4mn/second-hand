@@ -918,6 +918,7 @@ public actor AgentLoop {
         let result = await channel.call(input)
         timeout.cancel()
         if let e = result.error { updateContinuation.yield(.warning("\(role.rawValue) check failed: \(e.message)")) }
+        else if result.stop == .interrupted, !stopRequested { updateContinuation.yield(.warning("\(role.rawValue) check gave no answer in time")) }
         return result.ok ? result.text : nil
     }
 

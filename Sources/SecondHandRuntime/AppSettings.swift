@@ -2,6 +2,7 @@ import Foundation
 import SecondHandCore
 import SecondHandProtocol
 import SecondHandProviders
+import SecondHandVoice
 
 /// A global shortcut: a virtual key code plus modifiers. Default ⌥Space.
 public struct HotkeySpec: Codable, Hashable, Sendable {
@@ -55,11 +56,13 @@ public struct AppSettings: Codable, Hashable, Sendable {
     /// Readiness checks the user ran, newest per setup.
     public var measuredChecks: [ReadinessCheckResult]
     public var onboardingDone: Bool
+    public var voice: VoiceSettings
 
     public init(presetID: String = "anthropic-fast", roleOverrides: [String: ModelChoice] = [:],
                 compatibleBaseURL: String = RuntimeCatalog.localBaseURL.absoluteString, hotkey: HotkeySpec = .default,
                 cursorSpeed: MoveSpeed = .fast, blockedApps: [String] = [], auditDirectory: String? = nil,
-                showOverlay: Bool = true, measuredChecks: [ReadinessCheckResult] = [], onboardingDone: Bool = false) {
+                showOverlay: Bool = true, measuredChecks: [ReadinessCheckResult] = [], onboardingDone: Bool = false,
+                voice: VoiceSettings = VoiceSettings()) {
         self.presetID = presetID
         self.roleOverrides = roleOverrides
         self.compatibleBaseURL = compatibleBaseURL
@@ -70,10 +73,12 @@ public struct AppSettings: Codable, Hashable, Sendable {
         self.showOverlay = showOverlay
         self.measuredChecks = measuredChecks
         self.onboardingDone = onboardingDone
+        self.voice = voice
     }
 
     private enum CodingKeys: String, CodingKey {
         case presetID, roleOverrides, compatibleBaseURL, hotkey, cursorSpeed, blockedApps, auditDirectory, showOverlay, measuredChecks, onboardingDone
+        case voice
     }
 
     /// Missing fields take their defaults, so older settings keep loading.
@@ -90,6 +95,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         showOverlay = try c.decodeIfPresent(Bool.self, forKey: .showOverlay) ?? d.showOverlay
         measuredChecks = (try? c.decodeIfPresent([ReadinessCheckResult].self, forKey: .measuredChecks)) ?? d.measuredChecks
         onboardingDone = try c.decodeIfPresent(Bool.self, forKey: .onboardingDone) ?? d.onboardingDone
+        voice = (try? c.decodeIfPresent(VoiceSettings.self, forKey: .voice)) ?? d.voice
     }
 
     // MARK: Setup
@@ -167,6 +173,44 @@ public struct AppSettings: Codable, Hashable, Sendable {
                           cursorSpeed: cursorSpeed,
                           blockedBundleIDs: Set(blockedApps.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }),
                           auditLocation: auditURL, showOverlay: showOverlay)
+    }
+}
+
+/// Voice preferences. Voice itself needs macOS 26 (on-device speech).
+public struct VoiceSettings: Codable, Hashable, Sendable {
+    /// Turn the microphone on when the command bar opens.
+    public var listenOnOpen: Bool
+    /// Run the task as soon as the user stops talking.
+    public var runWhenUserStopsTalking: Bool
+    /// The pause that ends an utterance, in milliseconds.
+    public var endPauseMs: Int
+
+    /// The pauses the settings offer.
+    public static let pauseChoices = [500, 800, 1200, 2000]
+
+    public init(listenOnOpen: Bool = false, runWhenUserStopsTalking: Bool = true, endPauseMs: Int = 800) {
+        self.listenOnOpen = listenOnOpen
+        self.runWhenUserStopsTalking = runWhenUserStopsTalking
+        self.endPauseMs = endPauseMs
+    }
+
+    private enum CodingKeys: String, CodingKey { case listenOnOpen, runWhenUserStopsTalking, endPauseMs }
+
+    public init(from decoder: any Decoder) throws {
+        let d = VoiceSettings()
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        listenOnOpen = try c.decodeIfPresent(Bool.self, forKey: .listenOnOpen) ?? d.listenOnOpen
+        runWhenUserStopsTalking = try c.decodeIfPresent(Bool.self, forKey: .runWhenUserStopsTalking) ?? d.runWhenUserStopsTalking
+        endPauseMs = min(5000, max(200, try c.decodeIfPresent(Int.self, forKey: .endPauseMs) ?? d.endPauseMs))
+    }
+
+    /// The utterance tracker's settings for this pause.
+    public var tracker: UtteranceTracker.Settings {
+        UtteranceTracker.Settings(endSilenceMs: endPauseMs)
+    }
+
+    public var options: VoiceOptions {
+        VoiceOptions(runWhenUserStopsTalking: runWhenUserStopsTalking, planAhead: true)
     }
 }
 

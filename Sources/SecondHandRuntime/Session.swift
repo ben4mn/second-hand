@@ -45,12 +45,18 @@ public actor Session {
     private let options: SessionOptions
 
     private var used = false
+    /// Building the components and the loop, once (`warmUp` or `run`).
+    private var warming: Task<WarmResult, Never>?
+    private var warmReadiness: SetupReadiness?
+    private var warmRunAnyway = false
     private var components: SessionComponents?
     private var hands: ObservingExecutor?
     private var loop: AgentLoop?
     private var forwarders: [Task<Void, Never>] = []
     private nonisolated let activity = ActivityCounter()
     private var teardownDone = false
+    /// A task was handed to the loop (a discarded warm session has no latency to report).
+    private var ranTask = false
 
     private enum StopCause { case user, timeout }
     private var stopCause: StopCause?
@@ -82,17 +88,10 @@ public actor Session {
     // MARK: - Running
 
     /// Runs `task` to the end. `runAnyway` overrides a grade F block. `timeout` stops the
-    /// run and reports `.timedOut`.
+    /// run and reports `.timedOut`. After `warmUp` it uses the components built then.
     public func run(task: String, runAnyway: Bool = false, timeout: Duration? = nil) async -> SessionOutcome {
         guard !used else { return .failed("A session runs one task; create a new one") }
         used = true
-
-        let readiness = readiness()
-        let decision = AgentReadiness.decide(readiness, runAnyway: runAnyway)
-        emit(.readiness(readiness, decision))
-        if case .blocked(let reason) = decision {
-            return finish(.blockedByReadiness(reason))
-        }
 
         var timer: Task<Void, Never>?
         if let timeout {
@@ -103,47 +102,96 @@ public actor Session {
         }
         defer { timer?.cancel() }
 
-        emit(.preparing)
-        let result = await prepareAndRun(task: task, readiness: readiness, runAnyway: runAnyway)
+        switch await warmTask(runAnyway: runAnyway).value {
+        case .blocked(let reason):
+            return finish(.blockedByReadiness(reason))
+        case .failed(let outcome):
+            await teardown()
+            return finish(outcome)
+        case .ready:
+            break
+        }
+        let result = await runLoop(task: task, runAnyway: runAnyway)
         await teardown()
         return finish(result)
     }
 
-    private func prepareAndRun(task: String, readiness: SetupReadiness, runAnyway: Bool) async -> SessionOutcome {
+    /// Builds everything a run needs (readiness gate, components, model sessions,
+    /// capture, the agent loop) without starting a task, so voice can plan ahead while
+    /// the user is still talking. True when ready. A grade F setup (without `runAnyway`)
+    /// builds nothing. End an unused warm session with `discard()`.
+    public func warmUp(runAnyway: Bool = false) async -> Bool {
+        guard !used else { return false }
+        return await warmTask(runAnyway: runAnyway).value == .ready
+    }
+
+    /// Ends a session that was warmed up but never ran: everything is torn down and the
+    /// outcome is `.stopped`.
+    public func discard() async {
+        guard !used else { return }
+        used = true
+        if stopCause == nil { stopCause = .user }
+        if let w = warming { _ = await w.value }
+        if warming != nil { await teardown() }
+        _ = finish(.stopped)
+    }
+
+    private enum WarmResult: Equatable {
+        case ready
+        case blocked(String)
+        case failed(SessionOutcome)
+    }
+
+    private func warmTask(runAnyway: Bool) -> Task<WarmResult, Never> {
+        if let w = warming { return w }
+        let t = Task { await self.buildComponents(runAnyway: runAnyway) }
+        warming = t
+        return t
+    }
+
+    private func buildComponents(runAnyway: Bool) async -> WarmResult {
+        let readiness = readiness()
+        let decision = AgentReadiness.decide(readiness, runAnyway: runAnyway)
+        emit(.readiness(readiness, decision))
+        if case .blocked(let reason) = decision { return .blocked(reason) }
+        warmReadiness = readiness
+        warmRunAnyway = runAnyway
+        emit(.preparing)
+
         var c: SessionComponents
         do {
             c = try await environment.makeComponents(for: setup)
         } catch {
-            return .failed(Self.message(error))
+            return .failed(.failed(Self.message(error)))
         }
         // Count every role's tokens (the loop itself only sees the actor's turns).
         for (role, rs) in c.sessions {
             c.sessions[role] = RoleSession(session: MeteredModelSession(rs.session, role: role, meter: usage), config: rs.config)
         }
         components = c
-        if let stopped = stoppedOutcome() { return stopped }
+        if let stopped = stoppedOutcome() { return .failed(stopped) }
 
-        guard let actor = c.sessions[.actor] else { return .failed("The setup has no actor model") }
+        guard let actor = c.sessions[.actor] else { return .failed(.failed("The setup has no actor model")) }
         for role in ModelRole.allCases {
             guard let rs = c.sessions[role] else { continue }
             do {
                 try await rs.session.start(rs.config)
             } catch {
-                return .failed("Could not start the \(role.rawValue) model (\(rs.config.modelID)): \(Self.message(error))")
+                return .failed(.failed("Could not start the \(role.rawValue) model (\(rs.config.modelID)): \(Self.message(error))"))
             }
-            if let stopped = stoppedOutcome() { return stopped }
+            if let stopped = stoppedOutcome() { return .failed(stopped) }
         }
 
         do {
             try await c.lifecycle.startCapture()
         } catch {
-            return .failed("Could not start screen capture: \(Self.message(error))")
+            return .failed(.failed("Could not start screen capture: \(Self.message(error))"))
         }
         guard await waitForFirstFrame(c.frames) else {
-            if let stopped = stoppedOutcome() { return stopped }
-            return .failed("No screen frames arrived. Check the Screen Recording permission.")
+            if let stopped = stoppedOutcome() { return .failed(stopped) }
+            return .failed(.failed("No screen frames arrived. Check the Screen Recording permission."))
         }
-        if let stopped = stoppedOutcome() { return stopped }
+        if let stopped = stoppedOutcome() { return .failed(stopped) }
 
         let emit = self.emitter
         let hands = ObservingExecutor(inner: c.executor, emit: emit)
@@ -157,9 +205,15 @@ public actor Session {
         self.loop = loop
         latency = loop.latency
         startForwarding(loop)
+        return .ready
+    }
 
+    private func runLoop(task: String, runAnyway: Bool) async -> SessionOutcome {
+        if let stopped = stoppedOutcome() { return stopped }
+        guard let loop, let hands else { return .failed("The session is not ready") }
+        ranTask = true
         emit(.started(task: task))
-        var result = await loop.run(task: task, readiness: readiness, runAnyway: runAnyway)
+        var result = await loop.run(task: task, readiness: warmReadiness ?? readiness(), runAnyway: runAnyway || warmRunAnyway)
         while true {
             if let stopped = stoppedOutcome() { return stopped }
             switch result {
@@ -318,7 +372,7 @@ public actor Session {
             if let i = await Self.attempt("audit", { try await c.lifecycle.closeAudit() }) { issues.append(i) }
         }
         await drain()
-        if let latency { emit(.latency(latency.recorder.summaries())) }
+        if let latency, ranTask { emit(.latency(latency.recorder.summaries())) }
         for f in forwarders { f.cancel() }
         forwarders = []
         await hands?.finish()
@@ -397,6 +451,52 @@ public actor Session {
         if let e = error as? RuntimeError { return e.message }
         if let e = error as? ModelError { return e.message }
         return String(describing: error)
+    }
+}
+
+// MARK: - Voice
+
+extension Session: VoiceTarget {
+    public func voiceMode() async -> VoiceMode {
+        if outcome != nil || teardownDone { return .over }
+        guard used else { return .idle }
+        return .running(await loop?.state ?? .idle)
+    }
+
+    public func takesLiveAudio() async -> Bool { liveAudioSession() != nil }
+
+    public func pushAudio(_ chunk: AudioChunk) async {
+        guard used, outcome == nil else { return }
+        await liveAudioSession()?.pushAudio(chunk)
+    }
+
+    public func userStartedSpeaking() async {
+        guard used else { return }
+        await loop?.userStartedSpeaking()
+    }
+
+    public func userFinishedSpeaking(_ utterance: Utterance) async {
+        guard used else { return }
+        await loop?.userFinishedSpeaking(utterance)
+    }
+
+    /// Plans ahead for a draft task (a warm session that has not run yet).
+    public func prepare(draft: String) async {
+        guard !used else { return }
+        await loop?.prepare(draft: draft)
+    }
+
+    public func noteVoice(_ event: VoiceEvent) async {
+        guard used, outcome == nil, !event.isAudio else { return }
+        emit(.voice(event))
+    }
+
+    /// The actor, if it is a live session that takes microphone audio.
+    private func liveAudioSession() -> (any LiveModelSession)? {
+        guard let actor = components?.sessions[.actor]?.session else { return nil }
+        let inner = (actor as? MeteredModelSession)?.inner ?? actor
+        guard let live = inner as? any LiveModelSession, live.capabilities.liveAudioIn else { return nil }
+        return live
     }
 }
 

@@ -6,6 +6,7 @@ import Foundation
 public enum CLICommand: Hashable, Sendable {
     case run(RunArguments)
     case checkSetup(CheckArguments)
+    case transcribe(TranscribeArguments)
     case permissions
     case help
 }
@@ -56,6 +57,18 @@ public struct CheckArguments: Hashable, Sendable {
     public init(setup: String) { self.setup = setup }
 }
 
+/// `secondhand transcribe <audio-file>`: the on-device transcriber on a file (macOS 26).
+public struct TranscribeArguments: Hashable, Sendable {
+    public var file: String
+    /// A locale identifier such as `en-US`; nil uses the system language.
+    public var locale: String?
+
+    public init(file: String, locale: String? = nil) {
+        self.file = file
+        self.locale = locale
+    }
+}
+
 public struct CLIUsageError: Error, Hashable, Sendable, CustomStringConvertible {
     public var message: String
     public init(_ message: String) { self.message = message }
@@ -73,6 +86,7 @@ public enum CLIParser {
                      [--run-anyway] [--no-overlay] [--on-confirm deny|approve|ask]
                      [--auto-deny-confirms] [--quiet]
       secondhand check-setup <preset|path.json> [--measure] [--base-url URL]
+      secondhand transcribe <audio-file> [--locale en-US]
       secondhand permissions
 
     Keys come from ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY and
@@ -82,6 +96,9 @@ public enum CLIParser {
     --auto-deny-confirms (same as --on-confirm deny) denies them without asking.
 
     Exit codes (run): 0 done, 1 failed, 2 timeout, 3 stopped by user, 4 setup grade F.
+
+    transcribe prints the on-device recognizer's partial and final results with their
+    times, then the transcript (macOS 26; the speech model downloads once).
     """
 
     /// Parses arguments without the program name.
@@ -94,6 +111,20 @@ public enum CLIParser {
         case "permissions":
             guard rest.isEmpty else { throw CLIUsageError("permissions takes no arguments") }
             return .permissions
+        case "transcribe":
+            var files: [String] = []
+            var locale: String?
+            while !rest.isEmpty {
+                let a = rest.removeFirst()
+                switch a {
+                case "--locale": locale = try value(a, &rest)
+                default:
+                    if a.hasPrefix("--") { throw CLIUsageError("Unknown option \(a)") }
+                    files.append(a)
+                }
+            }
+            guard files.count == 1 else { throw CLIUsageError("transcribe needs one audio file") }
+            return .transcribe(TranscribeArguments(file: files[0], locale: locale))
         case "check-setup":
             var positional: [String] = []
             var check = CheckArguments(setup: "")

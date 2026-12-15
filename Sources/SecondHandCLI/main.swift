@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import SecondHandProtocol
 import SecondHandRuntime
+import SecondHandVoice
 
 // `secondhand`: run a task, grade a setup, or print permissions. Same libraries as
 // the app; meant for automated end-to-end runs (for example in the test VM over SSH).
@@ -64,6 +65,21 @@ final class SignalStopper: @unchecked Sendable {
     func register(_ s: Session) { lock.withLock { session = s } }
 }
 
+/// Download progress on stderr, every 10%.
+final class PercentLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last = -1
+    func report(_ fraction: Double) {
+        let step = Int(fraction * 10)
+        let show: Bool = lock.withLock {
+            guard step > last else { return false }
+            last = step
+            return true
+        }
+        if show { writeErr("  \(step * 10)%") }
+    }
+}
+
 switch command {
 case .help:
     print(CLIParser.usage)
@@ -77,6 +93,40 @@ case .permissions:
 case .checkSetup(let args):
     Task {
         let code = await runner().checkSetup(args)
+        exit(code)
+    }
+    dispatchMain()
+
+case .transcribe(let args):
+    // On-device speech on a file: prints timed partial and final results, so the real
+    // transcriber can be checked from Terminal. Needs no microphone.
+    guard #available(macOS 26.0, *) else {
+        writeErr("secondhand: on-device speech needs macOS 26")
+        exit(1)
+    }
+    let url = URL(fileURLWithPath: (args.file as NSString).expandingTildeInPath)
+    guard FileManager.default.isReadableFile(atPath: url.path) else {
+        writeErr("secondhand: cannot read \(args.file)")
+        exit(1)
+    }
+    let locale = args.locale.map { Locale(identifier: $0) } ?? .current
+    Task {
+        var availability = await OnDeviceTranscriber.availability(locale: locale)
+        if availability == .needsDownload || availability == .preparing(progress: nil) {
+            writeErr("secondhand: downloading the on-device speech model (once)")
+            let shown = PercentLog()
+            do {
+                availability = try await OnDeviceTranscriber.installAssets(locale: locale) { p in shown.report(p) }
+            } catch {
+                writeErr("secondhand: the speech model could not be downloaded: \(error.localizedDescription)")
+                exit(1)
+            }
+        }
+        guard availability == .ready else {
+            writeErr("secondhand: \(availability.summary)")
+            exit(1)
+        }
+        let code = await runner().transcribe(OnDeviceTranscriber.transcribe(file: url, locale: locale))
         exit(code)
     }
     dispatchMain()

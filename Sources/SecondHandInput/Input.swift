@@ -1,6 +1,7 @@
 import SecondHandCore
 
-// Placeholder. Phase 2 adds synthetic input, the overlay, and user-input-wins arbitration.
+// Hands: synthetic input (CGEvent), the overlay, and user-input-wins arbitration.
+// See docs/hands.md.
 
 public enum SecondHandInput {
     public static let moduleName = "SecondHandInput"

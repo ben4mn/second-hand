@@ -1,0 +1,162 @@
+# Hands (SecondHandInput)
+
+Synthetic input, the overlay, and user-input-wins arbitration. Implements the
+Core contracts `ActionExecutor` (`InputExecutor`), `OverlayRenderer`
+(`ScreenOverlay`) and `ActionContextProvider` (`AXContextProvider`).
+
+```
+agent loop ──execute(cmd, mapper)──► InputExecutor ──CGEvent──► EventSink ──► HID stream
+                                         ▲    │                     (SystemEventSink / RecordingEventSink)
+                       generation/latch  │    └─ noteAgentPointer
+                                         │
+HID stream ──► InputMonitor (listen-only CGEventTap) ──TapEvent──► InputArbiter ──► UserInterrupt stream
+```
+
+## Event tag
+
+Every event Hands posts carries `EventTag.value` in `kCGEventSourceUserData`:
+
+```
+0x0032_4E44_4841_4E44   = ASCII "2NDHAND", packed big-endian into an Int64
+```
+
+It is set twice: as the private `CGEventSource`'s `userData`, and stamped
+explicitly on each event. The tap treats tagged events as ours and everything
+else as the user.
+
+## Event source
+
+One `CGEventSource(stateID: .privateState)`: our posts do not change the
+system's idea of what the hardware holds. Local-event suppression is turned off
+(`localEventsSuppressionInterval = 0`, local mouse and keyboard events
+permitted during suppression), so the user's real input is never muted after we
+post. Events go to `kCGHIDEventTap` and therefore pass through session taps,
+including ours.
+
+## Commands
+
+| Command | Events |
+|---|---|
+| `move` | Glide (below) of `mouseMoved`, or `*MouseDragged` while a button is held. |
+| `click` | Approach glide (default speed), settle, then per click: down/up with `clickState` = 1, 2, 3... (count clamped 1...10). Right = `rightMouse*`, middle = `otherMouse*` button 2. Held modifiers go on the flags (`hold cmd` + `click` = cmd-click). |
+| `drag` | Approach, left down, `dragHold` pause, timed `leftMouseDragged` steps (at least `minSteps`), left up at the target. |
+| `scroll` | Approach if `at`, then one event per notch. Default pixel mode: 40 pt per notch, continuous; `.lines` uses line units. Language `+dy` (reveal below) becomes a negative wheel delta. Capped at 200 notches. |
+| `type`, `typeDelta` | `CGEventKeyboardSetUnicodeString`, 20 UTF-16 units per event, split only between grapheme clusters (a longer single cluster splits between scalars, never inside a surrogate pair). `\n`/`\r\n`/`\r` press Return, `\t` presses Tab. Down and up are posted back to back. Never the clipboard. `type` with `textAlreadyStreamed` types nothing and returns `ok`. |
+| `key` | Per chord: modifier downs as `flagsChanged` (canonical order cmd, ctrl, opt, shift, fn), key down, key up, modifier ups in reverse. Modifiers already held are not re-pressed. Arrows carry numeric-pad + fn flags, the navigation block and F-keys carry fn, as hardware does. Character keys use the current layout (`TISCopyCurrentKeyboardLayoutInputSource` + `UCKeyTranslate`, then the ASCII-capable layout, then US ANSI); shift/option are added if the layout needs them (`cmd++` = cmd+shift+=). A modifier-free character with no key is typed as text; with modifiers it fails `unmappable`. |
+| `hold`, `release` | Down or up, recorded in `HeldState`. `release all` = `releaseAll()`. Releasing something not held is a no-op. Pressing a held key lets it up first. |
+| `ask`, `confirm` | `needsUser`. |
+| `wait`, `wait-change` | `failed: unsupported` (the agent loop owns timing). |
+| `say`, `done`, `frame`, overlay | `failed: unsupported`. |
+
+`releaseAll()` releases buttons, then keys, then modifiers (reverse press order),
+ignores arbitration and post failures, and always leaves `HeldState` empty. Every
+press (including the transient ones inside a click or chord) goes through
+`HeldState`, so an abort at any point leaves nothing stuck (property-tested over
+1000 random sequences with random interrupts).
+
+## Motion
+
+`MotionProfile`: fast 5200 pt/s, smooth 2600 pt/s, calibrated at 600 pt:
+
+```
+duration(d) = (600 / speed) * ln(1 + d/100) / ln(1 + 600/100)
+              clamped to [16 ms, 2.5 * 600/speed]
+steps       = max(6, ceil(duration * 120 Hz)), cubic ease-in-out, last step exactly on target
+```
+
+600 pt takes 115 ms fast, 231 ms smooth. `instant` is one event. Coordinates are
+mapped with the command's `CoordinateMapper` (Core), so Retina, downscaled
+pictures, `norm1000`, several displays and negative origins all work; points are
+clamped onto the frame's display.
+
+## User input always wins
+
+`InputMonitor` runs a listen-only `CGEventTap` (session tap, head insert) on its
+own thread. It never modifies or drops events, so a single Esc reaches the app.
+If the system disables the tap (`tapDisabledByTimeout` / `ByUserInput`) it is
+re-enabled at once. `InputArbiter` classifies each event:
+
+- tagged: ours, ignored;
+- untagged pointer move within 1 pt of the last point Hands set: jitter, ignored;
+- anything else untagged (moves, clicks, scrolls, key downs, modifier changes): the user.
+
+While the agent is engaged (from the first `execute` until `abortAll`), the first
+user event emits a `UserInterrupt` (`mouse` or `keyboard`) and **latches**: the
+in-flight command stops at its next step (steps are at most ~8 ms apart),
+`releaseAll()` runs, queued `execute` calls return `interrupted`, and every
+command returns `interrupted` until the agent calls `abortAll` (or `resume()`).
+Then each command first waits out the quiet period: pointer 600 ms, click
+1200 ms, keyboard 800 ms after the last user input of that kind
+(`ArbiterConfiguration`), and never runs while the user holds a key or button.
+If quiet does not come within `maxQuietWait` (3 s) the command returns
+`interrupted`. Key and button ups count for quiet but never emit.
+
+Two user Escape downs within 1.0 s (inclusive, autorepeat ignored) emit
+`doubleEscape` (= stop), engaged or not. While engaged, the first Esc is also a
+`keyboard` interrupt (pause), the second the stop.
+
+`abortAll(reason:)` drops in-flight and queued commands (`failed: aborted`),
+releases everything, clears the latch and disengages.
+
+## Permissions
+
+`InputExecutor.live()` checks Accessibility (`AXIsProcessTrusted` and
+`CGPreflightPostEventAccess`) and Input Monitoring (`CGPreflightListenEventAccess`)
+and throws `HandsError.accessibilityNotGranted` / `.inputMonitoringNotGranted`
+with a message naming the System Settings pane, or `.eventTapUnavailable` if the
+tap still cannot be created. It never degrades silently: without the tap nothing
+could notice the user, so there is no executor without it.
+
+## Safety
+
+Hands has no policy of its own. The agent may pass an `InputGate`
+(`(ParsedCommand, ActionContext) -> allow | confirm | block`), normally a wrapper
+around its `SafetyPolicy` (Input cannot import SecondHandSafety). With a gate,
+the executor looks up the context at the mapped anchor with its
+`ActionContextProvider`; `block` returns `blocked`, `confirm` returns `needsUser`.
+
+## ActionContextProvider
+
+`AXContextProvider` returns the frontmost app's bundle id and, at a point, the
+element from `AXUIElementCopyElementAtPosition`: role, title, description and
+value (whitespace collapsed, capped at 160 characters), and
+`targetIsSecureTextField` (`AXSecureTextField` role or subrole). Values of secure
+fields are never read. AX calls use a 250 ms messaging timeout.
+
+`ActionContext` gained three fields for this (`targetAXDescription`,
+`targetAXValue`, `targetIsSecureTextField`); the change is additive with
+defaults, so existing callers compile unchanged.
+
+## Overlay
+
+`ScreenOverlay` → `OverlayController` → one `OverlayCanvas` (Core Animation layer
+tree, top-left geometry) per display, each shown in an `NSPanel`:
+borderless + non-activating, `ignoresMouseEvents`, `.screenSaver` level, on all
+Spaces and over full-screen apps (`canJoinAllSpaces`, `fullScreenAuxiliary`,
+`stationary`, `ignoresCycle`), no shadow, hidden from the AX tree. Marks go to
+every display they touch. `point`, `circle`, `arrow`, `box`, `label`, `clear`;
+`showIntent` moves a drawn agent cursor and pulses a ring at click and drag
+points (fire-and-forget on the main actor, so it never delays input). Static
+marks have no animations or timers and panels are ordered out when empty, so an
+idle overlay costs no CPU. Display changes rebuild the canvases.
+
+**Capture exclusion.** Eyes builds its `SCContentFilter` excluding Second Hand's
+own app, which is what keeps the overlay out of the model's frames. The panels
+also set `sharingType = .none`; on current macOS ScreenCaptureKit may not honor
+that for every capture path, so it is a second layer (it does keep the overlay out
+of legacy window capture and some screen sharing), not the mechanism we rely on.
+
+## Testing
+
+- All posting goes through `EventSink`; tests use `RecordingEventSink` (records
+  `EventSnapshot`s, can fail posts, can react to each post) and a virtual clock.
+- `swift test --filter SecondHandInputTests`: never posts, never opens a window,
+  never creates a tap.
+- Live tests post real input, open their own window, create the tap and verify
+  through AX. They run only with the env var set, and only in the test VM:
+
+  ```sh
+  SH_LIVE_INPUT=1 swift test --filter LiveInput
+  ```
+
+  The test runner needs Accessibility and Input Monitoring there.

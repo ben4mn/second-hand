@@ -1,0 +1,159 @@
+# Action language, v1.0
+
+The text language a model writes to drive the Mac. One command per line. Each
+line runs as soon as its newline arrives, while the model keeps writing.
+
+Implementation: AST in `SecondHandCore` (`Command`, `ParsedCommand`), parser and
+serializer in `SecondHandProtocol` (`ActionStreamParser`, `Command.line`),
+model-facing prompt in `Sources/SecondHandProtocol/Resources/action-language-prompt.md`.
+
+## Design goals
+
+1. **Short.** Few tokens per action: `click 412,88` not JSON.
+2. **Easy for any model.** Plain words, one shape per command, no nesting.
+3. **Streamable.** Line = unit of execution. No command needs a later line.
+4. **Tolerant.** Never throws. Bad lines become `ParseIssue`s and are skipped.
+5. **Grounded.** Every command is bound to the frame it was written against.
+
+## Lines
+
+- A line ends at `\n`. A trailing `\r` is dropped (CRLF is fine).
+- Leading spaces/tabs are ignored. Keywords are case-insensitive (`Click` = `click`).
+- One leading list marker is ignored: `- `, `* `, `+ `, `> `, `1. `, `1) `.
+- Blank lines, lines starting with `#`, and code-fence lines (```` ``` ````, `~~~`, with
+  any info string) are ignored silently. Commands inside fences parse normally.
+- A trailing comment ` # ...` is allowed after any command except `key` (where `#`
+  is a key).
+- Any other line whose first word is not a keyword is prose: it yields a
+  `ParseIssue(kind: .notACommand)` and nothing runs. So models may think aloud, but
+  a prose line must not start with a command word.
+- A keyword with arguments that do not parse yields `.invalidArguments` and nothing
+  runs. The parser never guesses text arguments: `type hello` (no quotes) is rejected.
+- Lines over `maxLineBytes` (64 KiB) are dropped with `.lineTooLong`, except `type`
+  lines, which are never dropped.
+
+## Values
+
+| Value | Syntax | Notes |
+|---|---|---|
+| point | `x,y` | Integers. Spaces after the comma are fine, `(x,y)` is fine. A missing comma (`x y`) and decimals are accepted with a `.repaired` issue (decimals round). |
+| string | `"..."` | JSON escapes: `\" \\ \/ \b \f \n \r \t \uXXXX` (surrogate pairs combine). Unknown escapes such as `\U` are kept literally (`C:\Users` survives). An unterminated string runs to end of line (`.repaired`). |
+| duration | `500`, `500ms`, `1.5s` | Milliseconds unless suffixed `s`. |
+| frame id | `12` or `f12` | Unsigned integer, as shown to the model. |
+
+### Coordinates
+
+Default space `pixels`: integer pixels of **the picture the model was sent**
+(`EncodedFrame.pixelSize`), origin top-left. A session may use `norm1000` instead:
+0...1000 on both axes regardless of picture size. The parser keeps numbers raw and
+does not know the space. `CoordinateMapper` (Core) turns them into global screen
+points using the frame's `DisplayGeometry` (display origin across displays, size in
+points, backing scale) and the picture size:
+
+```
+screen.x = display.minX + x * display.width  / extent.width
+screen.y = display.minY + y * display.height / extent.height
+extent   = pictureSize (pixels) | 1000x1000 (norm1000)
+```
+
+The result is clamped onto the display (the far edge maps to its last physical
+pixel). Lengths (circle radius, box size) scale the same way.
+
+## Commands
+
+`[...]` optional, `a|b` alternatives. Canonical form is what the serializer writes.
+
+| Command | Meaning |
+|---|---|
+| `frame <id>` | Bind following commands to frame `id`. Before any `frame` line, commands bind to the parser's `initialFrame` (the agent sets it to the frame sent with the turn). |
+| `move x,y [instant\|fast\|smooth]` | Move the pointer. No speed: executor default. |
+| `click [x,y] [left\|right\|middle] [xN]` | Click; `xN` = click count 1...10 (`x2` double). No point: click where the pointer is. Options in any order; `at x,y` also accepted. Aliases: `double-click`, `triple-click`, `right-click` (also `doubleclick`, `dclick`, `rightclick`, `rclick`). |
+| `drag x,y -> x,y` | Left-button drag. `->`, `→` or `to`, or nothing between points. |
+| `scroll dy[,dx] [at x,y]` | Wheel notches. Positive `dy` scrolls down (reveals content below), positive `dx` right. Also `scroll up\|down\|left\|right [n]` (default 3). No `at`: under the pointer. |
+| `type "text"` | Type the text. Streams (below). Trailing text after the closing quote is ignored (`.repaired`), never rejected, so streaming and whole-line parsing always agree. |
+| `key chord [chord...]` | Press chords in order. Alias `press`. |
+| `hold <key>` / `hold mouse [button]` | Press and keep down. |
+| `release <key>` / `release mouse [button]` / `release all` | Let go. |
+| `wait <ms>` | Fixed pause. Prefer `wait-change`. Agent caps it (default 10 s). |
+| `wait-change [timeout]` | Wait until the screen changes and then settles, or the timeout (agent default 3 s). Aliases `waitchange`, `wait_change`. |
+| `say "text"` | Message to the user (shown and/or spoken). |
+| `ask "question"` | Pause until the user answers; the answer comes back next turn. |
+| `confirm "reason" [x,y]` | The user must approve with a real keypress before the next command runs. Optional point shows what is being approved. |
+| `done ["summary"]` | Task finished. No summary = empty. |
+| `point x,y ["label"]` | Overlay: pointer marker. |
+| `circle x,y,r` | Overlay: circle, radius in coordinate units. |
+| `arrow x,y -> x,y` | Overlay: arrow. |
+| `box x,y,w,h` | Overlay: rectangle. Alias `rect`. |
+| `label x,y "text"` | Overlay: text callout. |
+| `clear` | Overlay: remove all drawings. |
+
+Overlay commands never click.
+
+### Keys
+
+A chord is `mod+mod+key`. Modifiers (canonical order `cmd+ctrl+opt+shift+fn`):
+`cmd` (`command`, `meta`, `super`, `⌘`), `ctrl` (`control`, `ctl`, `⌃`),
+`opt` (`option`, `alt`, `⌥`), `shift` (`⇧`), `fn`.
+
+Named keys: `return` (`enter`), `tab`, `space`, `delete` (`backspace`, `del`),
+`forwarddelete`, `escape` (`esc`), `left` `right` `up` `down`, `home`, `end`,
+`pageup` (`pgup`), `pagedown` (`pgdn`), `capslock`, `f1`...`f20`, and the
+modifiers themselves (`key shift` taps shift, `hold cmd` holds it).
+
+Any other single character is a character key, lowercased (`cmd+T` = `cmd+t`;
+use `shift` explicitly). Spelled names: `plus` (`+`), `minus`, `hash`, `comma`.
+`cmd++` and a bare `+` also mean the plus key.
+
+## Streaming
+
+`ActionStreamParser.feed(_:) -> [ParsedCommand]` takes any chunking of the text,
+including chunks that split a multi-byte character or a CRLF. `finish()` flushes
+the last line if it has no newline. Guarantee (property-tested): the commands and
+issues are identical for every chunking.
+
+**Instant typing** (default on): once a partial line reads `type "`, the parser
+emits `.typeDelta(fragment)` commands with every fully decoded character as it
+arrives (an escape split across chunks is held back until complete, as is a
+trailing `\r`). When the line closes, any remainder comes as one more
+`.typeDelta`, then the final `.type(fullText)` with `textAlreadyStreamed == true`.
+Executors type deltas and skip such a final `.type`. The fragments and the final
+command share one sequence number. Off: one `.type` when the line closes.
+
+## ParsedCommand
+
+`seq` (monotonic from 1, per parser), `frame` (bound `FrameID?`), `sourceLine`
+(empty for fragments), `command`, `textAlreadyStreamed`.
+
+`ParseIssue`: line number, line text, kind (`notACommand`, `invalidArguments`,
+`repaired`, `lineTooLong`), message, and the `seq` for `repaired`. Read them with
+`takeIssues()`; the agent sends `invalidArguments` issues back to the model.
+
+## Serializer
+
+`Command.line` writes the canonical form. For every command in canonical form
+(lowercase character keys, click count 1...10, non-negative sizes),
+`parse(cmd.line) == cmd` (property-tested). `typeDelta(s)` serializes as `type "s"`.
+
+## Receipts back to the model
+
+Each command produces a `Receipt`; the next turn lists them as `#<seq> <outcome>`:
+`ok`, `stale` (screen changed near the target first), `blocked: reason`,
+`interrupted`, `failed: reason`, `needs-user`.
+
+## Decisions (and why)
+
+1. **AST in Core, parser in Protocol.** AGENTS.md lets Input depend only on Core, and
+   Input executes commands. Keeping only plain value types in Core keeps the rule.
+2. **Prose is an issue, not an error.** Models wrap output in explanations; the cost
+   of ignoring a prose line is zero, the cost of guessing is a wrong click.
+3. **No unquoted text arguments.** `type the URL` in prose would otherwise type.
+4. **Trailing junk rejects a command, except after `type`.** A confused line should
+   not click; `type` must accept it because its text may already have been typed.
+5. **Scroll in wheel notches**, not pixels: models reason in "a bit / a lot", and a
+   notch is the same in both coordinate spaces.
+6. **`frame` is itself a `ParsedCommand`** (category `.binding`) so the stream is
+   lossless and logs show the binding.
+7. **`done` summary optional**, so a bare `done` line still ends the task.
+8. **`key` takes several chords** (`key cmd+a cmd+c`): fewer lines, same meaning.
+9. **Integers only on the wire**; decimals round with a `.repaired` issue.
+10. **Numbers above 10^9** are rejected (garbage protection).

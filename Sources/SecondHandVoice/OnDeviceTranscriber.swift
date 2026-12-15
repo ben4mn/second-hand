@@ -179,8 +179,9 @@ extension TranscriptResult {
     }
 }
 
-/// Reports a `Progress` fraction while a download runs.
-private final class ProgressWatcher: Sendable {
+/// Reports a `Progress` fraction while a download runs. The observation is only
+/// created and invalidated, never shared (it is not Sendable in the macOS 26 SDK).
+private final class ProgressWatcher: @unchecked Sendable {
     private let observation: NSKeyValueObservation
 
     init(_ progress: Progress, report: @escaping @Sendable (Double) -> Void) {

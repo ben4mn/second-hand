@@ -446,12 +446,18 @@ final class InterruptLog: @unchecked Sendable {
     @Test func abortDuringTheQuietPeriodDropsTheCommand() async throws {
         let sink = RecordingEventSink()
         var config = ArbiterConfiguration()
-        config.pointerQuietMs = 400
+        config.pointerQuietMs = 600_000 // only the abort can end the wait, however slow the machine
         let arbiter = InputArbiter(configuration: config)
-        let executor = InputExecutor(sink: sink, arbiter: arbiter, pointer: FixedPointerLocator(.zero))
+        let lookup = HeldContextProvider()
+        var limits = InputExecutor.Configuration()
+        limits.maxQuietWait = 600
+        let executor = InputExecutor(sink: sink, arbiter: arbiter, pointer: FixedPointerLocator(.zero),
+                                     gate: { _, _ in .allow }, contextProvider: lookup, configuration: limits)
         arbiter.observe(TapEvent(kind: .mouseMoved, location: CGPoint(x: 9, y: 9), at: .now())) // quiet period starts
         let run = Task { await executor.execute(parsed(.type("never"), seq: 1), mapper: wideMapper) }
-        try await Task.sleep(for: .milliseconds(100))
+        try await waitUntil { await lookup.isWaiting } // the command has arrived
+        await lookup.release()
+        try await Task.sleep(for: .milliseconds(100)) // let it reach the quiet period
         await executor.abortAll(reason: "stop")
         #expect(await run.value.outcome == .failed(reason: "aborted"))
         #expect(sink.events.isEmpty)

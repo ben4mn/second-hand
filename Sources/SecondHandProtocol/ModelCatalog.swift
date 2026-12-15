@@ -87,13 +87,16 @@ public struct CatalogPreset: Hashable, Sendable, Codable, Identifiable {
     public var setup: ModelSetup
     /// Shown next to the preset, e.g. "may be slow or inaccurate".
     public var warning: String?
+    /// Flagged as weak: graded at most C until a measurement replaces the catalog estimate.
+    public var weak: Bool?
 
-    public init(id: String, name: String, summary: String, setup: ModelSetup, warning: String? = nil) {
+    public init(id: String, name: String, summary: String, setup: ModelSetup, warning: String? = nil, weak: Bool? = nil) {
         self.id = id
         self.name = name
         self.summary = summary
         self.setup = setup
         self.warning = warning
+        self.weak = weak
     }
 }
 

@@ -16,14 +16,21 @@ extension ReadinessGrade {
 /// A small letter badge for a readiness grade.
 struct GradeBadge: View {
     let grade: ReadinessGrade
+    var untested = false
 
     var body: some View {
-        Text(grade.rawValue)
-            .font(.caption.weight(.bold).monospaced())
-            .foregroundStyle(grade == .C ? Color.black.opacity(0.75) : .white)
-            .frame(width: 18, height: 18)
-            .background(grade.tint.gradient, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-            .accessibilityLabel("Grade \(grade.rawValue)")
+        HStack(spacing: 4) {
+            Text(grade.rawValue)
+                .font(.caption.weight(.bold).monospaced())
+                .foregroundStyle(grade == .C ? Color.black.opacity(0.75) : .white)
+                .frame(width: 18, height: 18)
+                .background(grade.tint.gradient, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            if untested {
+                Text("untested").font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(untested ? "Grade \(grade.rawValue), untested" : "Grade \(grade.rawValue)")
     }
 }
 
@@ -31,6 +38,7 @@ struct GradeBadge: View {
 struct SetupChip: View {
     let name: String
     let grade: ReadinessGrade
+    var untested = false
 
     var body: some View {
         HStack(spacing: 6) {
@@ -38,7 +46,7 @@ struct SetupChip: View {
                 .foregroundStyle(.secondary)
             Text(name)
                 .lineLimit(1)
-            GradeBadge(grade: grade)
+            GradeBadge(grade: grade, untested: untested)
         }
         .font(.callout)
         .padding(.leading, 10)

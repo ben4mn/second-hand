@@ -82,7 +82,7 @@ struct OnboardingView: View {
                         Image(systemName: p.id == model.settings.presetID ? "largecircle.fill.circle" : "circle")
                             .foregroundStyle(p.id == model.settings.presetID ? Color.accentColor : .secondary)
                         VStack(alignment: .leading, spacing: 2) {
-                            HStack { Text(p.name).font(.body.weight(.medium)); GradeBadge(grade: p.grade) }
+                            HStack { Text(p.name).font(.body.weight(.medium)); GradeBadge(grade: p.grade, untested: p.untested) }
                             Text(p.summary).font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()

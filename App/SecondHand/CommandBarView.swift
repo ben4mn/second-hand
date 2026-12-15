@@ -48,7 +48,7 @@ struct CommandBarView: View {
 
             HStack(spacing: 8) {
                 Button { showPresets.toggle() } label: {
-                    SetupChip(name: model.setupName, grade: banner.grade)
+                    SetupChip(name: model.setupName, grade: banner.grade, untested: banner.untested)
                 }
                 .buttonStyle(.plain)
                 .help("Change the model setup")
@@ -63,7 +63,7 @@ struct CommandBarView: View {
                                     Image(systemName: "checkmark").opacity(p.id == model.settings.presetID ? 1 : 0)
                                     Text(p.name)
                                     Spacer(minLength: 16)
-                                    GradeBadge(grade: p.grade)
+                                    GradeBadge(grade: p.grade, untested: p.untested)
                                 }
                                 .padding(.horizontal, 8).padding(.vertical, 5)
                                 .contentShape(Rectangle())

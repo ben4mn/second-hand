@@ -104,6 +104,10 @@ public struct SetupReadiness: Hashable, Sendable {
     public var basis: Basis
     /// A better preset from the catalog, set when `grade.needsBanner`.
     public var recommendedPresetID: String?
+    /// True while the actor's speed or accuracy has never been measured (catalog
+    /// basis only). The UI shows "untested" next to the grade; such a setup is
+    /// capped at C until a readiness check or bench run measures it.
+    public var untested: Bool = false
 }
 
 /// Computes `SetupReadiness`. Rules are in docs/model-setups.md.
@@ -114,11 +118,19 @@ public enum SetupGrader {
 
     public static func grade(_ setup: ModelSetup, catalog: ModelCatalog, measured: ReadinessCheckResult? = nil,
                              thresholds: ReadinessThresholds = .standard) -> SetupReadiness {
-        grade(setup, catalog: catalog, measured: measured, thresholds: thresholds, recommend: true)
+        grade(setup, catalog: catalog, measured: measured, thresholds: thresholds, recommend: true, weakPreset: false)
+    }
+
+    /// Grades a catalog preset. Same as grading its setup, plus: a preset flagged
+    /// `weak` cannot show above C until a measurement replaces the catalog estimate.
+    public static func grade(preset: CatalogPreset, catalog: ModelCatalog, measured: ReadinessCheckResult? = nil,
+                             thresholds: ReadinessThresholds = .standard) -> SetupReadiness {
+        grade(preset.setup, catalog: catalog, measured: measured, thresholds: thresholds, recommend: true,
+              weakPreset: preset.weak == true)
     }
 
     private static func grade(_ setup: ModelSetup, catalog: ModelCatalog, measured: ReadinessCheckResult?,
-                              thresholds: ReadinessThresholds, recommend: Bool) -> SetupReadiness {
+                              thresholds: ReadinessThresholds, recommend: Bool, weakPreset: Bool) -> SetupReadiness {
         var warnings = hardRuleWarnings(setup, catalog: catalog)
 
         if let m = measured, m.setup == setup {
@@ -139,6 +151,10 @@ public enum SetupGrader {
         }
 
         // Catalog estimate for the actor.
+        var untested = false
+        if weakPreset {
+            warnings.append(.init(.warning, role: .actor, "This preset is flagged as weak: it may be slow or inaccurate until measured", caps: .C))
+        }
         if let actor = catalog.model(setup.actor) {
             if let ms = actor.firstTokenMs, let tier = actor.grounding {
                 let est = thresholds.grade(frameToFirstCommandMs: Double(ms) + catalogOverheadMs, grounding: groundingEstimate(tier, thresholds))
@@ -147,13 +163,17 @@ public enum SetupGrader {
                                           "\(actor.displayName) is expected to be slow or imprecise for driving the screen", caps: est))
                 }
                 if !actor.verified {
-                    warnings.append(.init(.info, role: .actor, "Speed and accuracy numbers for \(actor.displayName) are unverified; run the readiness check", caps: .A))
+                    untested = true
+                    warnings.append(.init(.warning, role: .actor, "\(actor.displayName) is untested: its speed and click accuracy have not been measured; run the readiness check", caps: .C))
                 }
             } else {
+                untested = true
                 warnings.append(.init(.warning, role: .actor, "No speed or accuracy data for \(actor.displayName); run the readiness check", caps: .C))
             }
+        } else {
+            untested = true // not in the catalog: hardRuleWarnings already capped it at C
         }
-        return finish(warnings, basis: .catalog, catalog: catalog, setup: setup, thresholds: thresholds, recommend: recommend)
+        return finish(warnings, basis: .catalog, catalog: catalog, setup: setup, thresholds: thresholds, recommend: recommend, untested: untested)
     }
 
     /// Rules that apply with or without measurements.
@@ -189,14 +209,15 @@ public enum SetupGrader {
     }
 
     private static func finish(_ warnings: [ReadinessWarning], basis: SetupReadiness.Basis, catalog: ModelCatalog,
-                               setup: ModelSetup, thresholds: ReadinessThresholds, recommend: Bool) -> SetupReadiness {
+                               setup: ModelSetup, thresholds: ReadinessThresholds, recommend: Bool,
+                               untested: Bool = false) -> SetupReadiness {
         let sorted = warnings.sorted { $0.caps > $1.caps }
         let grade = sorted.map(\.caps).max() ?? .A
         var rec: String?
         if recommend, grade.needsBanner {
             rec = recommendedPreset(excluding: setup, catalog: catalog, thresholds: thresholds)
         }
-        return SetupReadiness(grade: grade, warnings: sorted, basis: basis, recommendedPresetID: rec)
+        return SetupReadiness(grade: grade, warnings: sorted, basis: basis, recommendedPresetID: rec, untested: untested)
     }
 
     /// The first catalog preset (catalog order) with the best catalog grade, other than `setup`.
@@ -204,7 +225,8 @@ public enum SetupGrader {
                                          thresholds: ReadinessThresholds = .standard) -> String? {
         var best: (ReadinessGrade, String)?
         for p in catalog.presets where p.setup != setup {
-            let g = grade(p.setup, catalog: catalog, measured: nil, thresholds: thresholds, recommend: false).grade
+            let g = grade(p.setup, catalog: catalog, measured: nil, thresholds: thresholds, recommend: false,
+                          weakPreset: p.weak == true).grade
             if best == nil || g < best!.0 { best = (g, p.id) }
         }
         return best?.1

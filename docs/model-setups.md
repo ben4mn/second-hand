@@ -44,8 +44,11 @@ optional:
 
 The provider factory uses these over the provider defaults.
 
-**Every number is unverified** (`verified: false`) until SecondHandBench measures
-it; the bench will update the bundled file.
+**Every cloud number is unverified** (`verified: false`) until SecondHandBench measures
+it; the bench will update the bundled file. Model IDs and display names are a
+separate matter: see "Model ID sources".
+
+Preset field `weak` (optional bool): flagged as weak; graded at most C until measured.
 
 Model ids live only in this data and in user settings, never in logic.
 
@@ -159,8 +162,16 @@ basis, recommendedPresetID}`. Grade = worst cap among the warnings (A if none).
 
 Estimated frame → first command = `firstTokenMs` + 300 ms overhead; estimated
 grounding = tier A → 90%, B → 75%, C → 0%. Graded with the thresholds below.
-Actor with no numbers → C ("run the readiness check"). Unverified numbers add an
-info note.
+Actor with no numbers → C ("run the readiness check").
+
+**Untested cap.** While the catalog is the only basis, an actor with `verified:
+false` (speed or grounding never measured) caps the setup at C and is shown as
+"untested" next to the grade, so an estimate can never look like a measurement.
+A preset with `weak: true` (Budget) is capped at C the same way. A measured
+readiness check replaces the estimate and lifts both caps. Local presets stay A
+because their models are `verified: true`, backed by
+`docs/benchmarks/local-models-2026-12-14.json` (Holo-3.1 9B: first command p50
+0.90 s, 100% grounding at 1280 px; Holo-3.1 4B: 0.57 s, 97.5%); a test checks this.
 
 ### Measured (readiness check, after Phase 3/4)
 
@@ -187,4 +198,30 @@ A result replaces the catalog estimate (hard rules still apply).
   explicitly.
 - All warnings listed under the grade; info notes in secondary text.
 - A "Run readiness check" button whenever the basis is "estimated" or the setup changed.
+- "untested" beside the grade whenever the actor was never measured.
 - Preset warnings (e.g. Budget's "may be slow or inaccurate") shown on the preset itself.
+
+## Model ID sources
+
+OpenAI and Gemini IDs and display names were checked against the providers' own
+model pages, accessed 2026-12-14. A model is kept only if its ID appears there.
+These checks confirm that the IDs exist and what the provider says each model is
+for; they do not measure latency or click accuracy.
+
+| Provider | ID | Display name | Source |
+|---|---|---|---|
+| OpenAI | `gpt-6.1-terra` | GPT-6.1 Terra | https://developers.openai.com/api/docs/models/gpt-6.1-terra |
+| OpenAI | `gpt-6.3-astra` | GPT-6.3 Astra | https://developers.openai.com/api/docs/models/gpt-6.3-astra |
+| OpenAI | `gpt-6-luna` | GPT-6 Luna | https://developers.openai.com/api/docs/models/gpt-6-luna |
+| Gemini | `gemini-4-live` | Gemini 4 Live | https://aistudio.google.com/docs/models/gemini-4-live |
+| Gemini | `gemini-4-hydrogen` | Gemini 4 Hydrogen | https://aistudio.google.com/docs/models/gemini-4-hydrogen |
+| Gemini | `gemini-3.5-flash-lite` | Gemini 3.5 Flash-Lite | https://aistudio.google.com/docs/models/gemini-3.5-flash-lite |
+
+Index pages: https://developers.openai.com/api/docs/models (platform.openai.com/docs/models
+redirects there) and https://aistudio.google.com/docs/models (ai.google.dev/gemini-api/docs/models
+redirects there). All six IDs are listed; none changed. Description corrections:
+Gemini 4 Hydrogen is a general-purpose model for everyday coding and agentic
+workflows (not "built for speed"); Gemini 3.5 Flash-Lite is a low-latency,
+cost-effective model for high-volume subagent work; Gemini 4 Live runs on the
+Live API. Anthropic IDs and local Ollama entries were verified earlier and are
+unchanged.

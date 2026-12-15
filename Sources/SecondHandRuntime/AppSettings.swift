@@ -140,6 +140,9 @@ public struct AppSettings: Codable, Hashable, Sendable {
 
     public func readiness(catalog: ModelCatalog) -> SetupReadiness {
         let s = setup(catalog: catalog)
+        if let p = preset(catalog: catalog), p.setup == s {
+            return SetupGrader.grade(preset: p, catalog: catalog, measured: measured(for: s))
+        }
         return SetupGrader.grade(s, catalog: catalog, measured: measured(for: s))
     }
 

@@ -1,0 +1,60 @@
+name: SecondHand
+options:
+  bundleIdPrefix: com.ben4mn
+  deploymentTarget:
+    macOS: "15.0"
+  createIntermediateGroups: true
+packages:
+  SecondHand:
+    path: .
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MACOSX_DEPLOYMENT_TARGET: "15.0"
+targets:
+  SecondHandApp:
+    type: application
+    platform: macOS
+    sources:
+      - path: App/SecondHand
+    dependencies:
+      - package: SecondHand
+        product: SecondHandCore
+      - package: SecondHand
+        product: SecondHandProviders
+    info:
+      path: App/SecondHand/Info.plist
+      properties:
+        CFBundleDisplayName: Second Hand
+        CFBundleName: Second Hand
+        CFBundleShortVersionString: "0.0.1"
+        CFBundleVersion: "1"
+        LSApplicationCategoryType: public.app-category.productivity
+        LSUIElement: true
+        NSMicrophoneUsageDescription: Second Hand listens to your voice so you can talk to the agent while it works.
+        NSScreenCaptureUsageDescription: Second Hand watches the screen so the agent can see what it is doing.
+        NSHumanReadableCopyright: Copyright 2026 Ben Foreman. Apache-2.0.
+    entitlements:
+      path: App/SecondHand/SecondHand.entitlements
+      properties:
+        com.apple.security.app-sandbox: false
+        com.apple.security.device.audio-input: true
+    settings:
+      base:
+        PRODUCT_NAME: Second Hand
+        PRODUCT_BUNDLE_IDENTIFIER: com.ben4mn.secondhand
+        PRODUCT_MODULE_NAME: SecondHandApp
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: Apple Development
+        DEVELOPMENT_TEAM: 8RX3RU8R7N # team (OU) of the "Apple Development: Ben Foreman (777V4K8GHG)" cert
+        PROVISIONING_PROFILE_SPECIFIER: ""
+        GENERATE_INFOPLIST_FILE: NO
+        COMBINE_HIDPI_IMAGES: YES
+schemes:
+  SecondHand:
+    build:
+      targets:
+        SecondHandApp: all
+    run:
+      config: Debug

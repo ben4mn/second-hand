@@ -1,0 +1,25 @@
+# macOS
+.DS_Store
+
+# Xcode / XcodeGen (project is generated from project.yml)
+*.xcodeproj/
+*.xcworkspace/
+!Package.swift
+xcuserdata/
+*.xcuserstate
+DerivedData/
+.derived/
+
+# SwiftPM
+.build/
+.swiftpm/
+Package.resolved
+
+# Agents
+.agent-status/
+
+# Secrets
+.env
+*.env
+*.p12
+*.mobileprovision

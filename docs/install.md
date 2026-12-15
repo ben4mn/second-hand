@@ -51,7 +51,7 @@ The app asks for:
 - **Screen Recording**, to see the screen.
 - **Accessibility**, to move the pointer and type.
 - **Input Monitoring**, so your own mouse and keyboard can interrupt it.
-- **Microphone**, for voice, which isn't built yet. You can leave it off.
+- **Microphone**, to talk to it (macOS 26 or later). You can leave it off and type. Speech is turned into text on your Mac; the first time, macOS downloads its speech model.
 
 Then you pick a model and paste your API key. The key is kept in your Mac's Keychain.
 

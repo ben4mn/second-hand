@@ -18,12 +18,12 @@ Small jobs you would do yourself with a mouse and keyboard. Type them the way yo
 
 Our test tasks also cover filling in forms, answering dialogs, scrolling, dragging and waiting for slow screens.
 
-It is early software, so short, clear jobs go best. You type the request for now; talking to it is planned (see [Status](#status-and-roadmap)).
+It is early software, so short, clear jobs go best. Type the request, or on macOS 26 press the microphone in the command bar (Command-L) and say it. While it works you can talk over it to change course, or say "stop".
 
 ## You stay in charge
 
 - **Your mouse and keyboard always win.** Touch either and the agent lets go at once, then waits until you say to carry on.
-- **Press Escape twice to stop.** It ends the task, including while it waits for an answer.
+- **Press Escape twice to stop.** It ends the task, including while it waits for an answer. With voice on, saying "stop" or "cancel" does the same, and talking over it makes it let go and listen.
 - **It asks before anything risky.** Clicking or pressing Return on a control labelled send, delete, pay, buy, post, publish, transfer and similar stops for your yes. Typing that looks like a credential asks too.
 - **Some places are off limits.** It will not type into password managers, terminals, secure text fields or the privacy and security panes of System Settings.
 - **It keeps a log.** Every input command is written to a JSON lines audit log in `~/Library/Application Support/SecondHand/Audit/`, with credential-looking text replaced by `[redacted]`.
@@ -49,6 +49,8 @@ Second Hand does the looking and the clicking. The thinking comes from a model y
 
 Second Hand sends pictures of your screen to the model provider you pick, using your key. Nowhere else. If the model runs on your own machine, they go nowhere. Your provider's data policy applies to what you send. API keys live in the macOS Keychain and are never logged.
 
+Voice is turned into text on your Mac by the system's on-device speech model. The audio never leaves the Mac and is never saved; what you said goes to the model only as your request, the same as typed text. Neither audio nor transcripts are logged.
+
 ## Install
 
 For a Mac with Apple silicon and macOS 15 or later. [Download version 0.1.1](https://github.com/ben4mn/second-hand/releases/download/v0.1.1/Second-Hand-0.1.1.dmg), or use Homebrew:
@@ -65,7 +67,7 @@ xattr -dr com.apple.quarantine "/Applications/Second Hand.app"
 
 [docs/install.md](docs/install.md) has the steps in full, and how to check your download.
 
-On first launch the app asks for Screen Recording, Accessibility, Input Monitoring and Microphone permissions (Microphone is for voice, which isn't built yet, so you can leave it off), lets you pick a preset and paste a key, then runs a small test task.
+On first launch the app asks for Screen Recording, Accessibility, Input Monitoring and Microphone permissions (Microphone is for talking to it, which needs macOS 26; you can leave it off and type), lets you pick a preset and paste a key, then runs a small test task.
 
 ### Build from source
 
@@ -91,12 +93,13 @@ Its speed comes from client plumbing rather than a special model:
 - It ties every command to the captured frame it was written for, and drops a click if the target changed since ([agent loop](docs/agent-loop.md)).
 - It sends small frames.
 - Synthetic input carries a tag, so your real input always wins ([hands](docs/hands.md)).
+- When you talk, a setup with a planner starts planning before you finish the sentence ([ears](docs/ears.md)).
 
 Modules and boundaries are in [AGENTS.md](AGENTS.md) and [docs/adr/0001-architecture.md](docs/adr/0001-architecture.md). Tests run against fakes, against a deterministic test app called [Proving Ground](Tools/ProvingGround/README.md), and inside a disposable macOS VM ([scripts/vm/README.md](scripts/vm/README.md)). Common questions: [docs/faq.md](docs/faq.md).
 
 ## Status and roadmap
 
-Version 0.1.1 is an early release, not ready for everyday use. Built so far: the action language, screen capture with settle detection, synthetic input with the overlay, the Anthropic, OpenAI and OpenAI-compatible clients, the agent loop with safety checks and the audit log, the menu bar app and the `secondhand` command line tool. Still ahead: voice and realtime model sessions, a public task benchmark and a notarized release. See [docs/ROADMAP.md](docs/ROADMAP.md).
+Version 0.1.1 is an early release, not ready for everyday use. Built so far: the action language, screen capture with settle detection, synthetic input with the overlay, the Anthropic, OpenAI and OpenAI-compatible clients, the agent loop with safety checks and the audit log, the menu bar app and the `secondhand` command line tool. Voice input with on-device speech (macOS 26) is on `main` but not yet in a release ([docs/ears.md](docs/ears.md)). Still ahead: realtime model sessions, a public task benchmark and a notarized release. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Contributing
 

@@ -47,7 +47,7 @@ Anthropic, OpenAI and Gemini with your own key, plus any OpenAI-compatible endpo
 
 ## Does it listen to the microphone or take voice commands?
 
-Not yet. You type the task. Voice and realtime model sessions are on the [roadmap](ROADMAP.md).
+Only when you turn the microphone on, and only on macOS 26 or later. Press the microphone in the command bar (or Command-L) and say the task; it runs when you stop talking. While it works you can talk over it to change course, or say "stop". Speech is turned into text on your Mac by the system's on-device model: the audio never leaves the Mac and is never saved or logged. On macOS 15 you type. Realtime model sessions that hear your voice directly are next on the [roadmap](ROADMAP.md). Details: [ears.md](ears.md).
 
 ## Where do my API keys go?
 

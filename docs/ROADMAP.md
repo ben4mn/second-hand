@@ -20,5 +20,23 @@ Streaming clients for Anthropic, OpenAI, Gemini and OpenAI-compatible endpoints 
 ## Phase 5: Live (voice + realtime providers)
 Microphone input, speech to the model, realtime provider sessions where supported, and interruption: talk over the agent to redirect it.
 
+Landed (Ears, docs/ears.md):
+- `SecondHandVoice`: the microphone (AVAudioEngine), on-device speech with SpeechAnalyzer
+  and SpeechTranscriber on macOS 26 (volatile and final results, the speech model through
+  AssetInventory), and an utterance tracker: speech start, a stable draft, the end of an
+  utterance after a pause measured on the recognizer's audio clock, "stop" and "cancel".
+- Barge-in: talking over the agent stops its input at once; the same task continues with
+  what the user said, "stop" ends it, noise resumes it.
+- Speculative planning: a stable draft starts the planner while the user is still
+  talking, in a session built ahead; the run reuses the plan when the task matches.
+- The live-session seam: raw 16-bit PCM goes to `LiveModelSession.pushAudio` when the
+  actor takes audio, and the transcript is then for captions only.
+- The app: a mic button and Command-L in the command bar, the live transcript and a
+  listening orb, a caption and mic toggle in the HUD, Voice settings.
+  `secondhand transcribe <audio-file>` checks the transcriber from Terminal.
+
+Next: the realtime providers (Gemini Live, OpenAI Realtime) as `LiveModelSession`s that
+take the raw PCM and stream frames, then spoken replies.
+
 ## Phase 6: Safety + benchmarks + signed release
 Confirmation gates for risky actions, a global kill switch, an audit log of actions taken, a public task benchmark against the baseline, and a notarized, signed release.

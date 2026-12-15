@@ -54,6 +54,7 @@ func testAgentSettings(maxTurns: Int = 10) -> AgentSettings {
     s.turnSettleTimeoutMs = 40
     s.roleTimeoutMs = 2000
     s.maxTurns = maxTurns
+    s.interruptEventGraceMs = 60_000 // the fakes always publish; never guess on a slow machine
     s.sessionID = "test"
     return s
 }
@@ -192,10 +193,22 @@ final class FailingSession: ModelSession, @unchecked Sendable {
 }
 
 /// Collects a session's events in the background and lets tests wait for one.
+///
+/// Waits are event-driven: a waiter is resumed by the event that matches it, not by
+/// polling. The backstop counts scheduler ticks, not wall time: when the machine is
+/// starved (a loaded CI runner where CPU-heavy tests hold every cooperative thread),
+/// the session and the backstop stall together, so a slow run is not reported as a
+/// missing event. The test's `.timeLimit` stays the hard wall-clock limit.
 actor EventRecorder {
     private(set) var events: [SessionEvent] = []
     private var finished = false
-    private var task: Task<Void, Never>?
+    private var waiters: [UInt64: Waiter] = [:]
+    private var nextID: UInt64 = 0
+
+    private struct Waiter {
+        let match: @Sendable (SessionEvent) -> Bool
+        let cont: CheckedContinuation<SessionEvent?, Never>
+    }
 
     init(_ session: Session) {
         let stream = session.events
@@ -203,36 +216,52 @@ actor EventRecorder {
     }
 
     private func consume(_ stream: AsyncStream<SessionEvent>) async {
-        for await e in stream { events.append(e) }
+        for await e in stream {
+            events.append(e)
+            for (id, w) in waiters where w.match(e) {
+                waiters[id] = nil
+                w.cont.resume(returning: e)
+            }
+        }
         finished = true
+        for (_, w) in waiters { w.cont.resume(returning: nil) }
+        waiters = [:]
     }
 
     var tags: [String] { events.map(\.tag) }
 
-    /// Waits (real time, bounded) until an event matches.
-    func waitFor(timeout: Duration = .seconds(30), _ match: @Sendable (SessionEvent) -> Bool) async -> SessionEvent? {
-        let deadline = ContinuousClock.now + timeout
-        while ContinuousClock.now < deadline {
-            if let e = events.first(where: match) { return e }
-            try? await Task.sleep(for: .milliseconds(5))
+    /// The first event that matches, waiting for it if it has not arrived. Nil if the
+    /// stream ends without one, or after `ticks` scheduler ticks of 10 ms.
+    func waitFor(ticks: Int = 3000, _ match: @escaping @Sendable (SessionEvent) -> Bool) async -> SessionEvent? {
+        if let e = events.first(where: match) { return e }
+        if finished { return nil }
+        nextID += 1
+        let id = nextID
+        let backstop = Task { [weak self] in
+            for _ in 0..<ticks {
+                try? await Task.sleep(for: .milliseconds(10))
+                if Task.isCancelled { return }
+            }
+            await self?.expire(id)
         }
-        return nil
+        defer { backstop.cancel() }
+        return await withCheckedContinuation { waiters[id] = Waiter(match: match, cont: $0) }
     }
 
-    func waitUntilFinished(timeout: Duration = .seconds(30)) async -> Bool {
-        let deadline = ContinuousClock.now + timeout
-        while ContinuousClock.now < deadline {
-            if finished { return true }
-            try? await Task.sleep(for: .milliseconds(5))
-        }
-        return finished
+    private func expire(_ id: UInt64) {
+        guard let w = waiters.removeValue(forKey: id) else { return }
+        w.cont.resume(returning: events.first(where: w.match))
+    }
+
+    func waitUntilFinished(ticks: Int = 3000) async -> Bool {
+        if finished { return true }
+        return await waitFor(ticks: ticks) { $0.isFinished } != nil
     }
 }
 
-/// Polls `condition` (real time, bounded).
-func eventually(timeout: Duration = .seconds(30), _ condition: @Sendable () async -> Bool) async -> Bool {
-    let deadline = ContinuousClock.now + timeout
-    while ContinuousClock.now < deadline {
+/// Polls `condition` for up to `ticks` scheduler ticks of 5 ms (not wall time; see `EventRecorder`).
+func eventually(ticks: Int = 6000, _ condition: @Sendable () async -> Bool) async -> Bool {
+    for _ in 0..<ticks {
         if await condition() { return true }
         try? await Task.sleep(for: .milliseconds(5))
     }

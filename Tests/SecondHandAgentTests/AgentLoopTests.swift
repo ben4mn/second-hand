@@ -218,6 +218,26 @@ struct AgentLoopTests {
         #expect(await rig.hands.records.count <= 1)
     }
 
+    /// The interrupt lands at every point of a turn: before the first turn, inside a
+    /// command, after the command's receipt, and between two turns.
+    enum InterruptTiming: CaseIterable { case beforeFirstTurn, duringCommand, afterReceipt, betweenTurns }
+
+    @Test(.timeLimit(.minutes(1)), arguments: InterruptTiming.allCases, [UserInterrupt.Kind.mouse, .keyboard, .doubleEscape])
+    func interruptIsNeverLostOrMisnamed(timing: InterruptTiming, kind: UserInterrupt.Kind) async {
+        let rig = Rig(turns: [VM.turn(["click 50,50"]), VM.turn(["wait 100", "done"])])
+        switch timing {
+        case .beforeFirstTurn: await rig.hands.simulateInterrupt(kind)
+        case .duringCommand: await rig.hands.interrupt(atSeq: 1, kind: kind)
+        case .afterReceipt: await rig.hands.interruptWithLateEvent(atSeq: 1, kind: kind)
+        case .betweenTurns: rig.screen.onEncode = { [hands = rig.hands] n in if n == 2 { await hands.simulateInterrupt(kind) } }
+        }
+        let outcome = await rig.loop.run(task: "x")
+        #expect(outcome == (kind == .doubleEscape ? .stopped : .paused(.userInterrupt(kind))))
+        #expect(await rig.hands.abortReasons.contains("user input"), "input was released")
+        let ran = await rig.hands.records.filter { $0.outcome == .ok }.count
+        #expect(ran == (timing == .betweenTurns ? 1 : 0))
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func doubleEscapeDuringAConfirmationStops() async {
         let rig = Rig(turns: [VM.turn(["confirm \"Send it?\"", "key return"])])

@@ -235,6 +235,10 @@ final class VirtualScreen: FrameSource, @unchecked Sendable {
     /// Overrides the stale rule (default: any changed frame after `since`).
     var changeRule: (@Sendable (FrameID, CGPoint?, CGFloat, [FrameInfo]) -> Bool)?
 
+    /// Runs at the start of every encode (the first thing a turn does), with the 1-based count.
+    var onEncode: (@Sendable (Int) async -> Void)?
+    private var encodes = 0
+
     private let lock = NSLock()
     private var materialized: [FrameInfo] = []
     private var scheduled: [(at: UInt64, score: Double)] = []
@@ -295,6 +299,7 @@ final class VirtualScreen: FrameSource, @unchecked Sendable {
 
     func encode(_ id: FrameID, as encoding: ImageEncoding, maxLongSide: Int?) async throws -> EncodedFrame {
         guard frameInfo(id) != nil else { throw FrameSourceError.frameUnavailable(id) }
+        await onEncode?(lock.withLock { encodes += 1; return encodes })
         try? await clock.sleep(ms: encodeMs)
         var size = pictureSize
         if let m = maxLongSide, max(size.width, size.height) > CGFloat(m) {
@@ -368,6 +373,7 @@ actor VirtualHands: ActionExecutor {
     private(set) var abortReasons: [String] = []
     private var interruptAt: (seq: Int, kind: UserInterrupt.Kind, typeDeltaOnly: Bool)?
     private var interrupted = false
+    private var lateEvent: UserInterrupt.Kind?
 
     init(clock: VirtualClock, screen: VirtualScreen?) {
         self.clock = clock
@@ -380,6 +386,13 @@ actor VirtualHands: ActionExecutor {
         interruptAt = (seq, kind, onTypeFragment)
     }
 
+    /// The command with `seq` returns `.interrupted`, but the event saying why is only
+    /// published later, once the loop has already reacted to the receipt.
+    func interruptWithLateEvent(atSeq seq: Int, kind: UserInterrupt.Kind) {
+        interruptAt = (seq, kind, false)
+        lateEvent = kind
+    }
+
     var commands: [ParsedCommand] { records.map(\.command) }
 
     func execute(_ command: ParsedCommand, mapper: CoordinateMapper) async -> Receipt {
@@ -387,7 +400,7 @@ actor VirtualHands: ActionExecutor {
         if let i = interruptAt, i.seq == command.seq, !i.typeDeltaOnly || { if case .typeDelta = command.command { true } else { false } }() {
             interruptAt = nil
             interrupted = true
-            interruptContinuation.yield(UserInterrupt(kind: i.kind, at: start))
+            if lateEvent == nil { interruptContinuation.yield(UserInterrupt(kind: i.kind, at: start)) }
         }
         var outcome = ReceiptOutcome.ok
         if interrupted {
@@ -416,6 +429,10 @@ actor VirtualHands: ActionExecutor {
     func abortAll(reason: String) async {
         abortReasons.append(reason)
         interrupted = false
+        if let k = lateEvent {
+            lateEvent = nil
+            interruptContinuation.yield(UserInterrupt(kind: k, at: clock.now()))
+        }
     }
 
     func simulateInterrupt(_ kind: UserInterrupt.Kind) {

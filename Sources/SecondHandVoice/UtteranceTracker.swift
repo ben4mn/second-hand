@@ -24,31 +24,44 @@ public struct TranscriptResult: Hashable, Sendable {
 /// the utterance after a pause. Pure and clock-driven: the caller passes the time in and
 /// calls `advance(to:)` at `nextDeadline`, so tests run on explicit instants.
 ///
-/// Rules (docs/ears.md):
+/// The on-device recognizer streams volatile results in bursts about one second of audio
+/// apart, each covering the audio it has processed so far (measured on macOS 26.7). A
+/// wall-clock "no result for 800 ms" rule would end utterances between two bursts, in
+/// the middle of a sentence. So the pause is measured on the recognizer's audio clock:
+///
 /// - Speech starts with the first result that has words (letters or digits).
 /// - The draft is every final result of the utterance plus the newest volatile one.
 /// - A stable draft is sent once per set of words, when the words (case and
-///   punctuation ignored) have not changed for `stableMs` and there are at least
-///   `minStableWords`.
-/// - The utterance ends `endSilenceMs` after the last new speech: a result whose words
-///   changed or that covers audio past what was heard before. A final result that only
-///   finalizes the same words does not extend it.
-/// - Results that start before the end of the last ended utterance are late
-///   corrections of it and are ignored.
+///   punctuation ignored) have not changed for `stableMs` of wall time and there are at
+///   least `minStableWords`.
+/// - The utterance ends once the recognizer has processed `endSilenceMs` of audio past
+///   the last change of words without new ones, and its final text is in. After the
+///   pause it waits up to `finalGraceMs` for that final result (it normally follows
+///   within 50 ms); new words in that time keep the utterance going. A final result
+///   that only corrects words already heard is not new speech.
+/// - Backstop: no result at all for `endSilenceMs + resultGapMs` of wall time also ends it.
+/// - Results that lie inside the audio of the last ended utterance are late corrections
+///   and are ignored; a result that repeats it from its start loses those leading words.
 /// - An utterance of only "stop" or "cancel" (any case, any punctuation) is a stop command.
 public struct UtteranceTracker: Sendable {
     public struct Settings: Hashable, Sendable {
         /// How long the words must stay the same before the draft counts as stable.
         public var stableMs: Int
-        /// The pause that ends an utterance.
+        /// The pause that ends an utterance, in audio the recognizer has processed.
         public var endSilenceMs: Int
         /// Fewer words than this never make a stable draft.
         public var minStableWords: Int
+        /// After the pause, how long to wait for the final text of a volatile tail.
+        public var finalGraceMs: Int
+        /// Extra wall time, past `endSilenceMs`, to wait for a silent recognizer.
+        public var resultGapMs: Int
 
-        public init(stableMs: Int = 400, endSilenceMs: Int = 800, minStableWords: Int = 2) {
+        public init(stableMs: Int = 400, endSilenceMs: Int = 800, minStableWords: Int = 2, finalGraceMs: Int = 300, resultGapMs: Int = 1500) {
             self.stableMs = stableMs
             self.endSilenceMs = endSilenceMs
             self.minStableWords = minStableWords
+            self.finalGraceMs = finalGraceMs
+            self.resultGapMs = resultGapMs
         }
     }
 
@@ -61,27 +74,42 @@ public struct UtteranceTracker: Sendable {
     private var finals: [String] = []
     private var volatile = ""
     private var wordsKey = ""
-    private var audioEnd = 0.0
-    private var lastSpeechAt: MonotonicInstant?
+    /// Audio processed so far (the newest result's end), in seconds.
+    private var heardThrough = 0.0
+    /// `heardThrough` when the words last changed.
+    private var heardAtChange = 0.0
+    private var utteranceStart = 0.0
+    private var lastResultAt: MonotonicInstant?
     private var lastChangeAt: MonotonicInstant?
+    /// Set once the pause was heard while a volatile tail still waits for its final text.
+    private var endingSince: MonotonicInstant?
     private var stableSent: String?
-    /// End of the last ended utterance, in audio seconds.
+    /// The last ended utterance: where its audio began and ended, and how many words it had.
+    private var committedStart = 0.0
     private var committedThrough = 0.0
+    private var committedWords = 0
 
     public init(settings: Settings = Settings()) {
         self.settings = settings
     }
 
-    /// Feeds one result that arrived at `now`. Returns the events it causes.
+    /// Feeds one result that arrived at `now`. Returns the events it causes (the end of
+    /// the utterance included, when this result shows the pause).
     public mutating func receive(_ result: TranscriptResult, at now: MonotonicInstant) -> [VoiceEvent] {
-        if result.start + 0.001 < committedThrough { return [] } // a late correction of an ended utterance
+        var text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if committedThrough > 0 {
+            if result.end <= committedThrough + 0.001 { return [] } // a late correction of an ended utterance
+            if result.start <= committedStart + 0.001 { text = Self.dropLeadingWords(text, committedWords) }
+        }
         var out: [VoiceEvent] = []
         if !isSpeaking {
-            guard Self.hasWords(result.text) else { return [] }
+            guard Self.hasWords(text) else { return [] }
             isSpeaking = true
+            utteranceStart = result.start
+            heardAtChange = result.end
             out.append(.speechStarted)
         }
-        let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        lastResultAt = now
         if result.isFinal {
             if Self.hasWords(text) { finals.append(text) }
             volatile = ""
@@ -94,17 +122,25 @@ public struct UtteranceTracker: Sendable {
             out.append(.draft(next))
         }
         let key = Self.words(draft.text).joined(separator: " ")
-        let newAudio = result.end > audioEnd + 0.001
-        audioEnd = max(audioEnd, result.end)
+        let newAudio = result.end > heardThrough + 0.001
+        heardThrough = max(heardThrough, result.end)
         if key != wordsKey {
             wordsKey = key
             lastChangeAt = now
-            lastSpeechAt = now
-        } else if newAudio {
-            lastSpeechAt = now
+            // New words while talking. A final result that only corrects words already
+            // heard (it covers no new audio) is not new speech.
+            if !result.isFinal || newAudio {
+                heardAtChange = heardThrough
+                endingSince = nil
+            }
         }
-        if lastSpeechAt == nil { lastSpeechAt = now }
         if lastChangeAt == nil { lastChangeAt = now }
+        if endingSince == nil, heardThrough - heardAtChange >= Double(settings.endSilenceMs) / 1000 - 0.001 {
+            endingSince = now
+        }
+        // The pause was heard and the final text is in: done. After a volatile result,
+        // wait (up to `finalGraceMs`) for the final text or new words.
+        if endingSince != nil, result.isFinal, draft.volatile.isEmpty { return out + finish() }
         return out
     }
 
@@ -136,7 +172,7 @@ public struct UtteranceTracker: Sendable {
 
     // MARK: - Rules
 
-    /// True if `text` is only "stop" or "cancel" (repeated words allowed), in any case and with any punctuation.
+    /// True if `text` is only "stop" or "cancel" (up to three times), in any case and with any punctuation.
     public static func isStopCommand(_ text: String) -> Bool {
         let w = words(text)
         return !w.isEmpty && w.count <= 3 && w.allSatisfy { $0 == "stop" || $0 == "cancel" }
@@ -154,23 +190,43 @@ public struct UtteranceTracker: Sendable {
         text.contains { $0.isLetter || $0.isNumber }
     }
 
+    /// `text` without its first `count` words (whitespace-separated tokens with letters or digits).
+    static func dropLeadingWords(_ text: String, _ count: Int) -> String {
+        guard count > 0 else { return text }
+        var dropped = 0
+        var rest: [Substring] = []
+        for token in text.split(whereSeparator: \.isWhitespace) {
+            if dropped < count {
+                if hasWords(String(token)) { dropped += 1 }
+                continue
+            }
+            rest.append(token)
+        }
+        return rest.joined(separator: " ")
+    }
+
     private var stableDeadline: MonotonicInstant? {
-        guard isSpeaking, let changed = lastChangeAt, stableSent != wordsKey,
+        guard isSpeaking, endingSince == nil, let changed = lastChangeAt, stableSent != wordsKey,
               Self.words(draft.text).count >= settings.minStableWords else { return nil }
         return changed.adding(ms: settings.stableMs)
     }
 
     private var endDeadline: MonotonicInstant? {
-        guard isSpeaking, let last = lastSpeechAt else { return nil }
-        return last.adding(ms: settings.endSilenceMs)
+        guard isSpeaking else { return nil }
+        if let since = endingSince { return since.adding(ms: settings.finalGraceMs) }
+        return lastResultAt?.adding(ms: settings.endSilenceMs + settings.resultGapMs)
     }
 
     private mutating func finish() -> [VoiceEvent] {
         let text = draft.text
         let utterance = Utterance(text: text, isStopCommand: Self.isStopCommand(text))
-        let through = max(committedThrough, audioEnd)
+        let start = utteranceStart
+        let through = max(committedThrough, heardThrough)
+        let count = Self.words(text).count
         self = UtteranceTracker(settings: settings)
+        committedStart = start
         committedThrough = through
+        committedWords = count
         return [.utteranceEnded(utterance)]
     }
 }

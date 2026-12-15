@@ -166,7 +166,8 @@ func userInterruptPausesAndResumeContinues() async throws {
     async let outcome = session.run(task: "x")
 
     let paused = await rec.waitFor { $0.isPaused }
-    #expect(paused == .paused(.userTookOver(.mouse)))
+    let diag = "events: \(await rec.tags) cmds: \(await hands.commands.map(\.seq)) records: \(await hands.records.map(\.receipt.outcome)) aborts: \(await hands.abortReasons)"
+    #expect(paused == .paused(.userTookOver(.mouse)), "\(diag)")
     #expect(await session.isPaused)
     #expect(await hands.abortReasons.contains("user input"))
     #expect(await env.log.calls == ["startCapture"], "components stay up while paused")
@@ -192,7 +193,9 @@ func stopWhilePausedEndsTheRun() async {
     let session = makeSession(env)
     let rec = EventRecorder(session)
     async let outcome = session.run(task: "x")
-    #expect(await rec.waitFor { $0.isPaused } == .paused(.userTookOver(.keyboard)))
+    let paused = await rec.waitFor { $0.isPaused }
+    let diag = "events: \(await rec.tags) cmds: \(await hands.commands.map(\.seq)) records: \(await hands.records.map(\.receipt.outcome)) aborts: \(await hands.abortReasons)"
+    #expect(paused == .paused(.userTookOver(.keyboard)), "\(diag)")
     await session.stop()
     #expect(await outcome == .stopped)
     #expect(await env.log.calls == ["startCapture"] + teardownOrder)

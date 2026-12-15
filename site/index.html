@@ -20,8 +20,8 @@
 <meta name="twitter:description" content="Tell it what you need done. It does it on your screen while you watch, and lets go the moment you reach for the mouse.">
 <meta name="twitter:image" content="https://ben4mn.github.io/second-hand/og.png">
 <meta name="twitter:image:alt" content="A clock face with a red second hand, next to the words: Second Hand, a second pair of hands for your Mac.">
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Second Hand", "description": "A free, open-source Mac app that does tasks on your screen while you watch. You bring your own AI model: a key from Anthropic, OpenAI or Google, or a local model.", "url": "https://ben4mn.github.io/second-hand/", "operatingSystem": "macOS 15+", "applicationCategory": "UtilitiesApplication", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "license": "https://www.apache.org/licenses/LICENSE-2.0", "codeRepository": "https://github.com/ben4mn/second-hand", "isAccessibleForFree": true, "image": "https://ben4mn.github.io/second-hand/og.png"}</script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "Can it go rogue?", "acceptedAnswer": {"@type": "Answer", "text": "It only acts while you’ve given it a job, and you can watch every move. Your mouse and keyboard always win, Esc twice stops it, and it asks before sending, deleting or paying for anything. It can still get things wrong, like clicking the wrong button, so keep an eye on it."}}, {"@type": "Question", "name": "What does it cost?", "acceptedAnswer": {"@type": "Answer", "text": "The app is free. You pay your AI provider for what you use, at their prices. A local model costs nothing but electricity."}}, {"@type": "Question", "name": "Does it work on Windows?", "acceptedAnswer": {"@type": "Answer", "text": "Not yet. It’s built for the Mac first."}}, {"@type": "Question", "name": "Is my data used for training?", "acceptedAnswer": {"@type": "Answer", "text": "That depends on the provider you pick, not on us. Here are their policies: Anthropic, OpenAI, Google. A local model sends nothing anywhere."}}, {"@type": "Question", "name": "Why does it ask for so many permissions?", "acceptedAnswer": {"@type": "Answer", "text": "It needs Screen Recording to see the screen and Accessibility to move the pointer and type. macOS asks you for each one, and you can take them back any time in System Settings."}}, {"@type": "Question", "name": "Is it finished?", "acceptedAnswer": {"@type": "Answer", "text": "No. It’s early and hasn’t been released. You can follow along on GitHub."}}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Second Hand", "description": "A free, open-source Mac app that does tasks on your screen while you watch. You bring your own AI model: a key from Anthropic, OpenAI or Google. Local models are experimental.", "url": "https://ben4mn.github.io/second-hand/", "operatingSystem": "macOS 15+", "applicationCategory": "UtilitiesApplication", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "license": "https://www.apache.org/licenses/LICENSE-2.0", "codeRepository": "https://github.com/ben4mn/second-hand", "isAccessibleForFree": true, "image": "https://ben4mn.github.io/second-hand/og.png"}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "Can it go rogue?", "acceptedAnswer": {"@type": "Answer", "text": "It only acts while you’ve given it a job, and you can watch every move. Your mouse and keyboard always win, Esc twice stops it, and it asks before sending, deleting or paying for anything. It can still get things wrong, like clicking the wrong button, so keep an eye on it."}}, {"@type": "Question", "name": "What does it cost?", "acceptedAnswer": {"@type": "Answer", "text": "The app is free. You pay your AI provider for what you use, at their prices. Running a model yourself costs only electricity, but that’s still experimental."}}, {"@type": "Question", "name": "Does it work on Windows?", "acceptedAnswer": {"@type": "Answer", "text": "Not yet. It’s built for the Mac first."}}, {"@type": "Question", "name": "Is my data used for training?", "acceptedAnswer": {"@type": "Answer", "text": "That depends on the provider you pick, not on us. Here are their policies: Anthropic, OpenAI, Google. A model you run yourself keeps everything on your own machines."}}, {"@type": "Question", "name": "Why does it ask for so many permissions?", "acceptedAnswer": {"@type": "Answer", "text": "It needs Screen Recording to see the screen and Accessibility to move the pointer and type. macOS asks you for each one, and you can take them back any time in System Settings."}}, {"@type": "Question", "name": "Is it finished?", "acceptedAnswer": {"@type": "Answer", "text": "No. It’s early and hasn’t been released. You can follow along on GitHub."}}]}</script>
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#f7f7f4" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#161412" media="(prefers-color-scheme: dark)">
@@ -181,32 +181,34 @@
     <section class="section" id="brain" aria-labelledby="brain-h" data-name="Bring your own brain">
       <div class="section-text">
         <h2 id="brain-h">Bring your own brain</h2>
-        <p class="intro">Second Hand does the looking and the clicking. The thinking comes from an AI model that you pick: one you pay for with your own key, or a free one you run yourself. Your choice changes how it feels.</p>
+        <p class="intro">Second Hand does the looking and the clicking. The thinking comes from an AI model that you pick and pay for with your own key. Your choice changes how it feels.</p>
         <dl class="models">
-          <div><dt>Fast and good</dt><dd>Claude Sonnet and Haiku, with a key from Anthropic. About half a second from seeing your screen to its first move, which is half a tick of the second hand. This is the one we suggest.</dd></div>
-          <div><dt>Free and private</dt><dd>A local model (Holo-3.1) on a computer with a gaming graphics card. About 0.9 seconds, and your screen stays on your own machines.</dd></div>
+          <div><dt>The one we suggest</dt><dd>Claude Sonnet does the work and Claude Haiku checks it, with a key from Anthropic. It usually takes about a second from seeing your screen to its first move. That’s one tick of the second hand.</dd></div>
           <div><dt>Also works with</dt><dd>Models from OpenAI and Google, with your own key.</dd></div>
+          <!-- LOCAL-STATUS: update here, in Get it, in the FAQ, in how-it-works.html and in llms.txt when local models pass whole tasks. -->
+          <div><dt>Private, but experimental</dt><dd>You can run a model on your own computer with a gaming graphics card, and your screen stays on your own machines. It isn’t reliable at whole tasks yet, so don’t count on it for real work.</dd></div>
         </dl>
+      </div>
+      <div class="brain-side">
+        <figure class="race" id="race">
+          <div class="lanes" id="lanes">
+            <div class="lane" data-t="0.9"><p class="lane-name">Claude Sonnet, with Haiku checking <span>Measured</span></p></div>
+            <div class="lane slow" data-t="3"><p class="lane-name">A slow model <span>Made up, to show the feel</span></p></div>
+          </div>
+          <div class="race-foot">
+            <figcaption>Time from seeing the screen to the first move. Each red hand goes round once a second. The top time is the middle one of 78 on our test tasks, and one in ten took 2 seconds or more. The bottom one isn’t a real model.</figcaption>
+            <button type="button" id="race-btn" hidden>Run it again</button>
+          </div>
+        </figure>
+        <p class="proof"><b>Does it get the job done?</b> Sonnet and Haiku passed all 20 runs of our own test suite: 10 tasks, 2 layouts each, in a virtual machine. It’s our own test, and real apps are messier.</p>
         <p class="warn">A fair warning: cheap models will feel slow and miss clicks. If Second Hand seems clumsy, try a better model before you give up on it.</p>
       </div>
-      <figure class="race" id="race">
-        <div class="lanes" id="lanes">
-          <div class="lane" data-t="0.51"><p class="lane-name">Claude Haiku</p></div>
-          <div class="lane" data-t="0.58"><p class="lane-name">Claude Sonnet</p></div>
-          <div class="lane" data-t="0.9"><p class="lane-name">Holo-3.1, your own graphics card</p></div>
-          <div class="lane slow" data-t="3"><p class="lane-name">A cheap, slow model</p></div>
-        </div>
-        <div class="race-foot">
-          <figcaption>Time from seeing the screen to the first click. Each red hand goes round once a second. The bar runs from 0 to 3 seconds. The first three are measured; the last is a typical cheap model, for comparison.</figcaption>
-          <button type="button" id="race-btn" hidden>Race again</button>
-        </div>
-      </figure>
     </section>
 
     <section class="section flip" id="privacy" aria-labelledby="privacy-h" data-name="Privacy">
       <div class="section-text">
         <h2 id="privacy-h">Your screen is your business</h2>
-        <p class="intro">To do the work, Second Hand sends pictures of your screen to the model you picked, using your own key. That’s the only place they go. If the model runs on your own computer, they don’t go anywhere at all.</p>
+        <p class="intro">To do the work, Second Hand sends pictures of your screen to the model you picked, using your own key. That’s the only place they go. If you run a model yourself, they stay on your own machines.</p>
         <p>Nothing comes to us. There’s no account, no sign-up and no tracking, on this website either. Your keys stay in your Mac’s Keychain.</p>
       </div>
       <figure class="flow" id="flow" data-mode="cloud">
@@ -265,7 +267,7 @@
         <ul class="needs">
           <li><svg viewBox="0 0 40 28" aria-hidden="true"><rect x="5" y="2" width="30" height="20" rx="2"/><path d="M1 24h38l-3 3H4z"/></svg>A Mac with Apple silicon (M1 or newer)</li>
           <li><svg viewBox="0 0 40 28" aria-hidden="true"><rect x="3" y="3" width="34" height="22" rx="3"/><text x="20" y="18" text-anchor="middle">15</text></svg>macOS 15 or later</li>
-          <li><svg viewBox="0 0 40 28" aria-hidden="true"><circle cx="12" cy="14" r="7"/><path d="M19 14h18M31 14v6M36 14v4"/></svg>A key from Anthropic, OpenAI or Google, or a local model</li>
+          <li><svg viewBox="0 0 40 28" aria-hidden="true"><circle cx="12" cy="14" r="7"/><path d="M19 14h18M31 14v6M36 14v4"/></svg>A key from Anthropic, OpenAI or Google. Local models are experimental</li>
         </ul>
       </div>
     </section>
@@ -274,9 +276,9 @@
       <div class="section-text"><h2 id="faq-h">Questions</h2><p class="note">Something else on your mind? <a href="https://github.com/ben4mn/second-hand/issues">Ask on GitHub</a>.</p></div>
       <div class="faq">
         <details><summary>Can it go rogue?</summary><p>It only acts while you’ve given it a job, and you can watch every move. Your mouse and keyboard always win, <kbd>Esc</kbd> twice stops it, and it asks before sending, deleting or paying for anything. It can still get things wrong, like clicking the wrong button, so keep an eye on it.</p></details>
-        <details><summary>What does it cost?</summary><p>The app is free. You pay your AI provider for what you use, at their prices. A local model costs nothing but electricity.</p></details>
+        <details><summary>What does it cost?</summary><p>The app is free. You pay your AI provider for what you use, at their prices. Running a model yourself costs only electricity, but that’s still experimental.</p></details>
         <details><summary>Does it work on Windows?</summary><p>Not yet. It’s built for the Mac first.</p></details>
-        <details><summary>Is my data used for training?</summary><p>That depends on the provider you pick, not on us. Here are their policies: <a href="https://www.anthropic.com/legal/privacy">Anthropic</a>, <a href="https://openai.com/policies/privacy-policy/">OpenAI</a>, <a href="https://ai.google.dev/gemini-api/terms">Google</a>. A local model sends nothing anywhere.</p></details>
+        <details><summary>Is my data used for training?</summary><p>That depends on the provider you pick, not on us. Here are their policies: <a href="https://www.anthropic.com/legal/privacy">Anthropic</a>, <a href="https://openai.com/policies/privacy-policy/">OpenAI</a>, <a href="https://ai.google.dev/gemini-api/terms">Google</a>. A model you run yourself keeps everything on your own machines.</p></details>
         <details><summary>Why does it ask for so many permissions?</summary><p>It needs Screen Recording to see the screen and Accessibility to move the pointer and type. macOS asks you for each one, and you can take them back any time in System Settings.</p></details>
         <details><summary>Is it finished?</summary><p>No. It’s early and hasn’t been released. You can <a href="https://github.com/ben4mn/second-hand">follow along on GitHub</a>.</p></details>
       </div>

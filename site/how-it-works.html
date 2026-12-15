@@ -20,7 +20,7 @@
 <meta name="twitter:description" content="It watches the screen all the time, acts while the model is still writing, and waits for the screen to settle instead of sleeping.">
 <meta name="twitter:image" content="https://ben4mn.github.io/second-hand/og.png">
 <meta name="twitter:image:alt" content="A clock face with a red second hand, next to the words: Second Hand, a second pair of hands for your Mac.">
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Second Hand", "description": "A free, open-source Mac app that does tasks on your screen while you watch. You bring your own AI model: a key from Anthropic, OpenAI or Google, or a local model.", "url": "https://ben4mn.github.io/second-hand/", "operatingSystem": "macOS 15+", "applicationCategory": "UtilitiesApplication", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "license": "https://www.apache.org/licenses/LICENSE-2.0", "codeRepository": "https://github.com/ben4mn/second-hand", "isAccessibleForFree": true, "image": "https://ben4mn.github.io/second-hand/og.png"}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Second Hand", "description": "A free, open-source Mac app that does tasks on your screen while you watch. You bring your own AI model: a key from Anthropic, OpenAI or Google. Local models are experimental.", "url": "https://ben4mn.github.io/second-hand/", "operatingSystem": "macOS 15+", "applicationCategory": "UtilitiesApplication", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "license": "https://www.apache.org/licenses/LICENSE-2.0", "codeRepository": "https://github.com/ben4mn/second-hand", "isAccessibleForFree": true, "image": "https://ben4mn.github.io/second-hand/og.png"}</script>
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#f7f7f4" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#1b1e24" media="(prefers-color-scheme: dark)">
@@ -54,9 +54,9 @@
     <h2 id="loop">Seeing and doing</h2>
     <div class="body">
       <dl class="rules">
-        <div><dt>It watches all the time.</dt><dd>It keeps a live, small copy of your screen, rather than taking a screenshot only when it’s asked. Small pictures travel faster.</dd></div>
+        <div><dt>It watches all the time.</dt><dd>It keeps a live, small copy of your screen, so there’s always a recent picture to work from.</dd></div>
         <div><dt>It acts while the model is still thinking.</dt><dd>The model writes its plan one short line at a time. Each line becomes a click or a keystroke as soon as it arrives, so the first move doesn’t wait for the whole answer.</dd></div>
-        <div><dt>It waits for the screen to settle.</dt><dd>After a click it watches until the screen stops changing, then carries on. There are no fixed sleeps, so it never waits longer than it has to.</dd></div>
+        <div><dt>It waits for the screen to settle.</dt><dd>After a click it watches until the screen stops changing, then carries on. It doesn’t wait for a fixed time.</dd></div>
         <div><dt>Every action knows which picture it came from.</dt><dd>If that part of the screen has changed since the picture was taken, the action is skipped and the model gets a fresh look, rather than clicking blind.</dd></div>
         <div><dt>Your input always wins.</dt><dd>It listens for your own mouse and keyboard, and lets go the moment you use them. Press <kbd>Esc</kbd> twice to stop the task.</dd></div>
       </dl>
@@ -67,10 +67,12 @@
     <h2 id="facts">The details</h2>
     <div class="body">
       <dl class="facts">
-        <div><dt>Speed</dt><dd class="num">About 0.5 s from seeing the screen to its first action, with Claude Sonnet and Haiku. About 0.9 s with Holo-3.1 running locally on a gaming graphics card.</dd></div>
-        <div><dt>Models</dt><dd>Your own key for Anthropic, OpenAI or Google, or a local model on your own GPU. Keys are kept in the macOS Keychain.</dd></div>
+        <div><dt>Speed</dt><dd class="num">Usually about a second from a picture of the screen to the first command, with Claude Sonnet acting and Haiku checking. The median was 0.9 s and the 90th percentile 2.0 s, over 78 measurements on our test tasks. A typical test task took about 9 s.</dd></div>
+        <div><dt>Models</dt><dd>Your own key for Anthropic, OpenAI or Google. Keys are kept in the macOS Keychain.</dd></div>
+        <!-- LOCAL-STATUS -->
+        <div><dt>Local models</dt><dd>Experimental. A model on your own GPU keeps your screen on your own machines, but it isn’t reliable at whole tasks yet.</dd></div>
         <div><dt>Safety checks</dt><dd>Risky clicks (send, delete, pay, buy, post) wait for your yes. Password managers, terminals and the privacy and security settings are blocked, as is typing into password fields. Every action is written to a log on your Mac.</dd></div>
-        <div><dt>Testing</dt><dd class="num">A proving ground of 10 scenarios, each run in a fresh virtual Mac that is thrown away afterwards.</dd></div>
+        <div><dt>Testing</dt><dd class="num">Claude Sonnet and Haiku passed all 20 runs of our own test suite: 10 tasks, 2 layouts each, in a virtual machine. We wrote the tests, and real apps are messier.</dd></div>
         <div><dt>Built with</dt><dd>Native Swift, macOS first. Requires macOS 15 or later on Apple silicon.</dd></div>
         <div><dt>License</dt><dd>Apache 2.0. <a href="https://github.com/ben4mn/second-hand">Read the source on GitHub</a>.</dd></div>
       </dl>

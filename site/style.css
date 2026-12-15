@@ -335,14 +335,17 @@ kbd {
 .warn { border-left: 3px solid var(--ink); padding: 0.1rem 0 0.1rem 1.1rem; }
 
 /* The race */
-.race { margin: 0; position: sticky; top: 2rem; font-family: var(--sans); }
-.lanes { display: grid; grid-template-columns: 1fr 1fr; gap: 0.8rem; }
+.brain-side p { margin: 1.6rem 0 0; text-wrap: pretty; }
+.brain-side .race p { margin: 0; }
+.race { margin: 0; font-family: var(--sans); }
+.lanes { display: grid; gap: 0.8rem; }
 .lane {
   position: relative; background: var(--window); border: 1px solid var(--rule); border-radius: 0.8rem;
   padding: 0.85rem 0.9rem 0.9rem; container-type: inline-size; overflow: hidden;
 }
-.lane-name { margin: 0; font-size: 0.875rem; font-weight: 600; line-height: 1.3; min-height: 2.6em; }
-.lane-stage { position: relative; height: 6rem; margin-top: 0.3rem; }
+.lane-name { margin: 0; font-size: 0.875rem; font-weight: 600; line-height: 1.3; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 1rem; }
+.lane-name span:not(.sr-only) { font-weight: 400; color: var(--ink-2); }
+.lane-stage { position: relative; height: 5.4rem; margin-top: 0.3rem; }
 .lane-bar { position: absolute; left: 0; right: 0; bottom: -0.15rem; height: 3px; background: var(--paper-2); border-radius: 2px; overflow: hidden; }
 .lane-bar i { display: block; height: 100%; background: var(--red); transform-origin: 0 50%; transform: scaleX(0); }
 .lane-dial { position: absolute; left: 0; bottom: 0.65rem; width: 4.4rem; height: 4.4rem; }
@@ -359,10 +362,6 @@ kbd {
 .lane.done .lane-ok { background: var(--ink); color: var(--paper); border-color: var(--ink); }
 .lane .cursor { width: 0.95rem; transition: transform 0.16s var(--ease); }
 .lane.slow { background: color-mix(in srgb, var(--window) 60%, var(--paper-2)); }
-@container (max-width: 220px) {
-  .lane-ok { top: 0; bottom: auto; }
-  .lane-time { left: 3.9rem; }
-}
 .race-foot { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; margin-top: 0.9rem; }
 .race-foot figcaption { font-size: 0.875rem; line-height: 1.5; color: var(--ink-2); max-width: 30rem; }
 .race-foot button { flex: none; }
@@ -468,7 +467,7 @@ kbd {
   .section > :not(.section-text) { order: 2; margin: 0.6rem 0 2.2rem; width: 100%; }
   .section-text > :not(h2):not(.intro) { order: 3; }
   .section.flip > .section-text { order: 0; }
-  .asker, .race { position: static; }
+  .asker { position: static; }
   .plain { grid-template-columns: 1fr; }
 }
 @media (max-width: 560px) {
@@ -494,7 +493,6 @@ kbd {
   .lane { padding: 0.7rem; }
   .lane-dial { width: 3.4rem; height: 3.4rem; }
   .lane-time { left: 3.9rem; font-size: 1.2rem; }
-  .lane-stage { height: 6rem; }
   .race-foot { flex-direction: column; }
   .asks li, .rules dt, .models dt, .faq summary { font-size: 1.0625rem; }
   .intro { font-size: 1.1875rem; }

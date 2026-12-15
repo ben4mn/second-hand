@@ -438,13 +438,13 @@
       let ticks = '';
       for (let i = 0; i < 12; i++) ticks += `<line class="ld-tick" x1="0" y1="-17" x2="0" y2="-${i % 3 ? 15 : 13.5}" transform="rotate(${i * 30})"/>`;
       stage.innerHTML = `<svg class="lane-dial" viewBox="-20 -20 40 40"><circle class="ld-face" r="19"/>${ticks}<line class="ld-hand" x1="0" y1="3" x2="0" y2="-15"/><circle class="ld-cap" r="1.6"/></svg>
-        <p class="lane-time"><span>0.00</span><small>s</small></p><span class="lane-ok">OK</span><span class="lane-bar"><i></i></span>
+        <p class="lane-time"><span>0.0</span><small>s</small></p><span class="lane-ok">OK</span><span class="lane-bar"><i></i></span>
         <svg class="cursor agent" viewBox="0 0 16 22"><path d="M1 1v17l4.5-4.2 3 6.7 2.6-1.2-3-6.6H14z" stroke-width="1.3" stroke-linejoin="round"/></svg>`;
       lane.append(stage);
       const t = parseFloat(lane.dataset.t);
       const sr = document.createElement('span');
       sr.className = 'sr-only';
-      sr.textContent = `: first click after ${t === 3 ? 'about 3' : t} seconds`;
+      sr.textContent = `: first move after about ${t} seconds`;
       lane.querySelector('.lane-name').append(sr);
       return {
         lane, stage, t,
@@ -456,14 +456,14 @@
     const home = (L) => { const a = L.stage.getBoundingClientRect(); moveTo(L.cursor, a.width * 0.5, a.height * 0.1); };
     const finish = (L) => {
       L.hand.setAttribute('transform', `rotate(${L.t * 360})`);
-      L.time.textContent = L.t.toFixed(2);
+      L.time.textContent = L.t.toFixed(1);
       bar(L, L.t);
       place(L.stage, L.cursor, L.ok, 0.5, 0.6);
       L.lane.classList.add('done');
     };
     const go = () => {
       const my = ++R.token;
-      lanes.forEach((L) => { L.lane.classList.remove('done'); L.hand.setAttribute('transform', 'rotate(0)'); L.time.textContent = '0.00'; bar(L, 0); home(L); L.fin = false; });
+      lanes.forEach((L) => { L.lane.classList.remove('done'); L.hand.setAttribute('transform', 'rotate(0)'); L.time.textContent = '0.0'; bar(L, 0); home(L); L.fin = false; });
       if (reduce) { lanes.forEach(finish); return; }
       let elapsed = 0, last = performance.now();
       const frame = (now) => {
@@ -473,10 +473,10 @@
         let left = 0;
         lanes.forEach((L) => {
           if (L.fin) return;
-          if (elapsed >= L.t) { L.fin = true; L.hand.setAttribute('transform', `rotate(${L.t * 360})`); L.time.textContent = L.t.toFixed(2); bar(L, L.t); place(L.stage, L.cursor, L.ok, 0.5, 0.6); setTimeout(() => L.lane.classList.add('done'), 160); return; }
+          if (elapsed >= L.t) { L.fin = true; L.hand.setAttribute('transform', `rotate(${L.t * 360})`); L.time.textContent = L.t.toFixed(1); bar(L, L.t); place(L.stage, L.cursor, L.ok, 0.5, 0.6); setTimeout(() => L.lane.classList.add('done'), 160); return; }
           left++;
           L.hand.setAttribute('transform', `rotate(${elapsed * 360})`);
-          L.time.textContent = elapsed.toFixed(2);
+          L.time.textContent = elapsed.toFixed(1);
           bar(L, elapsed);
         });
         if (left) requestAnimationFrame(frame);
@@ -499,7 +499,7 @@
     const seg = fig.querySelector('.seg'), cap = $('flow-cap');
     const caps = {
       cloud: 'Pictures of your screen go to one place: the provider you picked, using your key.',
-      local: 'Pictures of your screen stay on your own machines. Nothing leaves the house.',
+      local: 'Pictures of your screen stay on your own machines. Local models are still experimental.',
     };
     const set = (mode) => {
       fig.dataset.mode = mode;

@@ -8,7 +8,8 @@
 xcuserdata/
 *.xcuserstate
 DerivedData/
-.derived/
+.derived*
+dist/
 
 # SwiftPM
 .build/

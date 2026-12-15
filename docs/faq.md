@@ -1,6 +1,6 @@
 # Frequently asked questions
 
-Answers come from this repository's docs and code. Second Hand is pre-release, so some things below are marked as planned or not measured yet.
+Answers come from this repository's docs and code. Second Hand is an early release, so some things below are marked as planned or not measured yet.
 
 ## Can AI control my Mac?
 

@@ -49,7 +49,7 @@ Second Hand does the looking and the clicking. The thinking comes from a model y
 | OpenAI | GPT-6.1 Terra acts, GPT-6 Luna watches | Not measured yet | No test tasks run yet. | C, untested |
 | Gemini | Gemini 4 Hydrogen acts turn by turn, Gemini 3.5 Flash-Lite watches and checks safety | Not measured yet | The realtime Gemini Live session is not built. | C, untested |
 | Local (Ollama) | Holo-3.1-9B acts, Gemma 4 e4b watches | 0.9 s on an RTX 3080 (synthetic set) | Experimental. Passed 0 of 10 real test tasks so far, despite 100% on the synthetic grounding set; a rerun is in progress. About 11 GB of VRAM for both. | C |
-| Local Budget (Ollama) | Holo-3.1-4B for every role | 0.57 s on an RTX 3080 (synthetic set) | No test tasks run yet. About 4 GB of VRAM. | B |
+| Local Budget (Ollama) | Holo-3.1-4B for every role | 0.57 s on an RTX 3080 (synthetic set) | Experimental: no test tasks run yet, and the larger Holo failed them. About 4 GB of VRAM. | C |
 | Budget | Gemini 3.5 Flash-Lite for every role | Not measured yet | Flagged as possibly slow or inaccurate. | C, untested |
 
 "First action" is the time from a captured frame to the first command the model writes. "Grade" is what the app shows: A needs at least 90% of real test tasks passed plus a first action under 1.5 s, under 75% is C, and a setup nobody has tested shows as "untested". Any OpenAI-compatible endpoint also works, such as OpenRouter, LM Studio or vLLM. Method, raw data and caveats: [docs/model-setups.md](docs/model-setups.md) and [docs/benchmarks/](docs/benchmarks/).
@@ -183,7 +183,7 @@ Second Hand is one. It is written entirely in Swift and licensed Apache-2.0. The
 Yes, through Ollama or any OpenAI-compatible server (LM Studio and vLLM also work). The app ships two local presets, measured on an RTX 3080 (10 GB). Treat both as experimental: speed and the synthetic grounding set look good, but real task results are thin.
 
 - Local (Ollama): Holo-3.1-9B acts and Gemma 4 e4b watches. About 0.9 s from frame to first command and 100% on the synthetic grounding set, but it passed 0 of 10 real test tasks on 2026-12-14 (grade C, experimental; a rerun is in progress). About 11 GB of VRAM for both models.
-- Local Budget (Ollama): Holo-3.1-4B for every role. About 0.57 s on the synthetic set, about 4 GB of VRAM, with less accuracy at small picture sizes. No real test tasks have been run with it yet (grade B at most).
+- Local Budget (Ollama): Holo-3.1-4B for every role. About 0.57 s on the synthetic set, about 4 GB of VRAM, with less accuracy at small picture sizes. No real test tasks have been run with it yet (grade C at most).
 
 The grounding set is synthetic, so treat the percentages as a ranking rather than a promise. With a local model your screen never leaves your machines. Method, raw data and every model tried: [model-setups.md](model-setups.md) and [benchmarks/](benchmarks/local-models-2026-12-14.md).
 
@@ -581,7 +581,7 @@ must say so (do not silently fall back).
 | Budget | `gemini-3.5-flash-lite` for every role | | | Flagged "may be slow or inaccurate". |
 
 | Local (Ollama) | `Holo-3.1-9B` | `gemma4:e4b` | (actor) | Measured. About 11 GB VRAM for both; on a 10 GB card use Holo-3.1-9B as watcher too. |
-| Local Budget (Ollama) | `Holo-3.1-4B` for every role | | | Measured. About 4 GB VRAM. |
+| Local Budget (Ollama) | `Holo-3.1-4B` for every role | | | Experimental, capped at C. About 4 GB VRAM. |
 
 Also in the catalog: `claude-fable-5-2` (planner, high cost) and `gemini-4-hydrogen`
 (turn-based Gemini actor while the live session does not exist).
@@ -701,7 +701,7 @@ graded on catalog or measured numbers alone.
 Current evidence (update when a suite is rerun): Anthropic Fast 20 of 20, 2026-12-14,
 first command p50 0.89 s, p90 2.05 s (n=78 turns, 20 runs, about $0.50 total) → A.
 Local (Holo-3.1 9B) 0 of 10, 2026-12-14 (a rerun with a format fix is in progress)
-→ C, flagged experimental. Local Budget, OpenAI, Gemini Live: no task results.
+→ C, flagged experimental. Local Budget is marked `weak` (C), because the larger Holo model failed the tasks. OpenAI, Gemini Live: no task results.
 Budget: weak → C. The Local models' own numbers are real
 (`docs/benchmarks/local-models-2026-12-14.json`: Holo-3.1 9B first command p50
 0.90 s, 100% grounding at 1280 px on the synthetic set; Holo-3.1 4B 0.57 s,

@@ -71,7 +71,7 @@ must say so (do not silently fall back).
 | Budget | `gemini-3.5-flash-lite` for every role | | | Flagged "may be slow or inaccurate". |
 
 | Local (Ollama) | `Holo-3.1-9B` | `gemma4:e4b` | (actor) | Measured. About 11 GB VRAM for both; on a 10 GB card use Holo-3.1-9B as watcher too. |
-| Local Budget (Ollama) | `Holo-3.1-4B` for every role | | | Measured. About 4 GB VRAM. |
+| Local Budget (Ollama) | `Holo-3.1-4B` for every role | | | Experimental, capped at C. About 4 GB VRAM. |
 
 Also in the catalog: `claude-fable-5-2` (planner, high cost) and `gemini-4-hydrogen`
 (turn-based Gemini actor while the live session does not exist).
@@ -191,7 +191,7 @@ graded on catalog or measured numbers alone.
 Current evidence (update when a suite is rerun): Anthropic Fast 20 of 20, 2026-12-14,
 first command p50 0.89 s, p90 2.05 s (n=78 turns, 20 runs, about $0.50 total) → A.
 Local (Holo-3.1 9B) 0 of 10, 2026-12-14 (a rerun with a format fix is in progress)
-→ C, flagged experimental. Local Budget, OpenAI, Gemini Live: no task results.
+→ C, flagged experimental. Local Budget is marked `weak` (C), because the larger Holo model failed the tasks. OpenAI, Gemini Live: no task results.
 Budget: weak → C. The Local models' own numbers are real
 (`docs/benchmarks/local-models-2026-12-14.json`: Holo-3.1 9B first command p50
 0.90 s, 100% grounding at 1280 px on the synthetic set; Holo-3.1 4B 0.57 s,

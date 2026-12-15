@@ -507,7 +507,8 @@
           "modelID": "hf.co/mradermacher/Holo-3.1-4B-GGUF:Q4_K_M"
         }
       },
-      "warning": "Needs an OpenAI-compatible Ollama server with about 4 GB of free VRAM."
+      "warning": "Experimental: not tried on whole tasks, and the larger Holo model failed them. Needs an OpenAI-compatible Ollama server with about 4 GB of free VRAM.",
+      "weak": true
     }
   ]
 }

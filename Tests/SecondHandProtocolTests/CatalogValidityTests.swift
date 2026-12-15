@@ -137,7 +137,7 @@ private func tasks(_ passed: Int, _ total: Int, ms: Int? = 900) -> TaskResults {
     #expect(local.warnings.contains { $0.message == "Passed 0 of 10 test tasks" })
     #expect(try #require(cat.preset(id: "local")).warning?.contains("Experimental") == true)
     // No task evidence yet: measured numbers cap at B, unmeasured cloud presets are C and untested.
-    #expect(try g("local-budget").grade == .B)
+    #expect(try g("local-budget").grade == .C)
     for id in ["openai", "gemini-live", "budget"] {
         let r = try g(id)
         #expect(r.grade >= .C && r.untested, "\(id)")

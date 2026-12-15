@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>OG image source</title>
+<!-- Source for og.png (1200x630). Not linked from the site. -->
+<link rel="stylesheet" href="style.css">
+<style>
+body{margin:0;width:1200px;height:630px;display:flex;align-items:center;gap:72px;padding:0 96px;box-sizing:border-box;overflow:hidden}
+.t{font-size:30px;color:var(--ink-2);margin:0 0 18px;font-family:var(--sans);font-weight:600}
+h1{font-size:84px;line-height:1.02;letter-spacing:-0.02em;margin:0;font-weight:600}
+svg{width:400px;height:400px;flex:none}
+</style></head><body>
+<div><p class="t">Second Hand</p><h1>A second pair of&nbsp;hands for&nbsp;your&nbsp;Mac.</h1></div>
+<svg viewBox="-100 -100 200 200" id="c"></svg>
+<script>
+const c=document.getElementById('c');let h='<circle class="face" r="98"/><g class="ticks">';
+for(let i=0;i<60;i++)h+=`<line x1="0" y1="-93" x2="0" y2="${i%5?-87:-81}" stroke-width="${i%5?0.7:2}" ${i%5?'style="stroke:var(--ink-2)"':''} transform="rotate(${i*6})"/>`;
+h+='</g><g class="hand-h" style="animation:none;transform:rotate(300deg)"><path d="M-2.6 8 L-1.6 -50 L1.6 -50 L2.6 8 Z"/></g><g class="hand-m" style="animation:none;transform:rotate(60deg)"><path d="M-1.9 10 L-1 -84 L1 -84 L1.9 10 Z"/></g><g class="hand-s" style="animation:none;transform:rotate(200deg)"><line x1="0" y1="-88" x2="0" y2="20" stroke-width="1.2" stroke-linecap="round"/><circle r="2.6"/></g><circle class="cap" r="1"/>';
+c.innerHTML=h;
+</script></body></html>

@@ -160,6 +160,19 @@ func planningAheadWarmsOneSessionAndReusesIt() async {
 }
 
 @Test(.timeLimit(.minutes(1)))
+func planWhileTalkingOffNeverWarmsOrPlans() async {
+    let source = FakeVoiceSource()
+    let log = HookLog()
+    let warm = FakeVoiceTarget(mode: .idle)
+    let c = controller(source, options: VoiceSettings(planWhileTalking: false).options, log: log, warm: warm)
+    await c.startListening()
+    await deliver([.speechStarted, .stableDraft("open the notes"), .utteranceEnded(Utterance(text: "open the notes"))], to: source, c)
+    #expect(log.all == ["commit:open the notes"], "no warm session: no capture, no planner call")
+    #expect(await warm.calls.isEmpty)
+    await c.close()
+}
+
+@Test(.timeLimit(.minutes(1)))
 func aRunningTargetGetsBargeInAndCaptions() async {
     let source = FakeVoiceSource()
     let log = HookLog()
@@ -439,10 +452,15 @@ func aGradeFSetupNeverWarmsUp() async {
     #expect(d.voice.runWhenUserStopsTalking)
     #expect(d.voice.endPauseMs == 800)
     #expect(d.voice.tracker.endSilenceMs == 800)
+    #expect(d.voice.tracker.stableMs == 400 && d.voice.tracker.minStableWords == 3)
+    #expect(d.voice.planWhileTalking, "on by default")
     #expect(d.voice.options == VoiceOptions(runWhenUserStopsTalking: true, planAhead: true))
 
     let old = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"presetID":"anthropic-fast"}"#.utf8))
     #expect(old.voice == VoiceSettings(), "older settings load with voice defaults")
+    let before = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"voice":{"listenOnOpen":true,"endPauseMs":1200}}"#.utf8))
+    #expect(before.voice.planWhileTalking, "voice settings saved before the switch existed keep planning on")
+    #expect(before.voice.listenOnOpen && before.voice.endPauseMs == 1200)
 
     var s = AppSettings()
     s.voice = VoiceSettings(listenOnOpen: true, runWhenUserStopsTalking: false, endPauseMs: 1200)
@@ -450,6 +468,12 @@ func aGradeFSetupNeverWarmsUp() async {
     #expect(back.voice == s.voice)
     #expect(back.voice.tracker.endSilenceMs == 1200)
     #expect(!back.voice.options.runWhenUserStopsTalking)
+
+    var quiet = AppSettings()
+    quiet.voice.planWhileTalking = false
+    let quietBack = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(quiet))
+    #expect(!quietBack.voice.planWhileTalking)
+    #expect(!quietBack.voice.options.planAhead, "off: a stable draft does nothing")
     #expect(VoiceSettings.pauseChoices.contains(800))
 }
 

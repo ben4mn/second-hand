@@ -184,17 +184,22 @@ public struct VoiceSettings: Codable, Hashable, Sendable {
     public var runWhenUserStopsTalking: Bool
     /// The pause that ends an utterance, in milliseconds.
     public var endPauseMs: Int
+    /// Plan while the user is still talking (setups with a planner): on a pause, a session
+    /// starts screen capture and a planner call before the task is committed. Off: a
+    /// stable draft does nothing.
+    public var planWhileTalking: Bool
 
     /// The pauses the settings offer.
     public static let pauseChoices = [500, 800, 1200, 2000]
 
-    public init(listenOnOpen: Bool = false, runWhenUserStopsTalking: Bool = true, endPauseMs: Int = 800) {
+    public init(listenOnOpen: Bool = false, runWhenUserStopsTalking: Bool = true, endPauseMs: Int = 800, planWhileTalking: Bool = true) {
         self.listenOnOpen = listenOnOpen
         self.runWhenUserStopsTalking = runWhenUserStopsTalking
         self.endPauseMs = endPauseMs
+        self.planWhileTalking = planWhileTalking
     }
 
-    private enum CodingKeys: String, CodingKey { case listenOnOpen, runWhenUserStopsTalking, endPauseMs }
+    private enum CodingKeys: String, CodingKey { case listenOnOpen, runWhenUserStopsTalking, endPauseMs, planWhileTalking }
 
     public init(from decoder: any Decoder) throws {
         let d = VoiceSettings()
@@ -202,6 +207,7 @@ public struct VoiceSettings: Codable, Hashable, Sendable {
         listenOnOpen = try c.decodeIfPresent(Bool.self, forKey: .listenOnOpen) ?? d.listenOnOpen
         runWhenUserStopsTalking = try c.decodeIfPresent(Bool.self, forKey: .runWhenUserStopsTalking) ?? d.runWhenUserStopsTalking
         endPauseMs = min(5000, max(200, try c.decodeIfPresent(Int.self, forKey: .endPauseMs) ?? d.endPauseMs))
+        planWhileTalking = try c.decodeIfPresent(Bool.self, forKey: .planWhileTalking) ?? d.planWhileTalking
     }
 
     /// The utterance tracker's settings for this pause.
@@ -210,7 +216,7 @@ public struct VoiceSettings: Codable, Hashable, Sendable {
     }
 
     public var options: VoiceOptions {
-        VoiceOptions(runWhenUserStopsTalking: runWhenUserStopsTalking, planAhead: true)
+        VoiceOptions(runWhenUserStopsTalking: runWhenUserStopsTalking, planAhead: planWhileTalking)
     }
 }
 

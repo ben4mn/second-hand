@@ -283,6 +283,13 @@ private struct VoiceSection: View {
                                                                      set: { v in model.update { $0.voice.listenOnOpen = v } }))
             Toggle("Run when I stop talking", isOn: Binding(get: { model.settings.voice.runWhenUserStopsTalking },
                                                            set: { v in model.update { $0.voice.runWhenUserStopsTalking = v } }))
+            VStack(alignment: .leading, spacing: 2) {
+                Toggle("Plan while I talk", isOn: Binding(get: { model.settings.voice.planWhileTalking },
+                                                          set: { v in model.update { $0.voice.planWhileTalking = v } }))
+                Text("When you pause, starts screen capture and a planner call before the task is committed, so the task starts sooner. Only setups with a planner.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Picker("End-of-speech pause", selection: Binding(get: { model.settings.voice.endPauseMs },
                                                              set: { v in model.update { $0.voice.endPauseMs = v } })) {
                 ForEach(VoiceSettings.pauseChoices, id: \.self) { ms in

@@ -75,7 +75,7 @@ Also in the runtime:
 - `AppSettings` (+ `UserDefaultsSettingsStore`): preset, per-role overrides,
   compatible-server URL, hotkey, cursor speed, blocked apps, audit location,
   overlay on/off, measured checks, voice (`VoiceSettings`: listen when the bar opens,
-  run when I stop talking, end-of-speech pause). API keys are never in settings:
+  run when I stop talking, end-of-speech pause, plan while I talk). API keys are never in settings:
   Keychain only.
 - View logic for the app, tested with `swift test`: `ReadinessBanner` (none / yellow
   C / red F with "Run anyway"), `SetupPicker`, `CommandBarLogic`, `HUDState` (folds
@@ -108,8 +108,9 @@ Also in the runtime:
 - **Settings**: Setup (presets with grades, per-role model overrides, server URL
   for OpenAI-compatible, readiness banner, "Check this setup"), API Keys
   (Keychain only, env-var keys shown as such), General (hotkey recorder, Voice:
-  listen when the bar opens, run when I stop talking, end-of-speech pause and a status
-  line such as "Needs macOS 26" or "Downloading speech model"; cursor speed, overlay,
+  listen when the bar opens, run when I stop talking, plan while I talk (starts capture
+  and a planner call on a pause, before the task is committed), end-of-speech pause and
+  a status line such as "Needs macOS 26" or "Downloading speech model"; cursor speed, overlay,
   blocked apps, audit log location), Permissions.
 - **Onboarding** on first launch: permissions, pick a preset, paste a key, run the
   test task "open TextEdit and type hello".

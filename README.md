@@ -93,7 +93,7 @@ Its speed comes from client plumbing rather than a special model:
 - It ties every command to the captured frame it was written for, and drops a click if the target changed since ([agent loop](docs/agent-loop.md)).
 - It sends small frames.
 - Synthetic input carries a tag, so your real input always wins ([hands](docs/hands.md)).
-- When you talk, a setup with a planner starts planning before you finish the sentence ([ears](docs/ears.md)).
+- When you pause while talking, a setup with a planner starts planning before you finish ("Plan while I talk", [ears](docs/ears.md)).
 
 Modules and boundaries are in [AGENTS.md](AGENTS.md) and [docs/adr/0001-architecture.md](docs/adr/0001-architecture.md). Tests run against fakes, against a deterministic test app called [Proving Ground](Tools/ProvingGround/README.md), and inside a disposable macOS VM ([scripts/vm/README.md](scripts/vm/README.md)). Common questions: [docs/faq.md](docs/faq.md).
 

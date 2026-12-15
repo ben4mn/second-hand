@@ -86,7 +86,7 @@ the measured bursts above).
 |---|---|
 | Speech starts with the first result that has letters or digits. | |
 | The draft is every final result of the utterance plus the newest volatile one. | |
-| Stable draft: the words (case and punctuation ignored) unchanged for `stableMs` of wall time, at least `minStableWords`; once per set of words. | 400 ms, 2 words |
+| Stable draft: the recognizer has processed `stableMs` of audio past the last change of words (case and punctuation ignored), with at least `minStableWords`; confirmed `stableGraceMs` later (new words in that time cancel it); once per set of words, so a pause that goes on does not send it again. | 400 ms, 3 words, 100 ms |
 | End: the recognizer has processed `endSilenceMs` of audio past the last change of words, and the final text is in. | 800 ms |
 | After that pause, wait up to `finalGraceMs` for the final result; new words in that time keep the utterance going. | 300 ms |
 | A final result that only corrects words already heard (no new audio) is not new speech. | |
@@ -94,11 +94,14 @@ the measured bursts above).
 | Results inside the audio of the last ended utterance are late corrections and are ignored; a result that repeats it from its start loses those words. | |
 | An utterance of only "stop" or "cancel" (up to three times, any case and punctuation) is a stop command. | |
 
-The pause is measured on the recognizer's audio clock because of the bursts: a
+Both pauses are measured on the recognizer's audio clock because of the bursts: a
 wall-clock "no result for 800 ms" rule ended utterances between two bursts, in the
-middle of a sentence (seen in the live test). So an utterance ends about one burst
-(roughly a second) after the last word. The user setting "End-of-speech pause" is
-`endSilenceMs`.
+middle of a sentence (seen in the live test), and a wall-clock stable rule fired on
+almost every burst, each time a new planner call with a screenshot. Now a 10-second
+request spoken without a pause makes no stable draft, and a stable draft comes only
+from a real pause of 0.4 s or more. An utterance ends about one burst (roughly a second)
+after the last word; when the pause and the final text arrive together it ends without
+a stable draft. The user setting "End-of-speech pause" is `endSilenceMs`.
 
 ## Routing (`VoiceRouting`, `VoiceController`)
 
@@ -138,7 +141,8 @@ of `done` continues the task.
 
 ## Speculative planning
 
-A stable draft while nothing runs plans ahead. The app builds a session early
+A stable draft while nothing runs plans ahead, if "Plan while I talk" is on (the
+default; Settings > General > Voice). The app builds a session early
 (`Session.warmUp()`: readiness gate, components, model sessions, capture, the agent
 loop, no task) for setups with a planner, and `AgentLoop.prepare(draft:)` starts the
 planner call with the same question a run would ask. A newer draft interrupts the older
@@ -148,9 +152,9 @@ punctuation; otherwise it plans afresh. No input is sent before the run starts. 
 unused warm session is torn down (`discard()`) when the draft is cancelled or the
 command bar closes.
 
-Cost: with one burst a second, a long request makes a stable draft about once a second,
-and each one interrupts the previous planner call. Only setups with a planner role
-plan ahead.
+Cost: one planner call per real pause of 0.4 s or more, each interrupting the one
+before. Only setups with a planner role plan ahead. With "Plan while I talk" off, a
+stable draft does nothing: no warm session, no capture, no planner call.
 
 ## Live-session seam
 
@@ -164,7 +168,10 @@ records `pushedAudio`. The realtime providers come next (docs/ROADMAP.md).
 ## Privacy
 
 Speech is turned into text on the Mac. Audio never leaves it unless the actor is a
-live session that takes audio (none yet), and it is never written to disk. Neither the
+live session that takes audio (none yet), and it is never written to disk. With "Plan
+while I talk" on, screen frames can reach the planner's provider before you finish
+speaking (a pause starts the plan); turn it off in Settings > General > Voice to send
+nothing until the task is committed. Neither the
 source, the controller nor the session logs audio or recognized text; logs say only
 "Listening" and "Stopped listening". Transcripts reach a model provider only as the
 user's message, as typed text would.

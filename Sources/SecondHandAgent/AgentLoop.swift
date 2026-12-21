@@ -313,8 +313,15 @@ public actor AgentLoop {
     /// An interrupt that arrived between turns: the next turn must not run.
     private var unhandledInterrupt: UserInterrupt.Kind?
     /// An interrupt ignored while waiting for the user (they may be clicking the prompt).
-    /// The executor may still refuse the next command because of it, without a new event.
+    /// Answering clears the executor's latch it left (`userAnswered`).
     private var ignoredInterrupt: UserInterrupt.Kind?
+    /// When the user last answered a question or confirmation, and how many interrupt
+    /// events had arrived by then. Input from before that moment gave the answer.
+    private var lastAnswer: (at: MonotonicInstant, interrupts: Int)?
+    /// The newest interrupt event.
+    private var lastInterrupt: UserInterrupt?
+    /// True while a command is inside `executor.execute`.
+    private var executing = false
     /// Interrupt events received so far.
     private var interruptCount = 0
     /// Commands waiting for the interrupt event that goes with an `.interrupted` receipt.
@@ -378,6 +385,7 @@ public actor AgentLoop {
         startInterruptMonitor()
         unhandledInterrupt = nil
         ignoredInterrupt = nil
+        lastAnswer = nil
         self.task = task
         turnNumber = 0
         pendingUserText = task
@@ -1089,7 +1097,14 @@ public actor AgentLoop {
         if t.abort != nil || stopRequested { return } // stopped or interrupted while drawing
         t.frameBeforeLastInput = dependencies.frames.latest()?.id ?? frameID
         if t.frameBeforeFirstInput == nil { t.frameBeforeFirstInput = t.frameBeforeLastInput }
-        let receipt = await dependencies.executor.execute(c, mapper: mapper)
+        var receipt = await execute(c, mapper: mapper)
+        if receipt.outcome == .interrupted, t.abort == nil, !t.retriedAfterAnswer, await refusedBecauseOfTheAnswer(turn: t) {
+            // The executor was still latched by the input that answered the prompt, so it
+            // posted nothing. Clear the latch and run the command again (after the quiet period).
+            t.retriedAfterAnswer = true
+            await dependencies.executor.abortAll(reason: "user answered")
+            if t.abort == nil, !stopRequested { receipt = await execute(c, mapper: mapper) }
+        }
         if !c.textAlreadyStreamed { await record(.commandToExecuted, from: parsedAt, to: receipt.finishedAt, seq: c.seq, turn: t.number) }
         addReceipt(receipt, t)
         await audit(c, verdict: verdict, context: context, receipt: receipt)
@@ -1105,6 +1120,28 @@ public actor AgentLoop {
             await abortTurn(.userInterrupt(ignoredInterrupt ?? lastInterruptKind ?? .mouse))
             if ignoredInterrupt == nil { await waitForInterruptEvent(after: seen) }
         }
+    }
+
+    private func execute(_ c: ParsedCommand, mapper: CoordinateMapper) async -> Receipt {
+        executing = true
+        defer { executing = false }
+        return await dependencies.executor.execute(c, mapper: mapper)
+    }
+
+    /// After an answer, the first command can come back `.interrupted` because of the
+    /// input that gave the answer, before its interrupt event has arrived. Waits (bounded,
+    /// as for any `.interrupted` receipt) for that event; true if it belongs to the answer.
+    private func refusedBecauseOfTheAnswer(turn t: TurnState) async -> Bool {
+        guard let answer = lastAnswer else { return false }
+        if interruptCount == answer.interrupts { await waitForInterruptEvent(after: answer.interrupts) }
+        // Any input after the answer is a takeover and has aborted the turn by now.
+        guard t.abort == nil, interruptCount > answer.interrupts, let last = lastInterrupt, Self.gaveTheAnswer(last, answer.at) else { return false }
+        return true
+    }
+
+    /// True for mouse or keyboard input from before (or at) the answer.
+    private static func gaveTheAnswer(_ i: UserInterrupt, _ answeredAt: MonotonicInstant) -> Bool {
+        (i.kind == .mouse || i.kind == .keyboard) && i.at <= answeredAt
     }
 
     private func runTiming(_ c: ParsedCommand, turn t: TurnState) async {
@@ -1358,8 +1395,16 @@ public actor AgentLoop {
 
     private func userInterrupted(_ i: UserInterrupt) async {
         lastInterruptKind = i.kind
+        lastInterrupt = i
         interruptCount += 1
         defer { wakeInterruptWaiters() }
+        if state.isActive, let answer = lastAnswer, Self.gaveTheAnswer(i, answer.at) {
+            // Input from before the answer, delivered after it: the click or key that gave the
+            // answer, not a takeover. Clear the latch it left, unless a command is in Hands:
+            // that one comes back interrupted and runs again (`refusedBecauseOfTheAnswer`).
+            if !executing { await dependencies.executor.abortAll(reason: "user answered") }
+            return
+        }
         switch state {
         case .waitingForUser:
             if i.kind == .doubleEscape {
@@ -1407,11 +1452,25 @@ public actor AgentLoop {
         if unhandledInterrupt == .doubleEscape { return .stop }
         unhandledInterrupt = nil // the loop is already waiting for the user
         // A cancelled run (the caller went away) stops instead of waiting forever.
-        return await withTaskCancellationHandler {
+        let reply = await withTaskCancellationHandler {
             await withCheckedContinuation { userWait = $0 }
         } onCancel: {
             Task { await self.resolveWait(.stop) }
         }
+        if case .stop = reply { return reply }
+        await userAnswered()
+        return reply
+    }
+
+    /// The user answered, most likely with the mouse or keyboard in the HUD. Hands saw that
+    /// input and, once the agent had acted, latched as if the user took over. It did not:
+    /// clear the latch, so the next command only waits out the normal quiet period. The
+    /// latch already released whatever Hands held.
+    private func userAnswered() async {
+        lastAnswer = (clock.now(), interruptCount)
+        guard ignoredInterrupt != nil else { return }
+        ignoredInterrupt = nil
+        await dependencies.executor.abortAll(reason: "user answered")
     }
 
     private func resolveWait(_ reply: UserReply) {
@@ -1515,6 +1574,8 @@ private final class TurnState {
     var approvedConfirmations = 0
     var approvedSeqs: Set<Int> = []
     var typedSoFar: [Int: String] = [:]
+    /// A command already ran again after an answer's latch (`refusedBecauseOfTheAnswer`).
+    var retriedAfterAnswer = false
     var error: ModelError?
     var stopReason: StopReason?
     var inputExecuted = 0

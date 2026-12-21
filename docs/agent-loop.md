@@ -77,6 +77,13 @@ model.events:
 executor.userInterrupts ─► executor.abortAll, model.interrupt() ─► paused
                            next turn carries TurnNote.userInterrupted(kind)
                            (between turns: the next turn does not run; a double Escape stops)
+                           while waiting for the user, mouse and keyboard input answers the
+                           prompt (HUD): it never pauses. Answering clears the executor's
+                           latch (abortAll; the latch already released held input) and the
+                           next command waits out the normal quiet period. An event for input
+                           from before the answer that arrives after it is handled the same;
+                           a command refused by that latch runs once more. Input after the
+                           answer is a takeover as usual.
 stop() ─► executor shut off for good, every wait (role call, timed wait, question) left
           at once, models interrupted but not waited for beyond stopGraceMs (300 ms)
 

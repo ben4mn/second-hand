@@ -101,6 +101,12 @@ final class HUDController {
         visible ? show() : panel?.orderOut(nil)
     }
 
+    /// True while the pointer is over the visible pill.
+    var containsPointer: Bool {
+        guard let panel, panel.isVisible else { return false }
+        return panel.frame.contains(NSEvent.mouseLocation)
+    }
+
     private func show() {
         if panel == nil {
             let p = FloatingPanel(focusable: true)

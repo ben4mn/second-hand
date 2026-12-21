@@ -16,8 +16,18 @@ struct HUDView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             header
+            if let say = hud.sayLine {
+                sayRow(say)
+            }
             if hud.isActive, voice.isListening, !voice.caption.isEmpty {
                 captionRow
+            }
+            if let detail = hud.result?.detail {
+                Text(detail)
+                    .font(.callout)
+                    .lineLimit(8)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
             }
             switch hud.mode {
             case .waiting(.confirm(let reason)):
@@ -60,7 +70,7 @@ struct HUDView: View {
                 Text(hud.title)
                     .font(.callout.weight(.semibold))
                     .lineLimit(1)
-                Text(subtitle)
+                Text(hud.subtitle)
                     .font(.caption.monospaced())
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -90,6 +100,10 @@ struct HUDView: View {
                 .tint(.red)
                 .help("Stop (or press Esc twice)")
             } else {
+                if hud.result?.staysUntilClosed == true {
+                    Button { model.copyResult() } label: { Label("Copy", systemImage: "doc.on.doc") }
+                        .help("Copy the full message")
+                }
                 Button { model.dismissHUD() } label: { Image(systemName: "xmark") }
                     .buttonStyle(.borderless)
                     .help("Close")
@@ -99,21 +113,30 @@ struct HUDView: View {
         .controlSize(.small)
     }
 
-    private var subtitle: String {
-        switch hud.mode {
-        case .finished: hud.task
-        default: hud.currentCommand ?? (hud.task.isEmpty ? "Starting…" : hud.task)
-        }
-    }
-
     private var symbolColor: Color {
         switch hud.mode {
         case .waiting, .paused: .orange
-        case .finished(.done): .green
-        case .finished(.stopped): .secondary
-        case .finished: .red
+        case .finished:
+            switch hud.result?.kind {
+            case .done?: .green
+            case .stopped?: .secondary
+            default: .red
+            }
         default: .accentColor
         }
+    }
+
+    /// What the agent last said to the user.
+    private func sayRow(_ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: "text.bubble")
+                .foregroundStyle(.secondary)
+            Text(text)
+                .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.callout)
+        .accessibilityElement(children: .combine)
     }
 
     /// What the user is saying (volatile words dimmer), or what they last said.

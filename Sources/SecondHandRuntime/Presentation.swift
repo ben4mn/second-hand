@@ -175,8 +175,19 @@ public struct HUDState: Hashable, Sendable {
     public var commandCount = 0
     /// The microphone and the live caption, while voice is on.
     public var voice = VoiceCaption()
+    /// The error the run is paused on, until it resumes. A stop that follows it reads as
+    /// a failure ("Stopped after an error").
+    public var pausedError: String?
 
     public init() {}
+
+    /// The pill for a task the user just started: it names the task at once, before the
+    /// session has built anything, and the clock runs from here.
+    public init(task: String, startedAt: Date = Date()) {
+        mode = .preparing
+        self.task = task
+        self.startedAt = startedAt
+    }
 
     public mutating func apply(_ event: SessionEvent, now: Date = Date()) {
         switch event {
@@ -184,7 +195,7 @@ public struct HUDState: Hashable, Sendable {
             break
         case .preparing:
             mode = .preparing
-            startedAt = now
+            if startedAt == nil { startedAt = now }
             finishedAt = nil
         case .started(let t):
             task = t
@@ -215,9 +226,11 @@ public struct HUDState: Hashable, Sendable {
             mode = .waiting(p)
         case .paused(let p):
             mode = .paused(p)
+            if case .error(let m) = p { pausedError = m }
         case .resumed:
             mode = .running
             warning = nil
+            pausedError = nil
         case .warning(let w):
             warning = w
         case .finished(let o):
@@ -230,6 +243,16 @@ public struct HUDState: Hashable, Sendable {
         }
     }
 
+    /// False for events `apply` ignores, so a UI can drop them before they reach the
+    /// main actor. A case not listed here is kept (it reaches `apply`, which decides).
+    public static func shows(_ event: SessionEvent) -> Bool {
+        switch event {
+        case .readiness, .thought, .receipt, .plan, .watcher, .latency, .teardown: false
+        case .voice(.stableDraft), .voice(.audio): false
+        default: true
+        }
+    }
+
     public var isVisible: Bool { mode != .hidden }
 
     public var isActive: Bool {
@@ -237,6 +260,12 @@ public struct HUDState: Hashable, Sendable {
         case .preparing, .running, .waiting, .paused: true
         case .hidden, .finished: false
         }
+    }
+
+    /// How the run ended, once it has.
+    public var result: RunResult? {
+        guard case .finished(let o) = mode else { return nil }
+        return RunResult(o, pausedError: pausedError)
     }
 
     /// Headline text.
@@ -251,8 +280,23 @@ public struct HUDState: Hashable, Sendable {
         case .paused(.userTookOver): "Paused, you took over"
         case .paused(.requested): "Paused"
         case .paused(.error): "Paused on an error"
-        case .finished(let o): o.summary
+        case .finished: result?.headline ?? ""
         }
+    }
+
+    /// The line under the headline: the command running now, else the task.
+    public var subtitle: String {
+        switch mode {
+        case .finished: task
+        default: currentCommand ?? (task.isEmpty ? "Starting…" : task)
+        }
+    }
+
+    /// The agent's latest `say` line while the run is active (the HUD wraps it to three
+    /// lines). Nil once the run ends: the result takes its place.
+    public var sayLine: String? {
+        guard isActive, let s = lastSay?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
+        return s
     }
 
     /// SF Symbol for the state.
@@ -264,9 +308,12 @@ public struct HUDState: Hashable, Sendable {
         case .running: agentState == .acting ? "cursorarrow.motionlines" : "sparkles"
         case .waiting: "hand.raised"
         case .paused: "pause.circle"
-        case .finished(.done): "checkmark.circle"
-        case .finished(.stopped): "stop.circle"
-        case .finished: "exclamationmark.triangle"
+        case .finished:
+            switch result?.kind {
+            case .done?: "checkmark.circle"
+            case .stopped?: "stop.circle"
+            default: "exclamationmark.triangle"
+            }
         }
     }
 
@@ -289,6 +336,103 @@ public struct HUDState: Hashable, Sendable {
             let line = c.sourceLine.trimmingCharacters(in: .whitespaces)
             return line.count > 48 ? String(line.prefix(47)) + "…" : line
         }
+    }
+}
+
+// MARK: - Results
+
+/// How a finished run reads: a short headline and the full message under it. Used by
+/// the HUD's result and the recent-runs list.
+public struct RunResult: Hashable, Sendable {
+    public enum Kind: String, Hashable, Sendable {
+        case done
+        case failed
+        /// Stopped by the user, with no error behind it.
+        case stopped
+    }
+
+    public var kind: Kind
+    /// "Done", "Failed", "Stopped after an error", ...
+    public var headline: String
+    /// The summary or the error message in full, nil when there is nothing more to say.
+    public var detail: String?
+
+    /// How long a result that does not stay is shown. The countdown stops while the
+    /// pointer is over the pill.
+    public static let hideAfterSeconds: TimeInterval = 15
+
+    /// `pausedError` is the error the run was paused on when it stopped: that stop
+    /// reads as a failure.
+    public init(_ outcome: SessionOutcome, pausedError: String? = nil) {
+        func text(_ s: String) -> String? {
+            let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            return t.isEmpty ? nil : t
+        }
+        switch outcome {
+        case .done(let summary, let verified):
+            kind = .done
+            headline = verified == true ? "Done" : "Done (not verified)"
+            detail = text(summary)
+        case .failed(let m):
+            kind = .failed
+            headline = "Failed"
+            detail = text(m)
+        case .timedOut:
+            kind = .failed
+            headline = "Timed out"
+            detail = nil
+        case .blockedByReadiness(let r):
+            kind = .failed
+            headline = "Did not start"
+            detail = text(r)
+        case .stopped:
+            if let m = pausedError.flatMap(text) {
+                kind = .failed
+                headline = "Stopped after an error"
+                detail = m
+            } else {
+                kind = .stopped
+                headline = "Stopped"
+                detail = nil
+            }
+        }
+    }
+
+    /// A failure stays on screen until the user closes it or starts another task.
+    public var staysUntilClosed: Bool { kind == .failed }
+
+    /// Headline and message, for Copy.
+    public var fullText: String { detail.map { "\(headline): \($0)" } ?? headline }
+
+    /// The first line of `fullText`, at most 100 characters, for lists and menus.
+    public var oneLine: String {
+        let first = fullText.split(whereSeparator: \.isNewline).first.map(String.init) ?? fullText
+        return first.count > 100 ? String(first.prefix(99)) + "…" : first
+    }
+}
+
+/// Counts down a result's time on screen. The count stops while the pointer is over
+/// the pill, and when the pointer leaves at least `graceAfterHover` seconds are left.
+public struct ResultCountdown: Hashable, Sendable {
+    public let seconds: TimeInterval
+    public let graceAfterHover: TimeInterval
+    public private(set) var elapsed: TimeInterval = 0
+    public private(set) var hovering = false
+    private var last: Date
+
+    public init(seconds: TimeInterval = RunResult.hideAfterSeconds, graceAfterHover: TimeInterval = 3, start: Date) {
+        self.seconds = seconds
+        self.graceAfterHover = graceAfterHover
+        last = start
+    }
+
+    /// Moves the count to `now`. True when the result should hide.
+    public mutating func tick(now: Date, hovering: Bool) -> Bool {
+        if !self.hovering { elapsed += max(0, now.timeIntervalSince(last)) }
+        if self.hovering, !hovering { elapsed = min(elapsed, max(0, seconds - graceAfterHover)) }
+        self.hovering = hovering
+        last = now
+        return !hovering && elapsed >= seconds
     }
 }
 

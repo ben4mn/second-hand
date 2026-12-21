@@ -1,0 +1,137 @@
+import CoreGraphics
+import Foundation
+import SecondHandAgent
+import SecondHandCore
+import SecondHandProtocol
+import SecondHandVoice
+import Testing
+@testable import SecondHandRuntime
+
+// MARK: - HUD: the task at once, and what the agent says
+
+@Test func hudShowsTheTaskAsSoonAsRunIsPressed() {
+    let t0 = Date(timeIntervalSince1970: 2000)
+    var h = HUDState(task: "rename the photos", startedAt: t0)
+    #expect(h.mode == .preparing && h.isActive && h.isVisible)
+    #expect(h.title == "Getting ready")
+    #expect(h.task == "rename the photos")
+    #expect(h.subtitle == "rename the photos", "the task shows before the session reports .started")
+    h.apply(.preparing, now: t0.addingTimeInterval(2))
+    #expect(h.startedAt == t0, "the clock runs from Run, not from when the session got going")
+    #expect(h.task == "rename the photos")
+    h.apply(.started(task: "rename the photos"))
+    #expect(h.mode == .running)
+    h.apply(.command(ParsedCommand(seq: 1, frame: FrameID(1), sourceLine: "click 1,1",
+                                   command: .click(at: ActionPoint(1, 1), button: .left, count: 1))))
+    #expect(h.subtitle == "click 1,1")
+    h.apply(.finished(.stopped))
+    #expect(h.subtitle == "rename the photos", "a finished pill names the task again")
+    #expect(HUDState().subtitle == "Starting…")
+}
+
+@Test func hudShowsTheLatestSayLineWhileTheRunIsActive() {
+    var h = HUDState(task: "t")
+    #expect(h.sayLine == nil)
+    h.apply(.say("  "))
+    #expect(h.sayLine == nil, "a blank say shows nothing")
+    h.apply(.say("Opening TextEdit first."))
+    h.apply(.say("  Now typing the list.\n"))
+    #expect(h.sayLine == "Now typing the list.", "the latest line, trimmed")
+    h.apply(.finished(.done(summary: "typed", verified: true)))
+    #expect(h.sayLine == nil, "the result replaces it when the run ends")
+}
+
+@Test func hudDropsOnlyEventsItIgnores() {
+    let ignored: [SessionEvent] = [
+        .readiness(SetupGrader.grade(TestCatalog.fastSetup, catalog: TestCatalog.catalog), .go),
+        .thought("hmm"), .plan("p"), .watcher("w"), .latency([]), .teardown(issues: []),
+        .receipt(Receipt(seq: 1, outcome: .ok, startedAt: .now(), finishedAt: .now())),
+        .voice(.stableDraft("open")),
+    ]
+    for e in ignored { #expect(!HUDState.shows(e), "\(e.tag) is dropped before it reaches the main actor") }
+    // Dropping them is safe: applying them changes nothing.
+    var h = HUDState(task: "t")
+    h.apply(.started(task: "t"))
+    h.apply(.say("hi"))
+    let before = h
+    for e in ignored { h.apply(e) }
+    #expect(h == before)
+
+    let shown: [SessionEvent] = [
+        .preparing, .started(task: "t"), .state(.thinking), .turnStarted(1), .say("s"), .prompt(.confirm("ok?")),
+        .paused(.requested), .resumed, .warning("w"), .voice(.level(0.4)), .finished(.stopped),
+    ]
+    for e in shown { #expect(HUDState.shows(e), "\(e.tag) reaches the HUD") }
+}
+
+// MARK: - Results
+
+@Test func resultsReadInFullAndFailuresStay() {
+    let done = RunResult(.done(summary: "Renamed 3 photos", verified: true))
+    #expect(done.kind == .done && done.headline == "Done" && done.detail == "Renamed 3 photos")
+    #expect(!done.staysUntilClosed)
+    #expect(done.fullText == "Done: Renamed 3 photos")
+
+    let unverified = RunResult(.done(summary: "", verified: nil))
+    #expect(unverified.headline == "Done (not verified)" && unverified.detail == nil)
+    #expect(unverified.fullText == "Done (not verified)")
+
+    let long = String(repeating: "provider said no. ", count: 20)
+    let failed = RunResult(.failed(long))
+    #expect(failed.kind == .failed && failed.headline == "Failed")
+    #expect(failed.detail == long.trimmingCharacters(in: .whitespacesAndNewlines), "the whole message, not one truncated line")
+    #expect(failed.staysUntilClosed)
+    #expect(failed.fullText.hasPrefix("Failed: provider said no."))
+    #expect(failed.oneLine.count <= 100 && failed.oneLine.hasSuffix("…"))
+
+    #expect(RunResult(.stopped).kind == .stopped && !RunResult(.stopped).staysUntilClosed)
+    #expect(RunResult(.stopped).headline == "Stopped")
+    let afterError = RunResult(.stopped, pausedError: "Rate limited by the provider")
+    #expect(afterError.kind == .failed && afterError.staysUntilClosed, "a stop caused by an error stays")
+    #expect(afterError.headline == "Stopped after an error" && afterError.detail == "Rate limited by the provider")
+    #expect(RunResult(.timedOut).staysUntilClosed)
+    #expect(RunResult(.blockedByReadiness("cannot see")).headline == "Did not start")
+}
+
+@Test func hudTurnsAnErrorPauseThenStopIntoAFailure() {
+    var h = HUDState(task: "t")
+    h.apply(.started(task: "t"))
+    h.apply(.paused(.error("The model timed out")))
+    #expect(h.title == "Paused on an error")
+    h.apply(.finished(.stopped))
+    #expect(h.result?.kind == .failed)
+    #expect(h.title == "Stopped after an error")
+    #expect(h.symbol == "exclamationmark.triangle")
+
+    var resumed = HUDState(task: "t")
+    resumed.apply(.paused(.error("blip")))
+    resumed.apply(.resumed)
+    resumed.apply(.finished(.stopped))
+    #expect(resumed.result?.kind == .stopped, "an error the run got past does not count")
+    #expect(resumed.symbol == "stop.circle")
+}
+
+@Test func resultCountdownPausesWhileThePointerIsOver() {
+    let t0 = Date(timeIntervalSince1970: 0)
+    var c = ResultCountdown(seconds: 15, graceAfterHover: 3, start: t0)
+    func tick(_ s: TimeInterval, hovering: Bool) -> Bool { c.tick(now: t0.addingTimeInterval(s), hovering: hovering) }
+    #expect(!tick(10, hovering: false))
+    #expect(!tick(11, hovering: true), "the pointer came over the pill")
+    #expect(!tick(60, hovering: true), "no hiding while it stays there")
+    #expect(!tick(61, hovering: false), "it left with 4 s still to go")
+    #expect(!tick(64.9, hovering: false))
+    #expect(tick(65, hovering: false))
+
+    var late = ResultCountdown(seconds: 15, graceAfterHover: 3, start: t0)
+    func lateTick(_ s: TimeInterval, hovering: Bool) -> Bool { late.tick(now: t0.addingTimeInterval(s), hovering: hovering) }
+    #expect(!lateTick(14.5, hovering: true), "over the pill just before it would hide")
+    #expect(!lateTick(20, hovering: false), "it left: the grace applies")
+    #expect(!lateTick(22.9, hovering: false))
+    #expect(lateTick(23, hovering: false))
+
+    var plain = ResultCountdown(seconds: 15, start: t0)
+    let early = plain.tick(now: t0.addingTimeInterval(14.9), hovering: false)
+    let onTime = plain.tick(now: t0.addingTimeInterval(15), hovering: false)
+    #expect(!early)
+    #expect(onTime, "success hides after 15 s")
+}

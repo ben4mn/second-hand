@@ -55,6 +55,8 @@ final class AppModel {
     @ObservationIgnored var onPromptAnswered: (() -> Void)?
     /// Called when a task starts (the app hides the command bar).
     @ObservationIgnored var onTaskStarted: (() -> Void)?
+    /// True while the pointer is over the HUD pill (a shown result does not hide then).
+    @ObservationIgnored var isPointerOverHUD: (() -> Bool)?
 
     init(store: any SettingsStore = UserDefaultsSettingsStore()) {
         self.store = store
@@ -160,7 +162,7 @@ final class AppModel {
         let s = warmSession ?? makeSession()
         warmSession = nil
         session = s
-        hud = HUDState()
+        hud = HUDState(task: task) // the pill names the task at once
         onHUDVisibility?(true)
         onTaskStarted?()
         commandText = ""
@@ -191,11 +193,27 @@ final class AppModel {
             session = nil
             Task { [voiceController] in await voiceController?.attach(nil) }
             if !commandBarOpen { stopListening() } // speech after a run never starts another one
-            Log.app.info("Run finished: \(outcome.summary, privacy: .public)")
-            hideTask = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(6))
-                guard !Task.isCancelled else { return }
-                self?.dismissHUD()
+            // The kind only: a summary can describe what was on screen, and the log is kept on disk.
+            let headline = hud.result?.headline ?? ""
+            Log.app.info("Run finished: \(headline, privacy: .public) (exit code \(outcome.exitCode))")
+            scheduleHide()
+        }
+    }
+
+    /// A finished result hides after `RunResult.hideAfterSeconds`, counted only while the
+    /// pointer is not over the pill. A failure stays until it is closed or a task starts.
+    private func scheduleHide() {
+        hideTask?.cancel()
+        guard let result = hud.result, !result.staysUntilClosed else { return }
+        hideTask = Task { [weak self] in
+            var countdown = ResultCountdown(start: Date())
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard let self, !Task.isCancelled else { return }
+                if countdown.tick(now: Date(), hovering: self.isPointerOverHUD?() ?? false) {
+                    self.dismissHUD()
+                    return
+                }
             }
         }
     }
@@ -206,6 +224,13 @@ final class AppModel {
         hud = HUDState()
         onHUDVisibility?(false)
         if !commandBarOpen { stopListening() } // the microphone is never on with nothing on screen
+    }
+
+    /// Puts the finished result's full text on the clipboard.
+    func copyResult() {
+        guard let text = hud.result?.fullText else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     func stop() { Task { await session?.stop() } }

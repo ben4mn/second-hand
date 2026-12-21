@@ -246,7 +246,8 @@ private func cmd(_ line: String, _ c: Command, seq: Int = 1) -> ParsedCommand {
 
     h.apply(.finished(.done(summary: "saved", verified: true)), now: t0.addingTimeInterval(75))
     #expect(!h.isActive && h.isVisible)
-    #expect(h.title == "Done: saved")
+    #expect(h.title == "Done")
+    #expect(h.result?.detail == "saved")
     #expect(h.symbol == "checkmark.circle")
     #expect(HUDState.formatElapsed(h.elapsed(now: t0.addingTimeInterval(500))) == "1:15", "elapsed freezes at the end")
 }
@@ -259,7 +260,8 @@ private func cmd(_ line: String, _ c: Command, seq: Int = 1) -> ParsedCommand {
     h.apply(.finished(.stopped))
     #expect(h.symbol == "stop.circle")
     h.apply(.finished(.failed("No key")))
-    #expect(h.title == "Failed: No key")
+    #expect(h.title == "Failed")
+    #expect(h.result?.fullText == "Failed: No key")
     #expect(SessionOutcome.done(summary: "", verified: false).summary == "Done (not verified)")
     #expect(SessionOutcome.done(summary: "", verified: nil).summary == "Done (not verified)", "no answer from the check is not a yes")
     #expect(SessionOutcome.done(summary: "", verified: true).summary == "Done")

@@ -150,7 +150,7 @@ private func tasks(_ passed: Int, _ total: Int, ms: Int? = 900) -> TaskResults {
     #expect(try #require(cat.preset(id: "local")).warning?.contains("Experimental") == true)
     // No task evidence yet: measured numbers cap at B, unmeasured cloud presets are C and untested.
     #expect(try g("local-budget").grade == .C)
-    for id in ["openai", "gemini-live", "budget"] {
+    for id in ["openai", "gemini-live", "budget", "anthropic-instant"] {
         let r = try g(id)
         #expect(r.grade >= .C && r.untested, "\(id)")
     }
@@ -159,6 +159,20 @@ private func tasks(_ passed: Int, _ total: Int, ms: Int? = 900) -> TaskResults {
         let rate = p.taskResults.map { Double($0.passed) / Double(max($0.total, 1)) }
         if (rate ?? 0) < 0.9 { #expect(SetupGrader.grade(preset: p, catalog: cat).grade >= .B, "\(p.id) shows A without task evidence") }
     }
+}
+
+/// A fast preset with no planner. Not tried on whole tasks yet, so it is graded like any
+/// other preset without task results.
+@Test func anthropicInstantIsHaikuWithoutAPlannerAndUntested() throws {
+    let cat = try ModelCatalog.bundled()
+    let p = try #require(cat.preset(id: "anthropic-instant"))
+    #expect(p.name == "Anthropic Instant")
+    let haiku = ModelChoice(provider: .anthropic, modelID: "claude-haiku-5-5")
+    #expect(p.setup.actor == haiku && p.setup.watcher == haiku && p.setup.safety == haiku)
+    #expect(p.setup.planner == nil)
+    #expect(p.taskResults == nil, "no invented test results")
+    let r = SetupGrader.grade(preset: p, catalog: cat)
+    #expect(r.grade == .C && r.untested)
 }
 
 @Test func localSyntheticBenchmarkBacksTheLocalNumbers() throws {

@@ -29,3 +29,37 @@ public enum SyntheticInput {
     /// Stamps `event` the way Hands do (tests).
     static func stamp(_ event: CGEvent) { EventTag.stamp(event) }
 }
+
+/// Whether the HUD pill takes mouse events or lets clicks through to what is under it.
+///
+/// The pill sits over the captured screen, where the model cannot see it. While the
+/// agent may post input (preparing or running) the pill ignores the mouse, so a click
+/// aimed at the content under it reaches that content. It becomes a control only
+/// while the user's own pointer is over it: an untagged move inside turns it on; the
+/// pointer leaving, or any move by the agent (its pointer is the same system cursor,
+/// so position alone cannot tell them apart), turns it off. While a prompt, a pause or
+/// a result shows, the agent posts nothing and the pill always takes the mouse.
+public struct PillMouseGate: Hashable, Sendable {
+    public private(set) var userPointerInside = false
+    public private(set) var agentMayAct = false
+
+    public init() {}
+
+    public mutating func modeChanged(_ mode: HUDState.Mode) {
+        let acting: Bool
+        switch mode {
+        case .preparing, .running: acting = true
+        case .hidden, .waiting, .paused, .finished: acting = false
+        }
+        // The agent acts again (say, after Allow): it takes a fresh move by the user.
+        if acting, !agentMayAct { userPointerInside = false }
+        agentMayAct = acting
+    }
+
+    /// A mouse move, drag or press seen anywhere. `inside`: the pointer is over the pill.
+    public mutating func pointerMoved(inside: Bool, isOurs: Bool) {
+        userPointerInside = inside && !isOurs
+    }
+
+    public var acceptsMouse: Bool { !agentMayAct || userPointerInside }
+}

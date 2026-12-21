@@ -28,6 +28,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.onPromptAnswered = { [weak self] in self?.hud.relinquishFocus() }
         model.onTaskStarted = { [weak self] in self?.commandBar.hide() }
         model.isPointerOverHUD = { [weak self] in self?.hud.containsPointer ?? false }
+        model.onHUDModeChange = { [weak self] mode in self?.hud.modeChanged(mode) }
+        AgentInputGuard.shared.onPointer = { [weak self] ours in self?.hud.pointerEvent(isOurs: ours) }
         model.onHotkeyChange = { [weak self] spec in self?.registerHotkey(spec) }
         HotkeyCenter.shared.action = { [weak self] in self?.commandBar.toggle() }
         registerHotkey(model.settings.hotkey)

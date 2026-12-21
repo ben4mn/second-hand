@@ -53,3 +53,36 @@ private func mouse(_ type: CGEventType, at p: CGPoint = CGPoint(x: 40, y: 40), o
     let plain = try #require(NSEvent(cgEvent: try key(ours: false))?.cgEvent)
     #expect(!SyntheticInput.isOurs(plain))
 }
+
+// MARK: - The pill lets the agent's clicks through
+
+@Test func thePillTakesTheMouseOnlyForTheUsersOwnPointer() {
+    var gate = PillMouseGate()
+    #expect(gate.acceptsMouse, "hidden: nothing to protect")
+    gate.modeChanged(.preparing)
+    #expect(!gate.acceptsMouse, "the agent may post input: clicks go to what is under the pill")
+    gate.pointerMoved(inside: true, isOurs: true)
+    #expect(!gate.acceptsMouse, "the agent's pointer over the pill changes nothing")
+    gate.pointerMoved(inside: true, isOurs: false)
+    #expect(gate.acceptsMouse, "the user's own pointer over the pill: it is a control again")
+    gate.pointerMoved(inside: true, isOurs: true)
+    #expect(!gate.acceptsMouse, "a move by the agent (it moves the same cursor) turns it off")
+    gate.pointerMoved(inside: true, isOurs: false)
+    gate.pointerMoved(inside: false, isOurs: false)
+    #expect(!gate.acceptsMouse, "the pointer left the pill")
+
+    gate.modeChanged(.running)
+    #expect(!gate.acceptsMouse)
+    for mode: HUDState.Mode in [.waiting(.confirm("ok?")), .waiting(.question("which?")), .paused(.requested),
+                                 .finished(.stopped), .hidden] {
+        gate.modeChanged(mode)
+        #expect(gate.acceptsMouse, "the agent posts nothing while \(mode) shows")
+    }
+
+    // Back to running after the user clicked Allow on the pill: their pointer is still
+    // there, but the agent acts next, so it takes a fresh move by the user.
+    gate.modeChanged(.waiting(.confirm("ok?")))
+    gate.pointerMoved(inside: true, isOurs: false)
+    gate.modeChanged(.running)
+    #expect(!gate.acceptsMouse)
+}

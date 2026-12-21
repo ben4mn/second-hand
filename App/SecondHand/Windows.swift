@@ -154,6 +154,10 @@ final class HUDController {
     private let model: AppModel
     private var panel: FloatingPanel?
     private var observer: NSObjectProtocol?
+    /// Whether the pill takes the mouse (`PillMouseGate`): while the agent may act, only
+    /// while the user's own pointer is over it.
+    private var gate = PillMouseGate()
+    private var pointerMonitor: Any?
 
     init(model: AppModel) { self.model = model }
 
@@ -165,7 +169,47 @@ final class HUDController {
     }
 
     func setVisible(_ visible: Bool) {
-        visible ? show() : panel?.orderOut(nil)
+        if visible {
+            show()
+        } else {
+            panel?.orderOut(nil)
+            removePointerMonitor()
+        }
+    }
+
+    /// The HUD's mode changed (from the model).
+    func modeChanged(_ mode: HUDState.Mode) {
+        gate.modeChanged(mode)
+        applyGate()
+    }
+
+    /// A mouse move, drag or press, anywhere; `isOurs` if the agent posted it.
+    func pointerEvent(isOurs: Bool) {
+        gate.pointerMoved(inside: containsPointer, isOurs: isOurs)
+        applyGate()
+    }
+
+    private func applyGate() {
+        guard let panel else { return }
+        let ignores = !gate.acceptsMouse
+        if panel.ignoresMouseEvents != ignores { panel.ignoresMouseEvents = ignores }
+    }
+
+    /// Moves sent to other apps (the pill ignores the mouse, so moves over it go to the
+    /// app under it). Moves delivered to this app come through `AgentInputGuard`.
+    private func installPointerMonitor() {
+        guard pointerMonitor == nil else { return }
+        let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+                                           .leftMouseDown, .rightMouseDown, .otherMouseDown]
+        pointerMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
+            let ours = SyntheticInput.refuses(event.cgEvent)
+            MainActor.assumeIsolated { self?.pointerEvent(isOurs: ours) }
+        }
+    }
+
+    private func removePointerMonitor() {
+        if let pointerMonitor { NSEvent.removeMonitor(pointerMonitor) }
+        pointerMonitor = nil
     }
 
     /// True while the pointer is over the visible pill.
@@ -190,6 +234,9 @@ final class HUDController {
         guard let panel else { return }
         if let host = panel.contentView { panel.setContentSize(host.fittingSize) }
         pinTop()
+        gate.modeChanged(model.hud.mode)
+        applyGate()
+        installPointerMonitor()
         panel.orderFrontRegardless()
     }
 

@@ -74,6 +74,8 @@ final class AppModel {
     @ObservationIgnored var onTaskStarted: (() -> Void)?
     /// True while the pointer is over the HUD pill (a shown result does not hide then).
     @ObservationIgnored var isPointerOverHUD: (() -> Bool)?
+    /// Called when the HUD's mode changes (the pill decides whether it takes the mouse).
+    @ObservationIgnored var onHUDModeChange: ((HUDState.Mode) -> Void)?
 
     init(store: any SettingsStore = UserDefaultsSettingsStore()) {
         self.store = store
@@ -216,7 +218,7 @@ final class AppModel {
         let s = warmSession ?? makeSession()
         warmSession = nil
         session = s
-        hud = HUDState(task: task) // the pill names the task at once
+        setHUD(HUDState(task: task)) // the pill names the task at once
         onHUDVisibility?(true)
         onTaskStarted?()
         commandText = ""
@@ -248,8 +250,14 @@ final class AppModel {
             h.apply(e)
             if case .finished(let o) = e { outcome = o }
         }
-        hud = h
+        setHUD(h)
         if let outcome { finished(outcome) }
+    }
+
+    private func setHUD(_ new: HUDState) {
+        let modeChanged = new.mode != hud.mode
+        hud = new
+        if modeChanged { onHUDModeChange?(new.mode) }
     }
 
     private func finished(_ outcome: SessionOutcome) {
@@ -286,7 +294,7 @@ final class AppModel {
     func dismissHUD() {
         guard !hud.isActive else { return }
         hideTask?.cancel()
-        hud = HUDState()
+        setHUD(HUDState())
         onHUDVisibility?(false)
         if !commandBarOpen { stopListening() } // the microphone is never on with nothing on screen
     }

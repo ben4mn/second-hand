@@ -168,6 +168,11 @@ extension ServerAddress {
 public enum ServerKeyText {
     /// Where the address is shown, for an http server that is not on this Mac.
     public static let httpRefusal = "Second Hand does not send a key over http. Use https, or a server on this Mac."
+    /// A server elsewhere over plain http: why no run starts (Settings, the command bar,
+    /// the welcome guide, the CLI).
+    public static let httpBlocked = "This setup cannot run until the address is https. Second Hand does not send a key over http."
+    /// A server on the local network over plain http: what will really happen.
+    public static let networkWithoutKey = "This server is on your network. It will be used without a key, because Second Hand does not send a key over http."
     /// A server on the local network with no key saved for it.
     public static let optionalNoKey = "No key saved for this server. Add one if it needs it."
     /// A server on this Mac with no key saved for it.

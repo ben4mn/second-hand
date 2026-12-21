@@ -218,13 +218,20 @@ each tab scrolls.
   for that server) or "Key from a command" (the command, a "Test command" button that tries
   the text in the field, and Save, which alone stores it; what Test found: "The command
   printed a key (43 characters). The server was not contacted.", or "The command failed."
-  with the tool's own words and Copy details). A server on the local network says "No key
-  saved for this server. Add one if it needs it."; plain http to a server that is not on
-  this Mac says "Second Hand does not send a key over http. Use https, or a server on this
-  Mac." (see docs/model-setups.md, "Gateways with short-lived keys").
+  with the tool's own words and Copy details). While the field holds text that is not
+  saved, "Check this setup" and the guide's Continue wait ("Press Save to use this
+  command, then check this setup."); with nothing typed or saved the line reads "Enter a
+  command and press Save to check this setup." A server on the local network says "No key
+  saved for this server. Add one if it needs it.", and over http "This server is on your
+  network. It will be used without a key, because Second Hand does not send a key over
+  http." Plain http to a server elsewhere says "This setup cannot run until the address is
+  https. Second Hand does not send a key over http.", in Settings, in the command bar
+  (with Open Settings) and in the guide's step 4; a local preset's "Nothing leaves your
+  network." is not shown then (see docs/model-setups.md, "Gateways with short-lived keys").
   Right under it, Readiness: the grade with what it rests on ("Tested: passed 20 of 20
   real test tasks (14 Dec 2026)", "Measured on this Mac ...", "Estimated from the model
-  catalog"; a setup that failed most test tasks says so as its headline), "Check this
+  catalog"; a setup that failed most test tasks says so as its headline; a preset's test
+  results show only while the setup talks to the server they ran on), "Check this
   setup", and a better setup to switch to, with one sentence saying why and which key it
   would still need. A setup with nothing measured or tested behind its grade shows a dash,
   not a letter, and reads "Not tested yet. Check this setup to see its speed and

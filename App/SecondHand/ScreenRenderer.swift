@@ -122,6 +122,9 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
         add("onboarding-step4-no-key", "Onboarding", "Step 4, gateway key not saved yet") {
             Self.onboarding(Fixtures.gatewayModel(keys: []), step: 3)
         }
+        add("onboarding-step4-http-refused", "Onboarding", "Step 4, plain http to a server elsewhere: this setup cannot run, and why") {
+            Self.onboarding(Fixtures.model(settings: Fixtures.localSettings(Fixtures.httpElsewhereURL), keys: []), step: 3)
+        }
         add("onboarding-step4-shortcut-taken", "Onboarding", "Step 4, the shortcut did not register") {
             let m = Fixtures.gatewayModel()
             m.loadPreview(hotkeyAvailable: false)
@@ -206,6 +209,15 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
         }
         add("settings-setup-network-http", "Settings", "Setup, a server on the local network over http: runs without a key") {
             Self.settings(Fixtures.model(settings: Fixtures.localSettings(Fixtures.networkHTTPURL), keys: []), tab: .setup, height: 980)
+        }
+        add("settings-setup-key-command-secret-hidden", "Settings", "Setup, the command failed and its error output held a JWT and a long hex string") {
+            let m = Fixtures.gatewayModel(settings: Fixtures.gatewaySettings(keyCommand: true), keys: [])
+            // Test strings only, shaped like a token and a session id: they must show as [hidden].
+            let stderr = "error: token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.c2lnbmF0dXJlLXRlc3Q expired; session "
+                + String(repeating: "a1b2c3d4", count: 6) + " is not valid"
+            let failed = KeyCommandOutput.key(from: CommandOutput(status: 1, stderr: Data(stderr.utf8)), timeout: 10)
+            if case .failure(let e) = failed { m.loadPreview(keyTest: .failed(command: Fixtures.keyCommand, message: e.message, details: e.details)) }
+            return Self.settings(m, tab: .setup, height: 980)
         }
         add("settings-setup-key-command-unsaved", "Settings", "Setup, a command typed and not saved yet (Save)") {
             let m = Fixtures.gatewayModel(settings: Fixtures.gatewaySettings(keyCommand: true), keys: [])

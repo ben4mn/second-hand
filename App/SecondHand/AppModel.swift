@@ -95,6 +95,9 @@ final class AppModel {
     /// answer until the next prompt (`ConfirmationGate`). Deny always works.
     private(set) var allowArmed = false
     private(set) var keyTest: KeyTestStatus = .idle
+    /// The key command field as against the saved command (`KeySourceEditor` reports it):
+    /// while the text is not saved, "Check this setup" and the guide's Continue wait.
+    private(set) var keyCommandDraft: KeyCommandDraft = .none
 
     @ObservationIgnored private let store: any SettingsStore
     /// Only `SavedKeyReader` (a run or a check) reads a secret from it, off the main thread.
@@ -297,6 +300,11 @@ final class AppModel {
     func setKeyCommand(_ command: String?, for server: ServerBinding) {
         guard !isRunning else { return }
         update { $0.setKeyCommand(command, for: server) }
+    }
+
+    /// The key command field changed (`KeySourceEditor`).
+    func noteKeyCommandDraft(_ d: KeyCommandDraft) {
+        if keyCommandDraft != d { keyCommandDraft = d }
     }
 
     /// Test command: runs `command` (the text in the field, saved or not) now, off the
@@ -915,7 +923,7 @@ final class AppModel {
     /// Runs the synthetic readiness probes against the actor model (one short call per
     /// probe, drawn offscreen; the real screen is never touched).
     func runCheck() {
-        guard check != .running, serverProblem == nil else { return }
+        guard check != .running, serverProblem == nil, keyCommandDraft != .unsaved else { return }
         let setup = self.setup
         let command = commandResolver()
         let cfg = settings.liveConfiguration(catalog: catalog, keys: keyResolver())

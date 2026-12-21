@@ -131,7 +131,7 @@ struct SetupPane: View {
                 Label("Check this setup", systemImage: "stopwatch")
             }
         }
-        .disabled(model.check == .running || !model.missingKeys.isEmpty || model.serverProblem != nil)
+        .disabled(model.check == .running || !model.missingKeys.isEmpty || model.serverProblem != nil || model.keyCommandDraft == .unsaved)
         .help("Sends 10 drawn test screens to the actor model and times its clicks. Uses your API key; never touches your screen.")
         .fixedSize()
     }
@@ -313,7 +313,7 @@ private struct KeyRow: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 8)
-                    Button("Change on the Setup Tab") { model.showSettingsTab(.setup) }
+                    Button("Change on the Setup tab") { model.showSettingsTab(.setup) }
                         .fixedSize()
                 }
             } else if provider == .openAICompatible, server == nil {
@@ -361,9 +361,13 @@ private struct KeyRow: View {
                             .font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 8)
-                        Button("Remove", role: .destructive) { model.removeCompatibleKey(for: other) }
-                            .controlSize(.small)
-                            .fixedSize()
+                        // In the row's own slot, so Remove sits where it does above (left of Save).
+                        HStack(spacing: 8) {
+                            Button("Remove", role: .destructive) { model.removeCompatibleKey(for: other) }
+                            Button("Save") {}.hidden().accessibilityHidden(true)
+                        }
+                        .frame(width: 150, alignment: .trailing)
+                        Color.clear.frame(width: 18)
                     }
                 }
             }

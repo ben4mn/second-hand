@@ -185,10 +185,22 @@ public struct AppSettings: Codable, Hashable, Sendable {
 
     public func readiness(catalog: ModelCatalog) -> SetupReadiness {
         let s = setup(catalog: catalog)
-        if let p = preset(catalog: catalog), p.setup == s {
+        if var p = catalog.presets.first(where: { $0.setup == s }) ?? preset(catalog: catalog).flatMap({ $0.setup == s ? $0 : nil }) {
+            // Test results run on another server say nothing about this one.
+            if !presetResultsApply(p, catalog: catalog) { p.taskResults = nil }
             return SetupGrader.grade(preset: p, catalog: catalog, measured: measured(for: s))
         }
         return SetupGrader.grade(s, catalog: catalog, measured: measured(for: s))
+    }
+
+    /// A preset's test results were run on its own server (`baseURL`), else on the local
+    /// default: they apply only while this setup's OpenAI-compatible models talk to that
+    /// same server. A setup without that provider always keeps them.
+    public func presetResultsApply(_ preset: CatalogPreset, catalog: ModelCatalog) -> Bool {
+        guard preset.setup.distinctChoices.contains(where: { $0.provider == .openAICompatible }) else { return true }
+        guard case .success(let ranOn) = ServerAddress.resolve(setup: preset.baseURL), let ran = ranOn.binding,
+              case .success(let now) = compatibleServer(catalog: catalog) else { return false }
+        return now.binding == ran
     }
 
     /// Providers the current setup needs keys for. The OpenAI-compatible server needs one

@@ -146,7 +146,7 @@ private struct KeyStoreResolver: APIKeyResolver {
     // The pre-run check names the rule for plain http elsewhere.
     let cfg = LiveConfiguration(catalog: TestCatalog.catalog, keys: keys, compatibleBaseURL: URL(string: "http://gateway.example.com/v1"))
     let setup = ModelSetup(actor: ModelChoice(provider: .openAICompatible, modelID: "q"))
-    #expect(throws: RuntimeError(ServerKeyText.httpRefusal)) { try LiveEnvironment.checkKeys(setup, factory: cfg.sessionFactory) }
+    #expect(throws: RuntimeError(ServerKeyText.httpBlocked)) { try LiveEnvironment.checkKeys(setup, factory: cfg.sessionFactory) }
     let lan = LiveConfiguration(catalog: TestCatalog.catalog, keys: keys, compatibleBaseURL: URL(string: "http://192.168.1.20:11434/v1"))
     #expect(throws: Never.self) { try LiveEnvironment.checkKeys(setup, factory: lan.sessionFactory) }
 }
@@ -423,4 +423,61 @@ final class WatchedStore: SecretStore, @unchecked Sendable {
     #expect(store.all == [gateway.keychainAccount: savedKey], "moved, nothing kept under the old account")
     _ = try reader.apiKey(for: gateway.keyReference)
     #expect(store.calls.filter { $0.hasPrefix("set") }.count == 1, "it moves once")
+}
+
+// MARK: - Screens that could mislead
+
+@Test func aPresetsTestResultsShowOnlyForTheServerTheyRanOn() {
+    let cat = catalog(baseURL: "https://gateway.example.com/v1")
+    var preset = cat.preset(id: "gw")!
+    preset.taskResults = TaskResults(suite: "proving-ground", passed: 5, total: 20, date: "2026-12-14")
+    let withResults = cat.merging(ModelCatalog(presets: [preset]))
+    var s = AppSettings(presetID: "gw")
+    #expect(s.presetResultsApply(preset, catalog: withResults))
+    #expect(SetupSnapshot(settings: s, catalog: withResults).banner.title.hasPrefix("Passed 5 of 20 test tasks"))
+    // A local preset ran on the local default: another address in Settings is another server.
+    var local = preset
+    local.baseURL = nil
+    let localCat = cat.merging(ModelCatalog(presets: [local]))
+    s.compatibleBaseURL = "https://192.168.1.20/v1"
+    #expect(!s.presetResultsApply(local, catalog: localCat))
+    let snap = SetupSnapshot(settings: s, catalog: localCat)
+    #expect(!snap.banner.title.contains("Passed 5 of 20"), "the result belongs to the server it ran on")
+    #expect(!s.readiness(catalog: localCat).warnings.contains { $0.message.contains("Passed 5 of 20") })
+    var warned = local
+    warned.warning = "Experimental: passed 5 of 20 real test tasks. Needs a server."
+    let warnedCat = cat.merging(ModelCatalog(presets: [warned]))
+    #expect(SetupSnapshot(settings: s, catalog: warnedCat).presetDetail?.warning == "Needs a server.", "the card does not restate them either")
+    s.compatibleBaseURL = RuntimeCatalog.localBaseURL.absoluteString
+    #expect(s.presetResultsApply(local, catalog: localCat))
+    // A setup without the OpenAI-compatible provider keeps its results, whatever the address.
+    var cloud = CatalogPreset(id: "cloud", name: "Cloud", summary: "s", setup: TestCatalog.fastSetup)
+    cloud.taskResults = preset.taskResults
+    s.compatibleBaseURL = "https://192.168.1.20/v1"
+    #expect(s.presetResultsApply(cloud, catalog: localCat))
+}
+
+@Test func aLocalPresetsSummaryDropsItsLocalClaimForAServerElsewhere() {
+    var d = PresetDetail(presetID: "local", catalog: RuntimeCatalog.withExtras((try? ModelCatalog.bundled()) ?? ModelCatalog()))
+    #expect(d?.summary.contains("Nothing leaves your network.") == true)
+    d?.dropLocalClaims()
+    #expect(d?.summary.contains("Nothing leaves your network") == false && d?.summary.hasSuffix("safety.") == true)
+    var s = AppSettings(presetID: "local")
+    s.compatibleBaseURL = "http://gateway.example.com/v1"
+    let cat = RuntimeCatalog.withExtras((try? ModelCatalog.bundled()) ?? ModelCatalog())
+    #expect(SetupSnapshot(settings: s, catalog: cat).presetDetail?.summary.contains("Nothing leaves your network") == false)
+    s.compatibleBaseURL = "http://192.168.1.20/v1"
+    #expect(SetupSnapshot(settings: s, catalog: cat).presetDetail?.summary.contains("Nothing leaves your network.") == true)
+}
+
+@Test func theWordsForAServerThatCannotRunOrRunsWithoutAKey() {
+    #expect(OnboardingCopy.cannotRunLine(serverProblem: ServerKeyText.httpBlocked) == ServerKeyText.httpBlocked)
+    #expect(OnboardingCopy.cannotRunLine(serverProblem: "The server address in Settings is not valid.")
+        == "This setup cannot run. The server address in Settings is not valid.")
+    #expect(OnboardingCopy.cannotRunLine(serverProblem: nil) == nil)
+    #expect(ServerKeyText.networkWithoutKey
+        == "This server is on your network. It will be used without a key, because Second Hand does not send a key over http.")
+    #expect(KeyCommandDraft.empty.checkLine == "Enter a command and press Save to check this setup.")
+    #expect(KeyCommandDraft.unsaved.checkLine == "Press Save to use this command, then check this setup.")
+    #expect(KeyCommandDraft.none.checkLine == nil)
 }

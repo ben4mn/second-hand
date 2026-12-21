@@ -324,9 +324,15 @@ happens at launch. If the address is not valid, the old key stays where it is, u
 ### No key over plain http
 
 Second Hand never sends a key, and never runs a key command, for an `http` server unless
-it is on this Mac. Where the address is shown it says so: "Second Hand does not send a key
-over http. Use https, or a server on this Mac." For a server elsewhere that is the reason
-no run starts; on the local network the run goes on without a key.
+it is on this Mac. Where the address is shown it says so. For a server elsewhere no run
+starts: "This setup cannot run until the address is https. Second Hand does not send a
+key over http." On the local network the run goes on without a key: "This server is on
+your network. It will be used without a key, because Second Hand does not send a key over
+http."
+
+A preset's test results (`taskResults`) were run on its own `baseURL`, else on the local
+default. They count toward the grade and show in Readiness only while the setup talks to
+that same server.
 
 ### A key from a command (the app)
 
@@ -344,7 +350,8 @@ and says "The command printed a key (N characters). The server was not contacted
 "The command failed." with the tool's own words; it never shows or copies the key. A
 result shows only under the command text it ran, and Test is off while one runs. While
 the text differs from the saved command the field says "Not saved yet. Press Save to use
-this command." The API Keys tab then says "Key comes from a command" for the
+this command.", and "Check this setup" and the welcome guide's Continue wait until it is
+saved or put back. The API Keys tab then says "Key comes from a command" for the
 OpenAI-compatible provider.
 
 - **Bound to one server.** The command is saved in the app's settings for the server

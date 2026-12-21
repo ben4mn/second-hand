@@ -105,6 +105,9 @@ struct OnboardingView: View {
                     Button("Continue") { step += 1 }
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
+                        // A command typed and not saved would not be the one the test uses.
+                        .disabled(step == 2 && model.keyCommandDraft == .unsaved)
+                        .help(step == 2 && model.keyCommandDraft == .unsaved ? "Press Save to use the command first" : "")
                 } else {
                     Button("Done") { finish() }
                         .buttonStyle(.borderedProminent)
@@ -275,7 +278,10 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Run a short test. Second Hand will open TextEdit and type \u{201C}hello\u{201D} using \(model.actorName). Move your mouse or press a key at any time to take over; press Esc twice to stop.")
                 .fixedSize(horizontal: false, vertical: true)
-            if model.banner.notTested, let line = OnboardingCopy.notTestedLine(missingKeys: model.missingKeys) {
+            if let line = OnboardingCopy.cannotRunLine(serverProblem: model.serverProblem) {
+                // Said plainly, with the reason; Back leads to the address.
+                NoticeLabel(text: line, symbol: "xmark.octagon.fill", tint: .failure, font: .callout)
+            } else if model.banner.notTested, let line = OnboardingCopy.notTestedLine(missingKeys: model.missingKeys) {
                 // The check cannot run without the key either: say what comes first, once.
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     GradeBadge(grade: nil)
@@ -284,7 +290,7 @@ struct OnboardingView: View {
             } else {
                 ReadinessBannerView(banner: model.banner, runAnyway: Binding(get: { model.runAnyway }, set: { model.runAnyway = $0 }))
             }
-            if !(model.banner.notTested && !model.missingKeys.isEmpty),
+            if model.serverProblem == nil, !(model.banner.notTested && !model.missingKeys.isEmpty),
                let notice = OnboardingCopy.testNotice(missingKeys: model.missingKeys, runHint: model.runHint, banner: model.banner) {
                 // Why "Run the test" is unavailable, once, and where to fix it.
                 NoticeLabel(text: notice, symbol: model.missingKeys.isEmpty ? "exclamationmark.triangle.fill" : "key.fill", tint: .attention)
@@ -299,7 +305,7 @@ struct OnboardingView: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .disabled(!model.canRun(Self.testTask))
-                if model.banner.notTested {
+                if model.banner.notTested, model.serverProblem == nil {
                     // The banner asks for the check: here it is (it needs the key first).
                     Button { model.runCheck() } label: { Label("Check this setup", systemImage: "stopwatch") }
                         .controlSize(.large)

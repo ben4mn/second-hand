@@ -189,7 +189,9 @@ struct CheckStatusLine: View {
     var body: some View {
         switch model.check {
         case .idle:
-            if let p = model.missingKeys.first {
+            if let line = model.keyCommandDraft.checkLine {
+                Text(line).font(.caption).foregroundStyle(.secondary)
+            } else if let p = model.missingKeys.first {
                 Text("Add the \(p.shortName) key to check this setup.").font(.caption).foregroundStyle(.secondary)
             }
         case .running:
@@ -318,7 +320,20 @@ struct KeySourceEditor<SavedKey: View>: View {
         .onAppear(perform: load)
         .onChange(of: server) { load() }
         // "Saved key" is a choice: the saved command goes, and the saved key is used again.
-        .onChange(of: useCommand) { _, on in if !on, saved != nil { model.setKeyCommand(nil, for: server) } }
+        .onChange(of: useCommand) { _, on in
+            if !on, saved != nil { model.setKeyCommand(nil, for: server) }
+            report()
+        }
+        .onChange(of: command) { report() }
+        .onChange(of: model.settings.keyCommands) { report() }
+        .onDisappear { model.noteKeyCommandDraft(.none) }
+    }
+
+    /// Tells the model whether the field holds text that is not saved (the check and
+    /// the guide's Continue wait for Save), or nothing at all.
+    private func report() {
+        let draft: KeyCommandDraft = !useCommand ? .none : unsaved ? .unsaved : (trimmed.isEmpty && saved == nil ? .empty : .none)
+        model.noteKeyCommandDraft(draft)
     }
 
     /// The result of a test of the text now in the field; a result for other text
@@ -352,6 +367,7 @@ struct KeySourceEditor<SavedKey: View>: View {
         let unsavedPreview = model.previewUnsavedKeyCommand
         useCommand = saved != nil || model.previewEmptyKeyCommand || unsavedPreview != nil
         command = unsavedPreview ?? saved ?? ""
+        report()
     }
 }
 
@@ -482,9 +498,9 @@ struct ServerAddressField: View {
             }
             if let problem = error ?? model.serverProblem {
                 NoticeLabel(text: problem, symbol: "xmark.octagon.fill", tint: .failure)
-            } else if let s = model.server, case .notOverHTTP = s.keyUse {
-                // On the local network a run goes on without a key; elsewhere it is the problem above.
-                NoticeLabel(text: ServerKeyText.httpRefusal, symbol: "exclamationmark.triangle.fill", tint: .attention)
+            } else if let s = model.server, s.keyUse == .notOverHTTP(blocksRun: false) {
+                // On the local network the run goes on, without a key: say what will happen.
+                NoticeLabel(text: ServerKeyText.networkWithoutKey, symbol: "info.circle", tint: .secondary)
             }
         }
         .onAppear { text = model.settings.compatibleBaseURL }

@@ -145,7 +145,7 @@ public struct LiveEnvironment: SessionEnvironment {
         for p in providers {
             if p == .openAICompatible, let url = factory.endpoints.openAICompatible?.baseURL,
                let b = ServerBinding(url), ServerKeyUse(b) == .notOverHTTP(blocksRun: true) {
-                throw RuntimeError(ServerKeyText.httpRefusal)
+                throw RuntimeError(ServerKeyText.httpBlocked)
             }
             if p == .openAICompatible, factory.endpoints.openAICompatible?.requiresKey == false { continue }
             let key = try? factory.keys.apiKey(for: APIKeyReference(keychainAccount: p.keychainAccount))

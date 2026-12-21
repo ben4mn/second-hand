@@ -170,12 +170,17 @@ public struct PresetDetail: Hashable, Sendable {
     public var notTested: Bool { untested && grade != .F }
     public var chipGrade: ReadinessGrade? { notTested ? nil : grade }
 
-    public init?(presetID: String?, catalog: ModelCatalog) {
-        guard let id = presetID, let p = catalog.preset(id: id) else { return nil }
+    /// `resultsApply`: false when the setup talks to another server than the one the
+    /// preset's test results were run on; the card is then graded without them.
+    public init?(presetID: String?, catalog: ModelCatalog, resultsApply: Bool = true) {
+        guard let id = presetID, var p = catalog.preset(id: id) else { return nil }
+        // The warning never restates the results: the readiness headline says them, or
+        // (another server) they do not apply.
+        warning = p.warning.flatMap { Self.withoutTaskResults($0, p.taskResults) }.map(ReadinessBanner.sentence)
+        if !resultsApply { p.taskResults = nil }
         let graded = SetupGrader.grade(preset: p, catalog: catalog)
         name = p.name
         summary = p.summary
-        warning = p.warning.flatMap { Self.withoutTaskResults($0, p.taskResults) }.map(ReadinessBanner.sentence)
         hasPlanner = p.setup.planner != nil
         grade = graded.grade
         untested = graded.untested
@@ -195,6 +200,16 @@ public struct PresetDetail: Hashable, Sendable {
 }
 
 extension PresetDetail {
+    /// Sentences of a local preset's summary that are false for a server elsewhere.
+    public static let localClaims = ["Nothing leaves your network."]
+
+    /// Drops `localClaims` from the summary (the setup talks to a server elsewhere).
+    public mutating func dropLocalClaims() {
+        var s = summary
+        for claim in Self.localClaims { s = s.replacingOccurrences(of: claim, with: "") }
+        summary = s.split(separator: " ", omittingEmptySubsequences: true).joined(separator: " ")
+    }
+
     /// The preset's warning without a first sentence that restates its test results
     /// ("Experimental: passed 5 of 20 real test tasks."): the readiness headline says them.
     static func withoutTaskResults(_ warning: String, _ tasks: TaskResults?) -> String? {
@@ -339,8 +354,34 @@ public enum KeyStatus {
     }
 }
 
+/// The key command field's text as against the saved command, for the buttons and lines
+/// elsewhere that depend on it.
+public enum KeyCommandDraft: Hashable, Sendable {
+    /// The field matches the saved command, or "Saved key" is chosen.
+    case none
+    /// "Key from a command" chosen, nothing typed, nothing saved.
+    case empty
+    /// Text typed that differs from the saved command.
+    case unsaved
+
+    /// The Readiness line under "Check this setup", nil when the usual line stands.
+    public var checkLine: String? {
+        switch self {
+        case .none: nil
+        case .empty: "Enter a command and press Save to check this setup."
+        case .unsaved: "Press Save to use this command, then check this setup."
+        }
+    }
+}
+
 /// Words of the welcome guide that depend on the setup and the app's state.
 public enum OnboardingCopy {
+    /// Step 4 when the setup cannot run (its address): said plainly, with the reason.
+    public static func cannotRunLine(serverProblem: String?) -> String? {
+        guard let p = serverProblem else { return nil }
+        return p.hasPrefix("This setup cannot run") ? p : "This setup cannot run. \(p)"
+    }
+
     /// Step 3's title, named by what the setup needs: its server ("Connect My Gateway"),
     /// else its key ("Add your Anthropic key").
     public static func connectStepTitle(setupName: String, needsServer: Bool, keysNeeded: [ProviderKind]) -> String {

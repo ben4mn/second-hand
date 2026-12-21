@@ -35,8 +35,11 @@ public struct SetupSnapshot: Hashable, Sendable {
         self.setup = setup
         self.preset = preset
         self.readiness = readiness
+        // A preset's test results belong to the server they were run on: shown only while
+        // the setup talks to that server (`AppSettings.presetResultsApply`).
+        let resultsApply = preset.map { settings.presetResultsApply($0, catalog: catalog) } ?? false
         banner = ReadinessBanner(readiness, catalog: catalog, measuredAt: settings.measured(for: setup)?.measuredAt,
-                                 taskResults: preset.flatMap { $0.setup == setup ? $0.taskResults : nil })
+                                 taskResults: preset.flatMap { $0.setup == setup && resultsApply ? $0.taskResults : nil })
         providersNeedingKeys = settings.providersNeedingKeys(catalog: catalog)
         let presetName = preset?.name ?? "Custom"
         name = settings.roleOverrides.isEmpty ? presetName : "\(presetName) (custom)"
@@ -46,7 +49,7 @@ public struct SetupSnapshot: Hashable, Sendable {
         case .success(let s):
             server = usesCompatible ? s : nil
             keyServer = s
-            serverProblem = usesCompatible && s.keyUse == .notOverHTTP(blocksRun: true) ? ServerKeyText.httpRefusal : nil
+            serverProblem = usesCompatible && s.keyUse == .notOverHTTP(blocksRun: true) ? ServerKeyText.httpBlocked : nil
         case .failure(let e):
             server = nil
             keyServer = nil
@@ -54,7 +57,10 @@ public struct SetupSnapshot: Hashable, Sendable {
         }
         screenLine = ScreenDestination.line(for: setup, compatibleBaseURL: server?.url.absoluteString ?? settings.compatibleBaseURL,
                                             planWhileTalking: settings.voice.planWhileTalking)
-        presetDetail = PresetDetail(presetID: preset?.id, catalog: catalog)
+        var detail = PresetDetail(presetID: preset?.id, catalog: catalog, resultsApply: resultsApply)
+        // A summary that says nothing leaves the network is not true for a server elsewhere.
+        if usesCompatible, server?.kind == .elsewhere { detail?.dropLocalClaims() }
+        presetDetail = detail
         actorName = catalog.model(setup.actor)?.displayName ?? setup.actor.modelID
     }
 

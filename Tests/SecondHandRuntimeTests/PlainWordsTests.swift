@@ -377,7 +377,7 @@ import Testing
     #expect(s.liveConfiguration(catalog: TestCatalog.catalog).endpoints.openAICompatible?.requiresKey == true)
     s.compatibleBaseURL = "http://gateway.example.com/v1"
     let snap = SetupSnapshot(settings: s, catalog: TestCatalog.catalog)
-    #expect(snap.serverProblem == "Second Hand does not send a key over http. Use https, or a server on this Mac.")
+    #expect(snap.serverProblem == "This setup cannot run until the address is https. Second Hand does not send a key over http.")
     #expect(snap.providersNeedingKeys.isEmpty, "the http line, not \"add a key\"")
     s.compatibleBaseURL = "http://192.168.1.20/v1"
     #expect(SetupSnapshot(settings: s, catalog: TestCatalog.catalog).serverProblem == nil, "on the local network it runs without a key")

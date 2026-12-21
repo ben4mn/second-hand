@@ -149,7 +149,16 @@ struct CommandBarView: View {
                             .lineLimit(3)
                             .layoutPriority(1)
                             .help(hint)
-                        if banner.style != .none, model.missingKeys.isEmpty, model.serverProblem == nil {
+                        if model.serverProblem != nil {
+                            // The fix is the address, in Settings.
+                            Button("Open Settings") {
+                                model.showSettingsTab(.setup)
+                                onOpenSettings()
+                            }
+                            .controlSize(.small)
+                            .fixedSize()
+                            .help("Change the server address on the Setup tab")
+                        } else if banner.style != .none, model.missingKeys.isEmpty {
                             // The next step for a weak setup: another one.
                             Button("Change setup") { showPresets = true }
                                 .controlSize(.small)

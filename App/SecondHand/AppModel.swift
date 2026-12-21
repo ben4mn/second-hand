@@ -56,8 +56,8 @@ final class AppModel {
     @ObservationIgnored var onHotkeyChange: ((HotkeySpec) -> Void)?
     /// Called when a run starts or ends (the app shows or hides the HUD).
     @ObservationIgnored var onHUDVisibility: ((Bool) -> Void)?
-    /// Called after the user answers a HUD prompt, so the HUD gives keyboard focus back
-    /// (the agent's typing must never land in our own panel).
+    /// Called after the user answers a HUD prompt or presses Pause or Resume, so the HUD
+    /// gives keyboard focus back (the agent's typing must never land in our own panel).
     @ObservationIgnored var onPromptAnswered: (() -> Void)?
     /// Called when a task starts (the app hides the command bar).
     @ObservationIgnored var onTaskStarted: (() -> Void)?
@@ -267,8 +267,15 @@ final class AppModel {
     }
 
     func stop() { Task { await session?.stop() } }
-    func pause() { Task { await session?.pause() } }
-    func resume() { Task { await session?.resume() } }
+    func pause() {
+        onPromptAnswered?() // a click on the pill made it key; the agent types again after Resume
+        Task { await session?.pause() }
+    }
+
+    func resume() {
+        onPromptAnswered?()
+        Task { await session?.resume() }
+    }
     func confirm(_ approved: Bool) {
         onPromptAnswered?()
         Task { await session?.confirm(approved) }

@@ -1,3 +1,4 @@
+import AppKit
 import SecondHandRuntime
 import SwiftUI
 
@@ -161,14 +162,23 @@ struct HUDView: View {
                 .font(.callout)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer()
-            Button("Deny") { model.confirm(false) }
+            Button("Deny") { answerConfirmation(false) }
                 .keyboardShortcut(.cancelAction)
-            Button("Allow") { model.confirm(true) }
+            Button("Allow") { answerConfirmation(true) }
                 .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
         }
         .controlSize(.regular)
         .padding(8)
         .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    /// Return (Allow) and Escape (Deny) work only while the pill has keyboard focus, as a
+    /// click on it gives. The agent posts no input while it waits here, and an event it
+    /// posted just before the prompt appeared is refused: it carries the agent's tag.
+    private func answerConfirmation(_ approved: Bool) {
+        guard SyntheticInput.mayAnswerPrompt(triggeredBy: NSApp.currentEvent?.cgEvent) else { return }
+        model.confirm(approved)
     }
 
     private func questionRow(_ q: String) -> some View {

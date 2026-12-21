@@ -161,3 +161,21 @@ import Testing
         == "⌥Space is not working: another app or macOS already uses it. Choose a different shortcut.")
     #expect(HotkeyNotice.menuLine(spec) == "Shortcut ⌥Space is not available")
 }
+
+// MARK: - Answering a prompt from the keyboard
+
+@Test func theAgentsOwnEventsNeverAnswerAPrompt() throws {
+    let user = try #require(CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: true)) // Return
+    #expect(!SyntheticInput.isOurs(user))
+    #expect(SyntheticInput.mayAnswerPrompt(triggeredBy: user))
+
+    let ours = try #require(CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: true))
+    ours.setIntegerValueField(.eventSourceUserData, value: 0x0032_4E44_4841_4E44) // "2NDHAND", as Hands stamp it
+    #expect(SyntheticInput.isOurs(ours))
+    #expect(!SyntheticInput.mayAnswerPrompt(triggeredBy: ours), "the agent's Return can never approve its action")
+
+    let click = try #require(CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: .zero, mouseButton: .left))
+    click.setIntegerValueField(.eventSourceUserData, value: 0x0032_4E44_4841_4E44)
+    #expect(!SyntheticInput.mayAnswerPrompt(triggeredBy: click), "nor its click")
+    #expect(SyntheticInput.mayAnswerPrompt(triggeredBy: nil), "no event (an accessibility action) is the user")
+}

@@ -1,6 +1,7 @@
 import Foundation
 import SecondHandAgent
 import SecondHandCore
+import SecondHandInput
 import SecondHandProtocol
 
 // View logic shared by the app's views, kept here so it is unit-tested with
@@ -348,6 +349,9 @@ public struct HUDState: Hashable, Sendable {
     public var activity: SessionActivity?
     /// The model failed or went quiet and the turn is being sent again.
     public var modelRetrying = false
+    /// The user used the Mac while a prompt was open or just after answering: the loop
+    /// dropped what it had planned and looks again.
+    public var lookedAgain = false
     /// The setup's key for the failing provider came from a command (a refused key then
     /// reads "Sign in again with your tool").
     public var keyFromCommand = false
@@ -371,6 +375,7 @@ public struct HUDState: Hashable, Sendable {
             mode = .waiting(r.prompt)
             activity = nil
             modelRetrying = false
+            lookedAgain = false
         case .preparing:
             mode = .preparing
             if startedAt == nil { startedAt = now }
@@ -399,9 +404,12 @@ public struct HUDState: Hashable, Sendable {
             currentCommand = Self.describe(c)
             commandCount += 1
             modelRetrying = false
+            lookedAgain = false
         case .say(let s):
             lastSay = s
             modelRetrying = false
+        case .receipt(let r):
+            if Self.isLookedAgain(r) { lookedAgain = true }
         case .prompt(let p):
             mode = .waiting(p)
         case .paused(let p):
@@ -418,19 +426,34 @@ public struct HUDState: Hashable, Sendable {
             if Self.isRetryWarning(w) { modelRetrying = true } else { warning = w }
         case .activity(let a):
             activity = a
-            if a != nil { modelRetrying = false }
+            if a != nil {
+                modelRetrying = false
+                lookedAgain = false
+            }
         case .finished(let o):
             mode = .finished(o)
             finishedAt = now
             activity = nil
             modelRetrying = false
+            lookedAgain = false
         case .voice(let e):
             voice.apply(e)
-        case .thought, .receipt, .plan, .watcher, .latency, .teardown:
+        default:
+            // .thought, .plan, .watcher, .latency, .teardown, and any event added later:
+            // nothing the pill shows.
             break
         }
     }
 
+    /// A command dropped because the user used the Mac after answering (the loop then
+    /// looks at the screen again).
+    public static func isLookedAgain(_ r: Receipt) -> Bool {
+        guard case .failed(let reason) = r.outcome else { return false }
+        return reason == InputExecutor.usedTheMacReason || reason.contains("after answering")
+    }
+
+    /// The pill's line after the user used the Mac during or just after a prompt.
+    public static let lookedAgainLine = "You used the Mac, so I looked again."
     /// The id to answer the prompt on screen with: the newest request, if it is the
     /// prompt shown. Nil while the shown prompt's own request has not arrived yet.
     public var answerablePromptID: PromptID? {
@@ -456,7 +479,8 @@ public struct HUDState: Hashable, Sendable {
     /// main actor. A case not listed here is kept (it reaches `apply`, which decides).
     public static func shows(_ event: SessionEvent) -> Bool {
         switch event {
-        case .readiness, .thought, .receipt, .plan, .watcher, .latency, .teardown: false
+        case .receipt(let r): isLookedAgain(r)
+        case .readiness, .thought, .plan, .watcher, .latency, .teardown: false
         case .voice(.stableDraft), .voice(.audio): false
         default: true
         }
@@ -507,6 +531,7 @@ public struct HUDState: Hashable, Sendable {
     /// What the agent is doing, in plain words, while it runs.
     private var doingLine: String? {
         if modelRetrying { return Self.retryingLine }
+        if lookedAgain { return Self.lookedAgainLine }
         if let activity { return activity.label }
         return currentCommand
     }

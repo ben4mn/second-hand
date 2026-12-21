@@ -129,3 +129,65 @@ private func mouse(_ type: CGEventType, at p: CGPoint = CGPoint(x: 40, y: 40), o
     gate.observe(.promptRequest(PromptRequest(id: PromptID(), prompt: .question("Which file?"))), now: at(7))
     #expect(!gate.mayAllow(now: at(9)), "a question leaves nothing to allow")
 }
+
+// MARK: - Answering a prompt in the pill
+
+@Test func aDoubleClickOnAllowNeverApprovesTheNextPrompt() {
+    let t0 = Date(timeIntervalSince1970: 900)
+    func at(_ s: TimeInterval) -> Date { t0.addingTimeInterval(s) }
+    var hud = HUDState(task: "email Pat twice")
+    hud.apply(.started(task: "email Pat twice"))
+    var gate = ConfirmationGate()
+    func show(_ r: PromptRequest, _ s: TimeInterval) {
+        hud.apply(.promptRequest(r))
+        hud.apply(.prompt(r.prompt))
+        gate.observe(.promptRequest(r), now: at(s))
+    }
+    func allow(_ id: PromptID?, _ s: TimeInterval) -> [PromptAnswerStep] {
+        PromptAnswering.confirm(true, id: id, hud: hud, gate: gate, now: at(s))
+    }
+
+    let first = PromptRequest(id: PromptID(), prompt: .confirm("Send the email?"))
+    show(first, 0)
+    #expect(allow(hud.answerablePromptID, 0.3).isEmpty, "a click within half a second of the prompt is ignored")
+    #expect(allow(hud.answerablePromptID, 0.6) == [.holdMouse, .relinquishFocus, .confirm(first.id, approved: true)],
+            "the HUD sends the id it drew the prompt with")
+    gate.noteAnswered()
+    #expect(allow(first.id, 0.65).isEmpty, "the second click of the double-click, on the same prompt")
+
+    // The agent asks the same thing again at once: two confirm lines in a row.
+    let second = PromptRequest(id: PromptID(), prompt: .confirm("Send the email?"))
+    show(second, 0.7)
+    #expect(hud.answerablePromptID == second.id)
+    #expect(allow(hud.answerablePromptID, 0.75).isEmpty, "the second click lands on the new prompt and is ignored")
+    #expect(allow(first.id, 2).isEmpty, "the first prompt's id never answers the second")
+    #expect(PromptAnswering.confirm(false, id: second.id, hud: hud, gate: gate, now: at(0.75))
+            == [.holdMouse, .relinquishFocus, .confirm(second.id, approved: false)], "Deny is never delayed")
+    #expect(allow(second.id, 1.2).last == .confirm(second.id, approved: true), "once the user had time to read it")
+}
+
+@Test func aTypedAnswerGivesUpTheKeyboardBeforeTheRunGoesOn() {
+    var hud = HUDState(task: "t")
+    hud.apply(.started(task: "t"))
+    let q = PromptRequest(id: PromptID(), prompt: .question("Which file?"))
+    hud.apply(.promptRequest(q))
+    let steps = PromptAnswering.answer("  notes.txt ", id: q.id, hud: hud)
+    #expect(steps == [.holdMouse, .relinquishFocus, .answer(q.id, "notes.txt")],
+            "focus goes back before the answer lets the agent type again")
+    #expect(PromptAnswering.answer("   ", id: q.id, hud: hud).isEmpty)
+    #expect(PromptAnswering.answer("x", id: PromptID(), hud: hud).isEmpty, "an answer for another question does nothing")
+    #expect(PromptAnswering.answer("x", id: nil, hud: hud).isEmpty)
+    #expect(PromptAnswering.confirm(true, id: q.id, hud: hud, gate: ConfirmationGate(), now: Date()).isEmpty, "a question is not a confirmation")
+}
+
+@Test func thePillKeepsTheMouseForAMomentAfterAnAnswer() {
+    let t0 = Date(timeIntervalSince1970: 1000)
+    var gate = PillMouseGate()
+    gate.modeChanged(.waiting(.confirm("Send it?")))
+    #expect(gate.acceptsMouse(now: t0))
+    gate.answered(at: t0)
+    gate.modeChanged(.running) // the agent may act again
+    #expect(!gate.acceptsMouse, "without the hold, clicks would go through at once")
+    #expect(gate.acceptsMouse(now: t0.addingTimeInterval(0.3)), "the second click of a double-click lands on the pill")
+    #expect(!gate.acceptsMouse(now: t0.addingTimeInterval(PillMouseGate.answerHold)), "then clicks go through again")
+}

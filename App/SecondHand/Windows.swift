@@ -178,6 +178,7 @@ final class HUDController {
     /// while the user's own pointer is over it.
     private var gate = PillMouseGate()
     private var pointerMonitor: Any?
+    private var holdTask: Task<Void, Never>?
 
     init(model: AppModel) { self.model = model }
 
@@ -197,6 +198,19 @@ final class HUDController {
         }
     }
 
+    /// A prompt was answered in the pill: it keeps taking the mouse for
+    /// `PillMouseGate.answerHold`, then goes back to letting clicks through.
+    func answered() {
+        gate.answered(at: Date())
+        applyGate()
+        holdTask?.cancel()
+        holdTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(PillMouseGate.answerHold + 0.02))
+            guard !Task.isCancelled else { return }
+            self?.applyGate()
+        }
+    }
+
     /// The HUD's mode changed (from the model).
     func modeChanged(_ mode: HUDState.Mode) {
         gate.modeChanged(mode)
@@ -211,7 +225,7 @@ final class HUDController {
 
     private func applyGate() {
         guard let panel else { return }
-        let ignores = !gate.acceptsMouse
+        let ignores = !gate.acceptsMouse(now: Date())
         if panel.ignoresMouseEvents != ignores { panel.ignoresMouseEvents = ignores }
     }
 

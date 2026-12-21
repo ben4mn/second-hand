@@ -242,3 +242,17 @@ import Testing
     #expect(OnboardingCopy.connectStepTitle(setupName: "Anthropic Fast", needsServer: false, keysNeeded: [.anthropic]) == "Add your Anthropic key")
     #expect(OnboardingCopy.connectStepTitle(setupName: "Mixed", needsServer: false, keysNeeded: [.anthropic, .openAI]) == "Add your keys")
 }
+
+@Test func usingTheMacAfterAnAnswerReadsInPlainWords() {
+    let dropped = Receipt(seq: 4, outcome: .failed(reason: "not run: the user clicked, typed or scrolled after answering"),
+                          startedAt: .now(), finishedAt: .now())
+    #expect(HUDState.shows(.receipt(dropped)), "this receipt reaches the pill")
+    #expect(!HUDState.shows(.receipt(Receipt(seq: 1, outcome: .ok, startedAt: .now(), finishedAt: .now()))))
+    var h = HUDState(task: "t")
+    h.apply(.started(task: "t"))
+    h.apply(.state(.acting))
+    h.apply(.receipt(dropped))
+    #expect(h.subtitle == "You used the Mac, so I looked again.")
+    h.apply(.command(ParsedCommand(seq: 5, frame: FrameID(2), sourceLine: "type hi", command: .type("hi"))))
+    #expect(h.subtitle == "Typing", "the next command replaces it")
+}

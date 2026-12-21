@@ -26,6 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AgentInputGuard.shared.install() // first: the agent never operates this app's own windows
         model.onHUDVisibility = { [weak self] visible in self?.hud.setVisible(visible) }
         model.onPromptAnswered = { [weak self] in self?.hud.relinquishFocus() }
+        model.onAnswerHold = { [weak self] in self?.hud.answered() }
         model.onTaskStarted = { [weak self] in self?.commandBar.hide() }
         model.isPointerOverHUD = { [weak self] in self?.hud.containsPointer ?? false }
         model.onHUDModeChange = { [weak self] mode in self?.hud.modeChanged(mode) }

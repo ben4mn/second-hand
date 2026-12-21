@@ -75,6 +75,9 @@ final class AppModel {
     /// Called after the user answers a HUD prompt or presses Pause or Resume, so the HUD
     /// gives keyboard focus back (the agent's typing must never land in our own panel).
     @ObservationIgnored var onPromptAnswered: (() -> Void)?
+    /// Called when a prompt is answered: the pill keeps taking the mouse a moment, so the
+    /// second click of a double-click never lands on the app under it.
+    @ObservationIgnored var onAnswerHold: (() -> Void)?
     /// Called when a task starts (the app hides the command bar).
     @ObservationIgnored var onTaskStarted: (() -> Void)?
     /// True while the pointer is over the HUD pill (a shown result does not hide then).
@@ -431,21 +434,30 @@ final class AppModel {
     /// prompt never answers a newer one. Allow is ignored until the gate arms it; Deny is
     /// never delayed. The answer is the user's, given in the app's own UI.
     func confirm(_ approved: Bool, id: PromptID?) {
-        guard let id, id == hud.answerablePromptID, case .waiting(.confirm) = hud.mode else { return }
-        if approved, !confirmationGate.mayAllow(id, now: Date()) { return }
-        confirmationGate.noteAnswered()
-        updateAllowArming()
-        pillPressed(approved ? .allow : .deny)
-        Task { await session?.confirm(id: id, approved: approved, source: .userInterface) }
+        perform(PromptAnswering.confirm(approved, id: id, hud: hud, gate: confirmationGate, now: Date()))
     }
 
     /// Answers the question `id`, under the same rule as `confirm`.
     func answer(_ text: String, id: PromptID?) {
-        guard let id, id == hud.answerablePromptID, case .waiting(.question) = hud.mode else { return }
+        perform(PromptAnswering.answer(text, id: id, hud: hud))
+    }
+
+    /// Runs a prompt button's steps in order: the pill keeps the mouse a moment and gives
+    /// up the keyboard before the answer lets the run go on.
+    private func perform(_ steps: [PromptAnswerStep]) {
+        guard !steps.isEmpty else { return }
         confirmationGate.noteAnswered()
         updateAllowArming()
-        pillPressed(.answer)
-        Task { await session?.answer(id: id, text: text, source: .userInterface) }
+        for step in steps {
+            switch step {
+            case .holdMouse: onAnswerHold?()
+            case .relinquishFocus: onPromptAnswered?()
+            case .confirm(let id, let approved):
+                Task { [session] in await session?.confirm(id: id, approved: approved, source: .userInterface) }
+            case .answer(let id, let text):
+                Task { [session] in await session?.answer(id: id, text: text, source: .userInterface) }
+            }
+        }
     }
 
     // MARK: Voice

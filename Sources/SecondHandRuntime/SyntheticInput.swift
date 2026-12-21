@@ -41,11 +41,22 @@ public enum SyntheticInput {
 /// pointer leaving, or any move by the agent (its pointer is the same system cursor,
 /// so position alone cannot tell them apart), turns it off. While a prompt, a pause or
 /// a result shows, the agent posts nothing and the pill always takes the mouse.
+///
+/// After any answer the pill keeps taking the mouse for `answerHold`, so the second
+/// click of a double-click on Allow lands on the pill (and does nothing) instead of on
+/// the app under it.
 public struct PillMouseGate: Hashable, Sendable {
+    public static let answerHold: TimeInterval = 0.5
+
     public private(set) var userPointerInside = false
     public private(set) var agentMayAct = false
+    /// The pill takes the mouse until then, whatever else holds.
+    public private(set) var holdUntil: Date?
 
     public init() {}
+
+    /// A prompt was answered in the pill at `now`.
+    public mutating func answered(at now: Date) { holdUntil = now.addingTimeInterval(Self.answerHold) }
 
     public mutating func modeChanged(_ mode: HUDState.Mode) {
         let acting: Bool
@@ -63,7 +74,43 @@ public struct PillMouseGate: Hashable, Sendable {
         userPointerInside = inside && !isOurs
     }
 
+    /// Without the hold after an answer.
     public var acceptsMouse: Bool { !agentMayAct || userPointerInside }
+
+    /// Whether the pill takes the mouse at `now`, the hold after an answer included.
+    public func acceptsMouse(now: Date) -> Bool {
+        if let holdUntil, now < holdUntil { return true }
+        return acceptsMouse
+    }
+}
+
+/// What a press of a prompt button in the pill does, in this order. Nothing (an empty
+/// list) unless the id is the one of the prompt on screen, and Allow only once the
+/// `ConfirmationGate` arms it.
+public enum PromptAnswerStep: Hashable, Sendable {
+    /// Keep taking the mouse for `PillMouseGate.answerHold`.
+    case holdMouse
+    /// Give up key-window status, before the run continues: the agent's next keys must
+    /// never be aimed at the pill's own field.
+    case relinquishFocus
+    case confirm(PromptID, approved: Bool)
+    case answer(PromptID, String)
+}
+
+public enum PromptAnswering {
+    /// Allow or Deny for the confirmation `id` (the id the pill drew it with).
+    public static func confirm(_ approved: Bool, id: PromptID?, hud: HUDState, gate: ConfirmationGate, now: Date) -> [PromptAnswerStep] {
+        guard let id, id == hud.answerablePromptID, case .waiting(.confirm) = hud.mode else { return [] }
+        if approved, !gate.mayAllow(id, now: now) { return [] }
+        return [.holdMouse, .relinquishFocus, .confirm(id, approved: approved)]
+    }
+
+    /// A typed answer to the question `id`.
+    public static func answer(_ text: String, id: PromptID?, hud: HUDState) -> [PromptAnswerStep] {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, let id, id == hud.answerablePromptID, case .waiting(.question) = hud.mode else { return [] }
+        return [.holdMouse, .relinquishFocus, .answer(id, t)]
+    }
 }
 
 /// Allow (a click or Return) is ignored for half a second after a confirmation

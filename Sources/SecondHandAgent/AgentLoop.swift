@@ -18,6 +18,15 @@ public enum UserWait: Hashable, Sendable {
     case speech
 }
 
+/// Names one question or confirmation the loop waits on. An answer counts only for the
+/// prompt it names (`answer(id:text:)`, `confirm(id:approved:)`), so an answer meant for
+/// one prompt can never approve the next. Unique across sessions.
+public struct PromptID: Hashable, Sendable, CustomStringConvertible {
+    public let rawValue: UUID
+    public init() { rawValue = UUID() }
+    public var description: String { rawValue.uuidString }
+}
+
 /// Why the agent is paused.
 public enum PauseReason: Hashable, Sendable {
     case userInterrupt(UserInterrupt.Kind)
@@ -132,11 +141,14 @@ public struct AgentDependencies: Sendable {
     public var roles: [ModelRole: any ModelSession]
     /// Where every command and receipt is recorded.
     public var audit: (any AuditSink)?
+    /// Hands' interrupt latch, for an executor that has one (the runtime wires
+    /// `InputExecutor`). Nil: the executor has no latch to keep watching or clear.
+    public var latch: InterruptLatch?
 
     public init(frames: any FrameSource, executor: any ActionExecutor, overlay: any OverlayRenderer,
                 model: any ModelSession, safety: any SafetyPolicy,
                 context: (any ActionContextProvider)? = nil, clock: any TimeSource = SystemTimeSource(),
-                roles: [ModelRole: any ModelSession] = [:], audit: (any AuditSink)? = nil) {
+                roles: [ModelRole: any ModelSession] = [:], audit: (any AuditSink)? = nil, latch: InterruptLatch? = nil) {
         self.frames = frames
         self.executor = executor
         self.overlay = overlay
@@ -146,12 +158,39 @@ public struct AgentDependencies: Sendable {
         self.clock = clock
         self.roles = roles
         self.audit = audit
+        self.latch = latch
     }
 
     /// The session for `role`: its own, or the actor's.
     public func session(for role: ModelRole) -> any ModelSession {
         role == .actor ? model : (roles[role] ?? model)
     }
+}
+
+/// Hands' interrupt latch while the loop waits for the user. `ActionExecutor.abortAll`
+/// would also stop Hands watching, so the user's input after an answer would not count
+/// as a takeover; these never do that.
+public struct InterruptLatch: Sendable {
+    /// Real input from now on latches and is reported, even before the next command.
+    public var watch: @Sendable () async -> Void
+    /// Clears the latch the answering input left and keeps watching. Releases nothing.
+    public var clear: @Sendable () async -> Void
+
+    public init(watch: @escaping @Sendable () async -> Void, clear: @escaping @Sendable () async -> Void) {
+        self.watch = watch
+        self.clear = clear
+    }
+}
+
+/// How the user gave an answer. Only the first kind excuses mouse and keyboard input.
+public enum AnswerSource: String, Hashable, Sendable {
+    /// With the mouse or keyboard in the app's own UI (the HUD) or at its terminal. Hands
+    /// saw that input: it gave the answer and is not a takeover.
+    case userInterface
+    /// Spoken. Mouse or keyboard input while the user talked did not give the answer.
+    case voice
+    /// By code or a policy (CLI `--on-confirm`, tests). No input gave the answer.
+    case programmatic
 }
 
 /// How the loop paces itself.
@@ -202,8 +241,16 @@ public struct AgentSettings: Hashable, Sendable {
     /// Failed turns in a row before the planner is asked for a new plan.
     public var failedTurnsBeforePlanning: Int = 2
     public var planning: PlanningMode = .auto
+    /// Ask the planner before the first turn and wait for its plan. Off by default: the
+    /// actor starts at once, and a plan made ahead (voice) is used only if it is already
+    /// complete. Recovery planning after failed turns runs either way.
+    public var planFirst: Bool = false
     /// Ask the watcher to confirm `done` from a fresh frame.
     public var verifyDone: Bool = true
+    /// With `verifyDone`: skip the check when the turn that wrote `done` ran no input and
+    /// the screen has not changed since the frame the actor saw (it judged the current
+    /// screen itself). Off by default, so every `done` is checked.
+    public var verifyDoneOnlyWhenUnseen: Bool = false
     /// Times the watcher may reject `done` before the loop accepts it unverified.
     public var maxDoneRejections: Int = 2
     /// Let the safety model approve a flagged command without asking the user.
@@ -212,6 +259,17 @@ public struct AgentSettings: Hashable, Sendable {
     public var maxTurnRetries: Int = 2
     /// Longest wait for a watcher, safety or planner reply.
     public var roleTimeoutMs: Int = 10_000
+    /// Actor turns: the longest wait from `send` to the stream's first event. Then the
+    /// request is cancelled and the turn fails with a retryable error (resent if no input
+    /// ran). 0 turns the limit off.
+    public var firstByteTimeoutMs: Int = 20_000
+    /// `firstByteTimeoutMs` for an actor on this machine (`ProviderCapabilities.isLocal`):
+    /// a cold model load can take a long time.
+    public var localFirstByteTimeoutMs: Int = 120_000
+    /// Actor turns: the longest gap between two stream events once the first arrived.
+    /// Handled like `firstByteTimeoutMs`. 0 turns the limit off. Neither limit counts the
+    /// provider's own backoff before a resend (`ModelEvent.retrying`).
+    public var streamIdleTimeoutMs: Int = 30_000
     /// After an `.interrupted` receipt, the longest wait for the matching `UserInterrupt`
     /// (it says which kind). Input is already released by then.
     public var interruptEventGraceMs: Int = 2000
@@ -221,6 +279,9 @@ public struct AgentSettings: Hashable, Sendable {
     /// After the user starts talking over the agent, the longest wait for the utterance
     /// to end. Then the task carries on as if only noise was heard.
     public var maxSpeechWaitMs: Int = 30_000
+    /// After an answer given in the app's UI, how long an interrupt for input from before
+    /// the answer may take to arrive and still be put down to the answer.
+    public var answerInputGraceMs: Int = 500
     /// Identifies this run in the audit log.
     public var sessionID: String = UUID().uuidString
 
@@ -237,18 +298,32 @@ public enum RunOutcome: Hashable, Sendable {
     case blockedByReadiness(String)
 }
 
+/// A wait the loop is in between turns, so the UI can say what it is for.
+public enum AgentActivity: String, Hashable, Sendable {
+    /// The planner writes the plan before the first turn (`planFirst`).
+    case planning
+    /// The watcher checks a `done` against the screen.
+    case checkingResult
+    /// The watcher classifies a stall, or the planner writes a new plan after failed turns.
+    case recovering
+}
+
 /// Things the UI shows while the agent works.
 public enum AgentUpdate: Hashable, Sendable {
     case turnStarted(Int)
     case thought(String)
     case say(String)
-    case question(String)
-    case confirmationNeeded(reason: String)
+    /// An `ask`: answer with `answer(id:text:)`.
+    case question(String, id: PromptID)
+    /// A confirmation: answer with `confirm(id:approved:)`.
+    case confirmationNeeded(reason: String, id: PromptID)
     case receipt(Receipt)
     case warning(String)
     case plan(String)
     case watcher(String)
     case turnFinished(Int, TokenUsage)
+    /// A wait started (non-nil) or ended (nil).
+    case activity(AgentActivity?)
 }
 
 /// The coordinator. Drives turns on the actor session and executes each command as
@@ -257,6 +332,8 @@ public actor AgentLoop {
     public nonisolated let dependencies: AgentDependencies
     public nonisolated let settings: AgentSettings
     public private(set) var state: AgentState = .idle
+    /// The question or confirmation the loop waits on now; nil when it waits on none.
+    public private(set) var pendingPromptID: PromptID?
     /// Every state change, in order. Single consumer.
     public nonisolated let stateChanges: AsyncStream<AgentState>
     private let stateContinuation: AsyncStream<AgentState>.Continuation
@@ -275,7 +352,14 @@ public actor AgentLoop {
     private var stalledTurns = 0
     private var failedTurns = 0
     private var doneRejections = 0
+    /// The watcher said NO to a `done` and no input has run since.
+    private var doneRejectedSinceInput = false
     private var planned = false
+    /// When the run was requested (the loop's clock), for the `firstAction` stage; nil once recorded.
+    private var requestedAt: MonotonicInstant?
+    /// Since when the run is paused, and how long it was paused before the first action.
+    private var pausedSince: MonotonicInstant?
+    private var pausedNanoseconds: UInt64 = 0
 
     // Turn state
     private var turn: TurnState?
@@ -285,9 +369,16 @@ public actor AgentLoop {
     private var lastInterruptKind: UserInterrupt.Kind?
     /// An interrupt that arrived between turns: the next turn must not run.
     private var unhandledInterrupt: UserInterrupt.Kind?
-    /// An interrupt ignored while waiting for the user (they may be clicking the prompt).
-    /// The executor may still refuse the next command because of it, without a new event.
+    /// An interrupt that arrived while waiting for the user: the input that answers (in
+    /// the HUD), or a takeover if the answer came another way (`userAnswered`).
     private var ignoredInterrupt: UserInterrupt.Kind?
+    /// What the agent holds now (`hold` ran and nothing let go of it), with the command
+    /// that pressed it, so it can be pressed again after a wait for the user.
+    private var heldInput: [HeldInput] = []
+    /// The last answer given in the app's UI and when it was applied: an interrupt for
+    /// input from before it that arrives within `answerInputGraceMs` belongs to it. Cleared
+    /// once used (one latch gives one event).
+    private var lastUIAnswerAt: MonotonicInstant?
     /// Interrupt events received so far.
     private var interruptCount = 0
     /// Commands waiting for the interrupt event that goes with an `.interrupted` receipt.
@@ -319,6 +410,8 @@ public actor AgentLoop {
     private var speculationGeneration = 0
     /// The generation whose planner call is on the wire.
     private var speculativeCall: Int?
+    /// The newest speculation that has finished, and its plan (nil: it produced none).
+    private var finishedSpeculation: (generation: Int, plan: String?)?
 
     public init(dependencies: AgentDependencies, settings: AgentSettings = AgentSettings()) {
         self.dependencies = dependencies
@@ -340,15 +433,22 @@ public actor AgentLoop {
 
     /// Runs a task until it is done, paused or stopped. `ask` and `confirm` wait inside
     /// (answer with `answer(_:)` / `confirm(_:)`). With a grade F `readiness` the task
-    /// does not start unless `runAnyway` is true.
-    public func run(task: String, readiness: SetupReadiness? = nil, runAnyway: Bool = false) async -> RunOutcome {
+    /// does not start unless `runAnyway` is true. `startupNanoseconds`: time the caller
+    /// already spent since the run was requested; the `firstAction` stage counts it.
+    public func run(task: String, readiness: SetupReadiness? = nil, runAnyway: Bool = false,
+                    startupNanoseconds: UInt64 = 0) async -> RunOutcome {
         let decision = AgentReadiness.decide(readiness, runAnyway: runAnyway)
         if case .blocked(let reason) = decision { return .blockedByReadiness(reason) }
         if case .goWithWarning(let w) = decision { updateContinuation.yield(.warning(w)) }
         guard state == .idle || isPaused else { return .paused(.error("A task is already running")) }
+        let now = clock.now().nanoseconds
+        requestedAt = MonotonicInstant(nanoseconds: now > startupNanoseconds ? now - startupNanoseconds : 0)
+        pausedSince = nil
+        pausedNanoseconds = 0
         startInterruptMonitor()
         unhandledInterrupt = nil
         ignoredInterrupt = nil
+        lastUIAnswerAt = nil
         self.task = task
         turnNumber = 0
         pendingUserText = task
@@ -357,12 +457,19 @@ public actor AgentLoop {
         stalledTurns = 0
         failedTurns = 0
         doneRejections = 0
+        doneRejectedSinceInput = false
         planned = false
         stopRequested = false
         speech = nil
         handle(.userMessage(task))
         await takeSpeculation(for: task)
-        return await drive()
+        return notePause(await drive())
+    }
+
+    /// Remembers when a run paused, so the pause does not count as time to the first action.
+    private func notePause(_ outcome: RunOutcome) -> RunOutcome {
+        if case .paused = outcome { pausedSince = clock.now() }
+        return outcome
     }
 
     /// Continues a paused task with a fresh frame.
@@ -374,27 +481,52 @@ public actor AgentLoop {
         ignoredInterrupt = nil
         speech = nil
         if let note { pendingNotes.append(.text(note)) }
+        if let since = pausedSince {
+            let now = clock.now().nanoseconds
+            if now > since.nanoseconds { pausedNanoseconds &+= now - since.nanoseconds }
+            pausedSince = nil
+        }
         handle(.resume)
-        return await drive()
+        return notePause(await drive())
     }
 
-    /// Answers a pending `ask`.
+    /// Answers the question `id`. Ignored unless that question is the one pending.
+    /// `source`: how the user gave it; only `.userInterface` excuses the mouse and
+    /// keyboard input that came during the wait.
+    public func answer(id: PromptID, text: String, source: AnswerSource = .programmatic) {
+        guard case .waitingForUser(.question) = state, pendingPromptID == id else { return }
+        resolveWait(.answer(text, source))
+    }
+
+    /// Approves or declines the confirmation `id`. Ignored unless that confirmation is the
+    /// one pending: an answer meant for an earlier prompt never approves a later one.
+    /// `source` as for `answer(id:text:source:)`.
+    public func confirm(id: PromptID, approved: Bool, source: AnswerSource = .programmatic) {
+        guard case .waitingForUser(.confirmation) = state, pendingPromptID == id else { return }
+        resolveWait(.confirmed(approved, source))
+    }
+
+    /// Answers whatever question is pending. Voice answers this way, so the answer counts
+    /// as spoken (`.voice`): input during the wait is a takeover.
+    @available(*, deprecated, message: "Pass the prompt's id: answer(id:text:source:)")
     public func answer(_ text: String) {
         guard case .waitingForUser(.question) = state else { return }
-        resolveWait(.answer(text))
+        resolveWait(.answer(text, .voice))
     }
 
-    /// Approves or declines a pending confirmation.
+    /// Approves or declines whatever confirmation is pending, even one that replaced the
+    /// prompt the user saw. Counts as given in the app's UI (the HUD's Allow and Deny).
+    @available(*, deprecated, message: "Pass the prompt's id: confirm(id:approved:source:)")
     public func confirm(_ approved: Bool) {
         guard case .waitingForUser(.confirmation) = state else { return }
-        resolveWait(.confirmed(approved))
+        resolveWait(.confirmed(approved, .userInterface))
     }
 
     /// Stops the task: aborts input, interrupts the model, ends any wait (a role call,
     /// a timed wait, a question), whether or not the models answer.
     public func stop() async {
         requestStop()
-        if turn == nil { await dependencies.executor.abortAll(reason: "stopped") } // a `hold` can outlive its turn
+        if turn == nil { await releaseEverything(reason: "stopped") } // a `hold` can outlive its turn
         await abortTurn(.stopped)
         handle(.stop)
         await cancelSpeculation()
@@ -414,7 +546,7 @@ public actor AgentLoop {
         if turn != nil {
             await abortTurn(.userInterrupt(.voice))
         } else {
-            await dependencies.executor.abortAll(reason: "user input") // a `hold` can outlive its turn
+            await releaseEverything(reason: "user input") // a `hold` can outlive its turn
         }
     }
 
@@ -519,8 +651,10 @@ public actor AgentLoop {
                                    stoppable: false)
         if speculativeCall == generation { speculativeCall = nil }
         guard generation == speculationGeneration else { return nil }
-        let plan = reply?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return plan.isEmpty ? nil : plan
+        let trimmed = reply?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let plan = trimmed.isEmpty ? nil : trimmed
+        finishedSpeculation = (generation, plan)
+        return plan
     }
 
     /// Drops the speculative plan; interrupts its planner call if one is on the wire.
@@ -546,13 +680,50 @@ public actor AgentLoop {
         }
     }
 
-    /// Uses the plan made ahead for this task (waiting for it if still in flight).
-    private func adoptSpeculation() async -> Bool {
+    /// Uses the plan made ahead for this task. With `wait`, a plan still in flight is
+    /// waited for; without, only a finished plan is used and an unfinished call is dropped.
+    private func adoptSpeculation(wait: Bool) async -> Bool {
         guard let s = adoptedSpeculation else { return false }
         adoptedSpeculation = nil
+        if !wait {
+            if let done = finishedSpeculation, done.generation == s.generation {
+                finishedSpeculation = nil
+                guard let plan = done.plan else { return false }
+                usePlan(plan)
+                return true
+            }
+            // Still on the wire: drop it, so the planner is free and a late plan never lands.
+            speculationGeneration += 1
+            if speculativeCall == s.generation {
+                speculativeCall = nil
+                await dependencies.session(for: .planner).interrupt()
+            }
+            return false
+        }
         guard let reply = await untilStopped({ await s.plan.value }), let plan = reply else { return false }
         usePlan(plan)
         return true
+    }
+
+    /// The planning step before the first turn: the plan made ahead (voice), and with
+    /// `planFirst` a planner call the first turn waits for.
+    private func planBeforeFirstTurn() async {
+        guard settings.planFirst else {
+            _ = await adoptSpeculation(wait: false)
+            return
+        }
+        await during(.planning) {
+            let start = clock.now()
+            if await !adoptSpeculation(wait: true) { await plan(reason: nil) }
+            await record(.plan, from: start, to: clock.now(), turn: nil)
+        }
+    }
+
+    /// Reports `activity` to the UI while `body` runs.
+    private func during(_ activity: AgentActivity, _ body: () async -> Void) async {
+        updateContinuation.yield(.activity(activity))
+        await body()
+        updateContinuation.yield(.activity(nil))
     }
 
     private func requestStop() {
@@ -600,7 +771,20 @@ public actor AgentLoop {
 
     // MARK: - Driving turns
 
+    /// Runs turns until the task ends or pauses. Nothing the agent held stays pressed
+    /// once the user is in control: an error pause always releases everything, the end of
+    /// the task releases what is held (a takeover or a stop has released it already).
     private func drive() async -> RunOutcome {
+        let outcome = await driveTurns()
+        switch outcome {
+        case .paused(.error): await releaseEverything(reason: "run paused")
+        case .done, .paused(.userInterrupt): if !heldInput.isEmpty { await releaseEverything(reason: "run ended") }
+        case .stopped, .blockedByReadiness: break
+        }
+        return outcome
+    }
+
+    private func driveTurns() async -> RunOutcome {
         while true {
             if stopRequested { return finishStopped() }
             if speech != nil, await takeSpeech() == .stop { return finishStopped() } // talked over between turns
@@ -610,7 +794,7 @@ public actor AgentLoop {
             }
             if !planned, planningEnabled {
                 planned = true
-                if await !adoptSpeculation() { await plan(reason: nil) }
+                await planBeforeFirstTurn()
             }
             planned = true
 
@@ -633,18 +817,29 @@ public actor AgentLoop {
                 handle(.failed(message))
                 return .paused(.error(message))
             case .question(let q):
-                updateContinuation.yield(.question(q))
+                let held = await releaseHeldForWait()
+                let id = PromptID()
+                pendingPromptID = id
+                updateContinuation.yield(.question(q, id: id))
                 handle(.needsUser(.question(q)))
-                switch await waitForUser() {
-                case .answer(let a):
+                let (reply, takeover) = await waitForUser()
+                switch reply {
+                case .answer(let a, _):
                     pendingNotes.append(.userAnswered(a))
                     handle(.userAnswered(a))
+                    if let takeover {
+                        // Input during the wait did not give this answer: the user took over,
+                        // and the next turn must not run.
+                        unhandledInterrupt = takeover
+                    } else {
+                        _ = await restoreHeld(held)
+                    }
                 case .stop, .confirmed:
                     return finishStopped()
                 }
                 continue
             case .done(let summary):
-                let verdict = await verifyDone(summary: summary)
+                let verdict = await verifyDone(summary: summary, turn: result)
                 if stopRequested { return finishStopped() }
                 if speech != nil {
                     // The user spoke as the task ended: their words continue it.
@@ -692,7 +887,8 @@ public actor AgentLoop {
                   attempt < settings.maxTurnRetries, !stopRequested else { return r }
             attempt += 1
             updateContinuation.yield(.warning("Model error (\(e.kind.rawValue)); retrying"))
-            await pause(ms: 500 * attempt)
+            // At least as long as the server asked for (`retry-after`).
+            await pause(ms: max(500 * attempt, Int((e.retryAfter ?? 0) * 1000)))
         }
     }
 
@@ -732,7 +928,7 @@ public actor AgentLoop {
             // The user took over between turns. Nothing was sent: keep the input for the resume.
             unhandledInterrupt = nil
             await channel.release()
-            await dependencies.executor.abortAll(reason: "user input")
+            await releaseEverything(reason: "user input")
             return TurnResult(end: .interrupted(kind))
         }
         let sendAt = clock.now()
@@ -764,11 +960,13 @@ public actor AgentLoop {
         if speech != nil { await abortTurn(.userInterrupt(.voice)) } // talked over while sending
         if stopRequested { await abortTurn(.stopped) }
         let finishedFlag = state.modelFinished
+        let pulse = StreamPulse()
         let reader = Task { [settings, clock = dependencies.clock] in
-            await Self.read(channel: channel, sink: itemSink, finished: finishedFlag, initialFrame: sent.frame.encoded.frameID,
+            await Self.read(channel: channel, sink: itemSink, finished: finishedFlag, pulse: pulse, initialFrame: sent.frame.encoded.frameID,
                             instantTyping: settings.instantTyping && settings.mode == .streaming,
                             buffered: settings.mode == .classic, clock: clock)
         }
+        let watchdog = watchStream(turn: number, sentAt: sendAt, pulse: pulse, finished: finishedFlag)
 
         var firstTokenAt: MonotonicInstant?
         var sawFirstCommand = false
@@ -800,9 +998,10 @@ public actor AgentLoop {
                 issues = parseIssues
             }
         }
-        // After a stop a silent model may never end its turn; the reader then ends when the
-        // session closes.
-        if finishedFlag.value || !stopRequested { await reader.value }
+        watchdog.cancel()
+        // After a stop or a stall a silent model may never end its turn; the reader then ends
+        // (and frees the session) when the session ends the turn or closes.
+        if finishedFlag.value || (!stopRequested && state.abort != .stalled) { await reader.value }
         turn = nil
         updateContinuation.yield(.turnFinished(number, usage))
 
@@ -820,6 +1019,9 @@ public actor AgentLoop {
             result.end = .interrupted(k)
         case .stopped?:
             result.end = .continue
+        case .stalled?:
+            // The request was cancelled: retried like any retryable error if nothing ran.
+            result.end = .failed(state.error?.message ?? "The model stopped sending")
         default:
             if let q = state.question {
                 result.end = .question(q)
@@ -845,10 +1047,58 @@ public actor AgentLoop {
         return result
     }
 
+    /// Watches the actor's stream for one turn: no first event within
+    /// `firstByteTimeoutMs` of `send`, or no event for `streamIdleTimeoutMs` after that,
+    /// cancels the request (`streamStalled`). Runs on the loop's clock.
+    private func watchStream(turn number: Int, sentAt: MonotonicInstant, pulse: StreamPulse, finished: Flag) -> Task<Void, Never> {
+        let first = actorCaps.isLocal ? settings.localFirstByteTimeoutMs : settings.firstByteTimeoutMs, idle = settings.streamIdleTimeoutMs
+        guard first > 0 || idle > 0 else { return Task {} }
+        return Task { [weak self, clock = dependencies.clock] in
+            while !Task.isCancelled, !finished.value {
+                let last = pulse.last
+                if last != nil, idle <= 0 { return } // spoke, and gaps are not limited
+                if last == nil, first <= 0 {
+                    // No limit on the first event: look again an idle period later.
+                    do { try await clock.agentSleep(ms: idle) } catch { return }
+                    continue
+                }
+                let limit = last == nil ? first : idle
+                // Waiting for the first event counts only from when the request was last sent:
+                // the provider's backoff before a resend is not waiting for a reply.
+                let since = last ?? max(sentAt, pulse.resentAt ?? sentAt)
+                let deadline = since.nanoseconds &+ UInt64(limit) * 1_000_000
+                let now = clock.now().nanoseconds
+                if now >= deadline {
+                    await self?.streamStalled(turn: number, firstEvent: last == nil, afterMs: limit, providerError: pulse.lastRetryError)
+                    return
+                }
+                do { try await clock.agentSleep(nanoseconds: deadline - now) } catch { return }
+            }
+        }
+    }
+
+    /// The actor's stream went quiet: cancel the request and fail the turn with a
+    /// retryable error. `runTurnWithRetries` resends it if no input ran; otherwise the
+    /// loop pauses as on any provider error in the middle of a turn.
+    private func streamStalled(turn number: Int, firstEvent: Bool, afterMs ms: Int, providerError: ModelError?) async {
+        guard let t = turn, t.number == number, t.abort == nil, !t.modelFinished.value, !stopRequested else { return }
+        if firstEvent, var e = providerError {
+            // The request failed before (e.g. HTTP 429) and its resend went unanswered: say what
+            // the provider said, not just that it timed out.
+            e.retryable = true
+            t.error = e
+        } else {
+            let seconds = ms % 1000 == 0 ? "\(ms / 1000)" : String(format: "%.1f", Double(ms) / 1000)
+            let message = firstEvent ? "No reply from the model within \(seconds) s" : "The model stopped sending for \(seconds) s"
+            t.error = ModelError(kind: .network, message: message, retryable: true)
+        }
+        await abortTurn(.stalled)
+    }
+
     /// Reads one turn's events. Commands go to `sink` as soon as they parse (streaming)
     /// or all at once after `turnFinished` (classic).
-    private static func read(channel: SessionChannel, sink: AsyncStream<TurnItem>.Continuation, finished: Flag, initialFrame: FrameID,
-                             instantTyping: Bool, buffered: Bool, clock: any TimeSource) async {
+    private static func read(channel: SessionChannel, sink: AsyncStream<TurnItem>.Continuation, finished: Flag, pulse: StreamPulse,
+                             initialFrame: FrameID, instantTyping: Bool, buffered: Bool, clock: any TimeSource) async {
         var parser = ActionStreamParser(options: .init(instantTyping: instantTyping, initialFrame: initialFrame))
         var held: [TurnItem] = []
         var sawToken = false
@@ -857,6 +1107,12 @@ public actor AgentLoop {
         }
         defer { sink.finish() }
         while let e = await channel.next() {
+            if case .retrying(let error, let seconds) = e {
+                // Not a reply: the provider waits, then sends the request again.
+                pulse.backoff(until: MonotonicInstant(nanoseconds: clock.now().nanoseconds &+ UInt64(max(0, seconds) * 1_000_000_000)), error: error)
+                continue
+            }
+            pulse.beat(clock.now())
             switch e {
             case .actionText(let t):
                 if !sawToken { sawToken = true; sink.yield(.firstToken(clock.now())) }
@@ -864,7 +1120,7 @@ public actor AgentLoop {
             case .textDelta(let t):
                 if !sawToken { sawToken = true; sink.yield(.firstToken(clock.now())) }
                 sink.yield(.thought(t))
-            case .speech:
+            case .speech, .retrying:
                 break
             case .error(let m):
                 sink.yield(.error(m))
@@ -948,8 +1204,10 @@ public actor AgentLoop {
             reviewed = ParsedCommand(seq: c.seq, frame: c.frame, sourceLine: c.sourceLine, command: .typeDelta(t.typedSoFar[c.seq] ?? fragment))
         }
         var verdict = dependencies.safety.review(reviewed, context: context)
+        var waited = false
         if case .confirm(let reason) = verdict, !(t.approvedSeqs.contains(c.seq)) {
             verdict = await reviewWithSafetyModel(reviewed, context: context, reason: reason, turn: t)
+            waited = true
         } else if case .confirm = verdict {
             verdict = .allow // this line was approved already (a later fragment of the same `type`)
         }
@@ -961,8 +1219,9 @@ public actor AgentLoop {
             await abortTurn(.blocked)
             return
         case .confirm(let reason):
-            guard await askUserToConfirm(reason, turn: t) else {
-                let r = Receipt(seq: c.seq, outcome: .blocked(reason: "declined by the user"), startedAt: clock.now(), finishedAt: clock.now())
+            let answer = await askUserToConfirm(reason, turn: t)
+            guard answer == .approved else {
+                let r = Receipt(seq: c.seq, outcome: answer.receiptOutcome(turn: t), startedAt: clock.now(), finishedAt: clock.now())
                 addReceipt(r, t)
                 await audit(c, verdict: verdict, context: context, receipt: r)
                 return
@@ -972,13 +1231,21 @@ public actor AgentLoop {
             break
         }
         if t.abort != nil { return }
+        if waited, let provider = dependencies.context {
+            // The lookup above is from before a safety-model call or the user's answer. Look
+            // again right before the command runs: Hands' last check may reuse the newest
+            // lookup (one per command where safe) and must see the screen as it is now.
+            _ = await untilStopped { await provider.context(at: point) }
+            if t.abort != nil { return }
+        }
 
         // Execute.
         await dependencies.overlay.showIntent(c, mapper: mapper)
         if t.abort != nil || stopRequested { return } // stopped or interrupted while drawing
         t.frameBeforeLastInput = dependencies.frames.latest()?.id ?? frameID
         if t.frameBeforeFirstInput == nil { t.frameBeforeFirstInput = t.frameBeforeLastInput }
-        let receipt = await dependencies.executor.execute(c, mapper: mapper)
+        let receipt = await execute(c, mapper: mapper)
+        if receipt.outcome == .ok { noteHeld(c, mapper: mapper) }
         if !c.textAlreadyStreamed { await record(.commandToExecuted, from: parsedAt, to: receipt.finishedAt, seq: c.seq, turn: t.number) }
         addReceipt(receipt, t)
         await audit(c, verdict: verdict, context: context, receipt: receipt)
@@ -994,6 +1261,18 @@ public actor AgentLoop {
             await abortTurn(.userInterrupt(ignoredInterrupt ?? lastInterruptKind ?? .mouse))
             if ignoredInterrupt == nil { await waitForInterruptEvent(after: seen) }
         }
+    }
+
+    private func execute(_ c: ParsedCommand, mapper: CoordinateMapper) async -> Receipt {
+        doneRejectedSinceInput = false
+        if let requested = requestedAt {
+            requestedAt = nil
+            let now = clock.now().nanoseconds
+            let elapsed = now > requested.nanoseconds ? now - requested.nanoseconds : 0
+            latency.record(LatencySample(stage: .firstAction, nanoseconds: elapsed > pausedNanoseconds ? elapsed - pausedNanoseconds : 0,
+                                         turn: turnNumber))
+        }
+        return await dependencies.executor.execute(c, mapper: mapper)
     }
 
     private func runTiming(_ c: ParsedCommand, turn t: TurnState) async {
@@ -1035,8 +1314,8 @@ public actor AgentLoop {
             addReceipt(Receipt(seq: c.seq, outcome: .needsUser, startedAt: now, finishedAt: now), t)
             await abortTurn(.question)
         case .confirm(let reason, _):
-            let approved = await askUserToConfirm(reason, turn: t)
-            addReceipt(Receipt(seq: c.seq, outcome: approved ? .ok : .blocked(reason: "declined by the user"), startedAt: now, finishedAt: clock.now()), t)
+            let answer = await askUserToConfirm(reason, turn: t)
+            addReceipt(Receipt(seq: c.seq, outcome: answer == .approved ? .ok : answer.receiptOutcome(turn: t), startedAt: now, finishedAt: clock.now()), t)
         case .done(let summary):
             t.doneSummary = summary
             addReceipt(Receipt(seq: c.seq, outcome: .ok, startedAt: now, finishedAt: now), t)
@@ -1046,23 +1325,103 @@ public actor AgentLoop {
         await audit(c, verdict: nil, context: nil, receipt: t.receipts.last { $0.seq == c.seq })
     }
 
-    /// Blocks on the user's approval. A decline drops the rest of the turn.
-    private func askUserToConfirm(_ reason: String, turn t: TurnState) async -> Bool {
-        updateContinuation.yield(.confirmationNeeded(reason: reason))
+    /// Blocks on the user's approval. A decline drops the rest of the turn. What the agent
+    /// holds is let go for the wait and pressed again after it; a held mouse button is not
+    /// (it may have dropped something), so the pending command does not run and the turn
+    /// ends with a note.
+    private func askUserToConfirm(_ reason: String, turn t: TurnState) async -> ConfirmAnswer {
+        let held = await releaseHeldForWait()
+        let id = PromptID()
+        pendingPromptID = id
+        updateContinuation.yield(.confirmationNeeded(reason: reason, id: id))
         handle(.needsUser(.confirmation(reason)))
-        switch await waitForUser() {
-        case .confirmed(true):
+        let (reply, takeover) = await waitForUser()
+        if let takeover, case .confirmed(let approved, _) = reply {
+            // Input during the wait did not give this answer: the user took over.
+            handle(.userConfirmed(approved: approved))
+            await abortTurn(.userInterrupt(takeover))
+            return .ended
+        }
+        switch reply {
+        case .confirmed(true, _):
             handle(.userConfirmed(approved: true))
             t.approvedConfirmations += 1
-            return true
-        case .confirmed(false):
+            guard await restoreHeld(held) else {
+                await abortTurn(.holdReleased)
+                return .ended
+            }
+            return .approved
+        case .confirmed(false, _):
             handle(.userConfirmed(approved: false))
             t.declined = true
+            _ = await restoreHeld(held)
             await abortTurn(.declined)
-            return false
+            return .declined
         case .stop, .answer:
             await abortTurn(.stopped)
+            return .ended
+        }
+    }
+
+    // MARK: - Held input
+
+    /// Lets go of everything the agent holds before a wait for the user (the user acts in
+    /// the HUD meanwhile, and a held key or button would change what their input does).
+    /// Returns what was held.
+    private func releaseHeldForWait() async -> [HeldInput] {
+        let held = heldInput
+        if !held.isEmpty { await releaseEverything(reason: "waiting for the user") }
+        return held
+    }
+
+    /// After the answer: presses held keys again, so the run continues as the model left
+    /// it. A held mouse button is not pressed again: letting it go may have dropped what it
+    /// dragged. Then, or if a key cannot be pressed again, the model is told what was let
+    /// go and nothing stays held. False in those cases.
+    private func restoreHeld(_ held: [HeldInput]) async -> Bool {
+        guard !held.isEmpty, !stopRequested else { return true }
+        if held.contains(where: \.isMouse) {
+            pendingNotes.append(.text(Self.letGoNote(held, problem: nil)))
             return false
+        }
+        for h in held {
+            let r = await execute(h.command, mapper: h.mapper)
+            await audit(h.command, verdict: nil, context: nil, receipt: r)
+            guard r.outcome == .ok else {
+                await releaseEverything(reason: "could not hold again")
+                pendingNotes.append(.text(Self.letGoNote(held, problem: "\(h.name) could not be pressed again (\(r.outcome.summary))")))
+                return false
+            }
+            heldInput.append(h)
+        }
+        return true
+    }
+
+    static func letGoNote(_ held: [HeldInput], problem: String?) -> String {
+        var note = "While Second Hand waited for the user it let go of what you held (\(held.map(\.name).joined(separator: ", ")))."
+        if let problem { note += " \(problem.prefix(1).uppercased() + problem.dropFirst())." }
+        return note + " Nothing is held now. Look at the screen again before you continue."
+    }
+
+    /// Releases every key and button and forgets what was held.
+    private func releaseEverything(reason: String) async {
+        await dependencies.executor.abortAll(reason: reason)
+        heldInput = []
+    }
+
+    /// Keeps `heldInput` in step with a command that ran.
+    private func noteHeld(_ c: ParsedCommand, mapper: CoordinateMapper) {
+        switch c.command {
+        case .hold(let target):
+            if !heldInput.contains(where: { $0.target == target }) { heldInput.append(HeldInput(target: target, command: c, mapper: mapper)) }
+        case .release(.all):
+            heldInput = []
+        case .release(.key(let k)):
+            heldInput.removeAll { $0.target == .key(k) }
+        case .release(.mouse(let b)):
+            heldInput.removeAll { $0.target == .mouse(b) }
+        default:
+            break
         }
     }
 
@@ -1108,10 +1467,15 @@ public actor AgentLoop {
     }
 
     /// Asks the watcher whether `done` is real, from a fresh frame.
-    private func verifyDone(summary: String) async -> (accepted: Bool, verified: Bool?, reason: String) {
-        guard settings.verifyDone, doneRejections < settings.maxDoneRejections, let frame = await encodeLatest(maxLongSide: caps(.watcher).maxImageLongSide) else {
-            return (true, nil, "")
+    private func verifyDone(summary: String, turn r: TurnResult) async -> (accepted: Bool, verified: Bool?, reason: String) {
+        guard settings.verifyDone, doneRejections < settings.maxDoneRejections, !actorSawTheResult(r) else { return (true, nil, "") }
+        updateContinuation.yield(.activity(.checkingResult))
+        let start = clock.now()
+        defer {
+            latency.record(LatencySample(stage: .doneCheck, from: start, to: clock.now()))
+            updateContinuation.yield(.activity(nil))
         }
+        guard let frame = await encodeLatest(maxLongSide: caps(.watcher).maxImageLongSide) else { return (true, nil, "") }
         let q = """
         Task: \(task)
         The assistant says the task is done: \(summary.isEmpty ? "(no summary)" : summary)
@@ -1122,7 +1486,16 @@ public actor AgentLoop {
         updateContinuation.yield(.watcher("\(r.verdict): \(r.reason)"))
         if r.verdict == "YES" { return (true, true, r.reason) }
         doneRejections += 1
+        doneRejectedSinceInput = true
         return (false, false, r.reason.isEmpty ? "the screen does not show the result" : r.reason)
+    }
+
+    /// True when `verifyDoneOnlyWhenUnseen` lets the actor's own view stand: its turn ran
+    /// no input, the screen is still the one it was shown, and the watcher has not said NO
+    /// since the last input (a NO stands until something was done about it).
+    private func actorSawTheResult(_ r: TurnResult) -> Bool {
+        guard settings.verifyDoneOnlyWhenUnseen, !doneRejectedSinceInput, r.inputExecuted == 0, let start = r.startFrame else { return false }
+        return !dependencies.frames.hasChanged(since: start, near: nil, radius: 0)
     }
 
     private func afterTurnChecks(_ r: TurnResult) async {
@@ -1139,29 +1512,40 @@ public actor AgentLoop {
         failedTurns = failed ? failedTurns + 1 : 0
         if failedTurns >= settings.failedTurnsBeforePlanning, planningEnabled {
             failedTurns = 0
-            await plan(reason: "The last \(settings.failedTurnsBeforePlanning) turns did not work.")
+            await during(.recovering) { await timedPlan(reason: "The last \(settings.failedTurnsBeforePlanning) turns did not work.") }
         }
     }
 
     private func classifyStall() async {
-        guard let frame = await encodeLatest(maxLongSide: caps(.watcher).maxImageLongSide) else { return }
-        let q = """
-        Task: \(task)
-        The screen has not changed for \(settings.stallTurns) turns. Recent receipts: \(pendingReceipts.map(\.description).joined(separator: ", "))
-        Is the assistant making progress? Reply PROGRESSING, STUCK or BLOCKED on the first line, then one short reason.
-        """
-        guard let text = await callRole(.watcher, TurnInput(userText: q, frames: [frame.frame])),
-              let r = RoleReply.parse(text, allowed: ["PROGRESSING", "STUCK", "BLOCKED"]) else { return }
+        var reply: RoleReply?
+        await during(.recovering) {
+            guard let frame = await encodeLatest(maxLongSide: caps(.watcher).maxImageLongSide) else { return }
+            let q = """
+            Task: \(task)
+            The screen has not changed for \(settings.stallTurns) turns. Recent receipts: \(pendingReceipts.map(\.description).joined(separator: ", "))
+            Is the assistant making progress? Reply PROGRESSING, STUCK or BLOCKED on the first line, then one short reason.
+            """
+            reply = await callRole(.watcher, TurnInput(userText: q, frames: [frame.frame]))
+                .flatMap { RoleReply.parse($0, allowed: ["PROGRESSING", "STUCK", "BLOCKED"]) }
+        }
+        guard let r = reply else { return }
         updateContinuation.yield(.watcher("\(r.verdict): \(r.reason)"))
         switch r.verdict {
         case "STUCK":
             pendingNotes.append(.text("You seem stuck: \(r.reason). Try a different approach."))
-            if planningEnabled { await plan(reason: "The assistant is stuck: \(r.reason)") }
+            if planningEnabled { await during(.recovering) { await timedPlan(reason: "The assistant is stuck: \(r.reason)") } }
         case "BLOCKED":
             pendingNotes.append(.text("Something blocks the task: \(r.reason). If you need the user, use ask."))
         default:
             break
         }
+    }
+
+    /// A recovery plan, recorded as a `plan` stage.
+    private func timedPlan(reason: String) async {
+        let start = clock.now()
+        await plan(reason: reason)
+        await record(.plan, from: start, to: clock.now(), turn: nil)
     }
 
     private func plan(reason: String?) async {
@@ -1237,6 +1621,13 @@ public actor AgentLoop {
         lastInterruptKind = i.kind
         interruptCount += 1
         defer { wakeInterruptWaiters() }
+        if state.isActive, i.kind == .mouse || i.kind == .keyboard, let answeredAt = lastUIAnswerAt, i.at <= answeredAt,
+           clock.now().nanoseconds <= answeredAt.nanoseconds &+ UInt64(max(0, settings.answerInputGraceMs)) * 1_000_000 {
+            // The click or key that answered in the app's UI, delivered after the answer: its
+            // latch was cleared with the answer. Anything else is a takeover.
+            lastUIAnswerAt = nil
+            return
+        }
         switch state {
         case .waitingForUser:
             if i.kind == .doubleEscape {
@@ -1247,7 +1638,7 @@ public actor AgentLoop {
         case .thinking, .acting:
             if i.kind == .doubleEscape { // a stop: also ends a check or a timed wait
                 requestStop()
-                if turn == nil { await dependencies.executor.abortAll(reason: "user input") }
+                if turn == nil { await releaseEverything(reason: "user input") }
             }
             if turn != nil { await abortTurn(.userInterrupt(i.kind)) } else if unhandledInterrupt != .doubleEscape { unhandledInterrupt = i.kind }
         default:
@@ -1264,7 +1655,8 @@ public actor AgentLoop {
             guard existing != reason, reason == .stopped || { if case .userInterrupt = reason { true } else { false } }() else { return }
         }
         t.abort = reason
-        if reason == .stopped || reason == .userInterrupt(.doubleEscape) {
+        if reason == .stopped || reason == .userInterrupt(.doubleEscape) || reason == .stalled {
+            // The turn ends after the grace even if the model never ends it.
             Task { [clock = dependencies.clock, ms = settings.stopGraceMs, items = t.items] in
                 try? await clock.agentSleep(ms: ms)
                 items.finish()
@@ -1272,23 +1664,51 @@ public actor AgentLoop {
         }
         switch reason {
         case .userInterrupt, .stopped:
-            await dependencies.executor.abortAll(reason: reason == .stopped ? "stopped" : "user input")
+            await releaseEverything(reason: reason == .stopped ? "stopped" : "user input")
         default:
             break
         }
         if !t.modelFinished.value { await dependencies.model.interrupt() }
     }
 
-    private func waitForUser() async -> UserReply {
-        if stopRequested || Task.isCancelled { return .stop }
-        if unhandledInterrupt == .doubleEscape { return .stop }
+    /// Waits for the user's answer. Hands keeps watching throughout: the answer, or a
+    /// takeover (input during the wait that did not give the answer), comes back with it.
+    private func waitForUser() async -> (UserReply, takeover: UserInterrupt.Kind?) {
+        if stopRequested || Task.isCancelled || unhandledInterrupt == .doubleEscape {
+            pendingPromptID = nil
+            return (.stop, nil)
+        }
         unhandledInterrupt = nil // the loop is already waiting for the user
+        ignoredInterrupt = nil
+        await dependencies.latch?.watch() // input during the wait is noticed, even before any command ran
         // A cancelled run (the caller went away) stops instead of waiting forever.
-        return await withTaskCancellationHandler {
+        let reply = await withTaskCancellationHandler {
             await withCheckedContinuation { userWait = $0 }
         } onCancel: {
             Task { await self.resolveWait(.stop) }
         }
+        pendingPromptID = nil // answered or stopped: no id answers anything now
+        switch reply {
+        case .stop: return (reply, nil)
+        case .answer(_, let source), .confirmed(_, let source): return (reply, await userAnswered(source))
+        }
+    }
+
+    /// The user answered. With the mouse or keyboard in the app's UI, Hands saw that input
+    /// (the event tap sees it before the app does) and latched: clear the latch and keep
+    /// watching, so input after the answer is a takeover. Spoken or programmatic: no input
+    /// gave the answer, so input during the wait is a takeover, returned here. The latch
+    /// stays, and the next command is refused until the loop has paused.
+    private func userAnswered(_ source: AnswerSource) async -> UserInterrupt.Kind? {
+        let ignored = ignoredInterrupt
+        ignoredInterrupt = nil
+        guard source == .userInterface else {
+            lastUIAnswerAt = nil
+            return ignored
+        }
+        lastUIAnswerAt = clock.now()
+        await dependencies.latch?.clear()
+        return nil
     }
 
     private func resolveWait(_ reply: UserReply) {
@@ -1357,9 +1777,42 @@ public actor AgentLoop {
 
 // MARK: - Internal types
 
+/// A `hold` the agent has in effect.
+struct HeldInput: Sendable {
+    var target: HoldTarget
+    var command: ParsedCommand
+    var mapper: CoordinateMapper
+
+    var isMouse: Bool { if case .mouse = target { true } else { false } }
+    var name: String {
+        switch target {
+        case .mouse(let b): "mouse \(b.rawValue)"
+        case .key(.named(let n)): n.rawValue
+        case .key(.character(let c)): String(c)
+        }
+    }
+}
+
+/// How a wait for the user's approval ended.
+private enum ConfirmAnswer {
+    case approved, declined
+    /// Stopped, taken over, or the held input could not be restored: the turn has ended.
+    case ended
+
+    func receiptOutcome(turn t: TurnState) -> ReceiptOutcome {
+        switch self {
+        case .approved: .ok
+        case .declined: .blocked(reason: "declined by the user")
+        case .ended where t.abort == .holdReleased:
+            .failed(reason: "not run: what you held was released while waiting for the user")
+        case .ended: .interrupted
+        }
+    }
+}
+
 private enum UserReply: Sendable {
-    case answer(String)
-    case confirmed(Bool)
+    case answer(String, AnswerSource)
+    case confirmed(Bool, AnswerSource)
     case stop
 }
 
@@ -1376,6 +1829,10 @@ private final class TurnState {
     enum Abort: Hashable {
         case userInterrupt(UserInterrupt.Kind)
         case stale, blocked, declined, question, stopped
+        /// The actor's stream went quiet (`firstByteTimeoutMs`, `streamIdleTimeoutMs`).
+        case stalled
+        /// What the agent held was let go while it waited for the user; the model re-plans.
+        case holdReleased
     }
 
     let number: Int
@@ -1406,6 +1863,26 @@ private final class TurnState {
         self.number = number
         self.items = items
         self.sentFrame = sentFrame
+    }
+}
+
+/// When the actor's stream last sent anything (nil: nothing yet), and the provider's last
+/// backoff before a resend. Written by the reader, read by the stream watchdog.
+private final class StreamPulse: Sendable {
+    private struct State {
+        var last: MonotonicInstant?
+        var resentAt: MonotonicInstant?
+        var retryError: ModelError?
+    }
+    private let state = Mutex(State())
+    var last: MonotonicInstant? { state.withLock { $0.last } }
+    /// When the request goes out again after the newest backoff.
+    var resentAt: MonotonicInstant? { state.withLock { $0.resentAt } }
+    /// Why the provider backed off last.
+    var lastRetryError: ModelError? { state.withLock { $0.retryError } }
+    func beat(_ at: MonotonicInstant) { state.withLock { $0.last = at } }
+    func backoff(until: MonotonicInstant, error: ModelError) {
+        state.withLock { $0.resentAt = until; $0.retryError = error }
     }
 }
 

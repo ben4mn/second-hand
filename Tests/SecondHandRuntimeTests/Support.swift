@@ -7,6 +7,7 @@ import SecondHandProviders
 import SecondHandSafety
 import SecondHandSafety
 import SecondHandTesting
+import Testing
 @testable import SecondHandRuntime
 
 /// Records lifecycle hook calls, in order.
@@ -121,6 +122,8 @@ final class FakeEnvironment: SessionEnvironment, @unchecked Sendable {
     /// Replaces the scripted session of a role.
     var overrides: [ModelRole: any ModelSession] = [:]
     var makeDelay: Duration = .zero
+    /// Runs at the start of `startCapture`.
+    var beforeCaptureStart: (@Sendable () async -> Void)?
     var actorStartError: (any Error)?
     private let lock = NSLock()
     private var _makeCount = 0
@@ -165,7 +168,10 @@ final class FakeEnvironment: SessionEnvironment, @unchecked Sendable {
         return SessionComponents(
             frames: frames, executor: executor, overlay: overlay, context: nil, safety: policy, audit: audit, sessions: sessions,
             lifecycle: ComponentLifecycle(
-                startCapture: hook("startCapture"),
+                startCapture: { [before = beforeCaptureStart, start = hook("startCapture")] in
+                    await before?()
+                    try await start()
+                },
                 releaseInput: {
                     await log.add("releaseInput")
                     if let h = executor as? HoldingHands { await h.releaseAll() }
@@ -198,6 +204,59 @@ final class FailingSession: ModelSession, @unchecked Sendable {
     func send(_ input: TurnInput) async throws { throw error }
     func interrupt() async {}
     func close() async { closed = true; cont.finish() }
+}
+
+/// Lets `expected` callers through only once all of them have arrived (or after a long
+/// backstop, for a test that is going to fail). `together` says whether they did.
+actor StartBarrier {
+    let expected: Int
+    private var arrived = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var gaveUp = false
+    private(set) var together = false
+
+    init(expected: Int) { self.expected = expected }
+
+    func arrive() async {
+        arrived += 1
+        if arrived == expected {
+            together = !gaveUp // one after another, the earlier ones gave up waiting
+            for w in waiters { w.resume() }
+            waiters = []
+            return
+        }
+        let backstop = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            await self?.giveUp()
+        }
+        await withCheckedContinuation { waiters.append($0) }
+        backstop.cancel()
+    }
+
+    private func giveUp() {
+        gaveUp = true
+        for w in waiters { w.resume() }
+        waiters = []
+    }
+}
+
+/// A session whose `start` first waits at `gate` (to prove starts run together).
+final class GatedStartSession: ModelSession, @unchecked Sendable {
+    let inner: any ModelSession
+    let gate: @Sendable () async -> Void
+    init(_ inner: any ModelSession, gate: @escaping @Sendable () async -> Void) {
+        self.inner = inner
+        self.gate = gate
+    }
+    var capabilities: ProviderCapabilities { inner.capabilities }
+    var events: AsyncStream<ModelEvent> { inner.events }
+    func start(_ config: SessionConfig) async throws {
+        await gate()
+        try await inner.start(config)
+    }
+    func send(_ input: TurnInput) async throws { try await inner.send(input) }
+    func interrupt() async { await inner.interrupt() }
+    func close() async { await inner.close() }
 }
 
 /// A model that says `opening` once, then never replies, never ends a turn and ignores
@@ -311,4 +370,23 @@ extension SessionEvent {
     var isFinished: Bool { if case .finished = self { true } else { false } }
     var isPaused: Bool { if case .paused = self { true } else { false } }
     var isPrompt: Bool { if case .prompt = self { true } else { false } }
+}
+
+extension AgentLoop {
+    /// Approves or declines the confirmation pending now, by its id.
+    func confirmPending(_ approved: Bool, source: AnswerSource = .programmatic) async {
+        guard let id = pendingPromptID else { Issue.record("no prompt is pending"); return }
+        confirm(id: id, approved: approved, source: source)
+    }
+
+    /// Answers the question pending now, by its id.
+    func answerPending(_ text: String, source: AnswerSource = .programmatic) async {
+        guard let id = pendingPromptID else { Issue.record("no prompt is pending"); return }
+        answer(id: id, text: text, source: source)
+    }
+}
+
+extension SessionEvent {
+    /// The prompt request (prompt and id) of this event, if it is one.
+    var promptRequest: PromptRequest? { if case .promptRequest(let r) = self { r } else { nil } }
 }

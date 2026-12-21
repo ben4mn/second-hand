@@ -4,6 +4,7 @@ import SecondHandAgent
 import SecondHandCore
 import SecondHandProtocol
 import SecondHandSafety
+import Testing
 
 // Virtual-time fakes for the agent loop. Every wait (model streaming, executor work,
 // screen animation, settle detection, the loop's own sleeps) goes through one
@@ -530,6 +531,13 @@ extension AgentSettings {
         s.sessionID = "test"
         return s
     }
+
+    /// `testing`, with the planner asked (and waited for) before the first turn.
+    static var testingPlanFirst: AgentSettings {
+        var s = testing
+        s.planFirst = true
+        return s
+    }
 }
 
 /// Polls `condition` (real time) until it holds or `seconds` pass.
@@ -540,4 +548,18 @@ func eventually(_ seconds: Double = 25, _ condition: @escaping () async -> Bool)
         try? await Task.sleep(nanoseconds: 2_000_000)
     }
     return await condition()
+}
+
+extension AgentLoop {
+    /// Approves or declines the confirmation pending now, by its id.
+    func confirmPending(_ approved: Bool, source: AnswerSource = .programmatic) async {
+        guard let id = pendingPromptID else { Issue.record("no prompt is pending"); return }
+        confirm(id: id, approved: approved, source: source)
+    }
+
+    /// Answers the question pending now, by its id.
+    func answerPending(_ text: String, source: AnswerSource = .programmatic) async {
+        guard let id = pendingPromptID else { Issue.record("no prompt is pending"); return }
+        answer(id: id, text: text, source: source)
+    }
 }

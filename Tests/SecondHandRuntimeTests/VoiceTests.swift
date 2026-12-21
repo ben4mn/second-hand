@@ -342,6 +342,8 @@ func aStableDraftPlansAheadInAWarmSessionAndTheCommitReusesIt() async throws {
     await c.startListening()
     await deliver([.speechStarted, .stableDraft("open TextEdit and type hello")], to: source, c)
     #expect(await eventually { await planner.sentInputs.count == 1 }, "planned while the user still talks")
+    // The run uses a plan that is ready when it starts (it never waits for one by default).
+    #expect(await eventually { await planner.turnFinishedAt.count == 1 })
     #expect(await env.recording?.records.isEmpty == true, "no input before the utterance is committed")
     #expect(env.makeCount == 1)
 

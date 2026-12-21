@@ -41,6 +41,32 @@ import Testing
     #expect(try CLIParser.parse(["run", "--setup", "x", "--", "--weird task"]) == .run(RunArguments(task: "--weird task", setup: "x")))
 }
 
+@Test func planFirstReachesTheLoop() throws {
+    guard case .run(let r) = try CLIParser.parse(["run", "x", "--setup", "s", "--plan-first"]) else { Issue.record("expected run"); return }
+    #expect(r.planFirst)
+    #expect(CLIRunner.agentSettings(r).planFirst)
+    #expect(!CLIRunner.agentSettings(RunArguments(task: "x", setup: "s")).planFirst, "the actor starts at once by default")
+    #expect(CLIParser.usage.contains("--plan-first"))
+}
+
+@Test func verifyDoneMapsOntoTheTwoSettings() throws {
+    func settings(_ v: String?) throws -> AgentSettings {
+        var args = ["run", "x", "--setup", "s"]
+        if let v { args += ["--verify-done", v] }
+        guard case .run(let r) = try CLIParser.parse(args) else { throw CLIUsageError("expected run") }
+        return CLIRunner.agentSettings(r)
+    }
+    let byDefault = try settings(nil)
+    #expect(byDefault.verifyDone && !byDefault.verifyDoneOnlyWhenUnseen, "the default does not change")
+    let always = try settings("always")
+    #expect(always.verifyDone && !always.verifyDoneOnlyWhenUnseen)
+    let unseen = try settings("unseen")
+    #expect(unseen.verifyDone && unseen.verifyDoneOnlyWhenUnseen)
+    #expect(try !settings("never").verifyDone)
+    #expect(throws: CLIUsageError.self) { try CLIParser.parse(["run", "x", "--setup", "s", "--verify-done", "sometimes"]) }
+    #expect(CLIParser.usage.contains("--verify-done always|unseen|never"))
+}
+
 @Test func autoDenyConfirmsOverridesATerminal() throws {
     guard case .run(let r) = try CLIParser.parse(["run", "x", "--setup", "s", "--auto-deny-confirms"]) else { Issue.record("expected run"); return }
     #expect(r.onConfirm == .deny)
@@ -124,6 +150,14 @@ func cliRunDoneExitsZeroAndWritesLatency() async throws {
     #expect(meta?["setup"] == "fast")
     #expect(meta?["exitCode"] == "0")
     #expect(meta?["mode"] == "streaming")
+    // The whole task, not only the turn.
+    let task = try #require(json?["task"] as? [String: Double])
+    for key in ["startupMs", "firstActionMs", "teardownMs", "totalMs"] { #expect(task[key] != nil, "missing \(key)") }
+    #expect(task["planMs"] == nil, "no planner, no plan stage")
+    let total = try #require(task["totalMs"]), first = try #require(task["firstActionMs"]), startup = try #require(task["startupMs"])
+    #expect(startup <= first && first <= total)
+    let summary = try #require(json?["summary"] as? [String: Any])
+    #expect(summary["frameToFirstCommand"] != nil && summary["taskTotal"] != nil, "old fields stay, new stages are added")
 }
 
 @Test(.timeLimit(.minutes(3)))
@@ -278,6 +312,11 @@ func cliClassicAndMaxTurnsReachTheLoop() {
     #expect(s[.actor]?.config.systemPrompt.isEmpty == false)
     let withPlanner = try LiveEnvironment.roleSessions(for: ModelSetup(actor: TestCatalog.fast, planner: TestCatalog.slow), factory: cfg.sessionFactory)
     #expect(withPlanner[.planner]?.config.modelID == "slow")
+    // A live task's sessions share one HTTP client per provider host.
+    let factory = cfg.sessionFactory
+    _ = try LiveEnvironment.roleSessions(for: ModelSetup(actor: TestCatalog.fast, planner: TestCatalog.slow), factory: factory)
+    #expect(factory.connections?.hosts == ["https://api.anthropic.com:443"])
+    #expect(cfg.sessionFactory.connections !== factory.connections, "each task gets its own")
 }
 
 @Test func jsonLinesAuditWritesPrivateFile() async throws {

@@ -120,6 +120,7 @@ public final class InputArbiter: @unchecked Sendable {
     private var userKeys: [Int64: MonotonicInstant] = [:]
     private var userButtons: [Int64: MonotonicInstant] = [:]
     private var userModifiers: MonotonicInstant?
+    private var lastUser: MonotonicInstant?
     private var handler: (@Sendable (UserInterrupt) -> Void)?
 
     public init(configuration: ArbiterConfiguration = ArbiterConfiguration()) {
@@ -135,6 +136,8 @@ public final class InputArbiter: @unchecked Sendable {
     public var generation: UInt64 { lock.withLock { gen } }
     public var isLatched: Bool { lock.withLock { latched } }
     public var isEngaged: Bool { lock.withLock { engaged } }
+    /// When the newest real user input arrived (any kind, ups included); nil before any.
+    public var lastUserInputAt: MonotonicInstant? { lock.withLock { lastUser } }
 
     /// The agent is in control: user input now interrupts.
     public func engage() { lock.withLock { engaged = true } }
@@ -186,6 +189,7 @@ public final class InputArbiter: @unchecked Sendable {
             userKeys[e.keyCode] = e.at
             if e.keyCode == Int64(KeyCodes.escape), !e.isAutorepeat {
                 if let last = lastEscape, e.at.seconds(since: last) <= configuration.doubleEscapeWindow {
+                    lastUser = e.at
                     lastEscape = nil
                     gen &+= 1
                     if engaged { latched = true }
@@ -206,6 +210,7 @@ public final class InputArbiter: @unchecked Sendable {
         case .other:
             return (.ignored, nil)
         }
+        lastUser = e.at
         guard emits, engaged, !latched else { return (.user(kind), nil) }
         latched = true
         gen &+= 1

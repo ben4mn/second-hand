@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import SecondHandCore
 import SecondHandProtocol
 
@@ -106,23 +107,42 @@ enum HTTPErrorMapper {
 
 /// Opens streaming HTTP requests with retry and backoff. Only failures before the
 /// response body starts are retried; once a stream is open, errors go to the caller.
+/// Copies share one `URLSession` (and its connections).
 struct StreamingHTTPClient: Sendable {
-    let session: URLSession
     let environment: ProviderEnvironment
+    private let connection: Connection
+    private let warmed = Once()
 
     init(environment: ProviderEnvironment) {
         self.environment = environment
-        session = URLSession(configuration: environment.configuration)
+        connection = Connection(configuration: environment.configuration)
     }
 
-    /// Opens `request` and returns the body stream of a 2xx response.
-    /// Throws `ModelError` (never a raw error).
-    func open(_ request: URLRequest, secrets: [String]) async throws -> URLSession.AsyncBytes {
+    /// The `URLSession` requests go out on now.
+    var session: URLSession { connection.current }
+
+    /// Drops `failed` (a connection that stalled or timed out) for a fresh `URLSession`, so
+    /// the resend and every session sharing this client do not reuse a half-open
+    /// connection. Nothing happens if it was replaced already.
+    func replace(_ failed: URLSession) { connection.replace(failed) }
+
+    /// Network errors that suggest the connection itself is broken.
+    static func suggestsDeadConnection(_ e: URLError) -> Bool {
+        [.timedOut, .networkConnectionLost].contains(e.code)
+    }
+
+    /// Opens `request` and returns the body stream of a 2xx response. `onRetry` hears of
+    /// each backoff before it starts. Throws `ModelError` (never a raw error); a final
+    /// failure keeps the server's `retry-after`.
+    func open(_ request: URLRequest, secrets: [String], trace: RequestTrace? = nil,
+              onRetry: @Sendable (ModelError, Double) async -> Void = { _, _ in }) async throws -> URLSession.AsyncBytes {
         var attempt = 0
         while true {
             try checkCancelled()
             let failure: ModelError
             var retryAfter: Double?
+            let session = self.session
+            trace?.sent(on: session)
             do {
                 let (bytes, response) = try await session.bytes(for: request)
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -140,22 +160,28 @@ struct StreamingHTTPClient: Sendable {
                 throw e
             } catch let e as URLError {
                 failure = HTTPErrorMapper.error(e, secrets: secrets)
+                if Self.suggestsDeadConnection(e) { replace(session) } // the retry goes out on a fresh connection
             } catch is CancellationError {
                 throw ModelError(kind: .cancelled, message: "Cancelled")
             } catch {
                 failure = ModelError(kind: .network, message: Redactor.redact("\(error)", secrets: secrets))
             }
             if failure.kind == .cancelled || Task.isCancelled { throw ModelError(kind: .cancelled, message: "Cancelled") }
-            guard failure.retryable, attempt < environment.retry.maxRetries else { throw failure }
+            var failed = failure
+            failed.retryAfter = retryAfter
+            guard failure.retryable, attempt < environment.retry.maxRetries else { throw failed }
             let wait = environment.retry.delay(attempt: attempt, retryAfter: retryAfter)
             Log.providers.info("retrying after \(failure.kind.rawValue, privacy: .public), attempt \(attempt + 1, privacy: .public), wait \(wait, privacy: .public)s")
+            await onRetry(failed, wait)
             do { try await environment.sleep(wait) } catch { throw ModelError(kind: .cancelled, message: "Cancelled") }
             attempt += 1
         }
     }
 
-    /// Fire-and-forget HEAD to warm DNS, TLS and the HTTP/2 connection.
+    /// Fire-and-forget HEAD to warm DNS, TLS and the HTTP/2 connection. Once per client:
+    /// sessions that share it share the warm connection.
     func prewarm(_ url: URL) {
+        guard warmed.claim() else { return }
         var r = URLRequest(url: url)
         r.httpMethod = "HEAD"
         r.timeoutInterval = 10
@@ -165,5 +191,79 @@ struct StreamingHTTPClient: Sendable {
 
     private func checkCancelled() throws {
         if Task.isCancelled { throw ModelError(kind: .cancelled, message: "Cancelled") }
+    }
+}
+
+/// The `URLSession` of one client, replaced when its connection fails.
+private final class Connection: Sendable {
+    private let configuration: URLSessionConfiguration
+    private let session: Mutex<URLSession>
+
+    init(configuration: URLSessionConfiguration) {
+        self.configuration = configuration
+        session = Mutex(URLSession(configuration: configuration))
+    }
+
+    var current: URLSession { session.withLock { $0 } }
+
+    func replace(_ failed: URLSession) {
+        let old: URLSession? = session.withLock { s in
+            guard s === failed else { return nil }
+            s = URLSession(configuration: configuration)
+            return failed
+        }
+        old?.finishTasksAndInvalidate() // requests still on it finish; nothing new goes out on it
+        if old != nil { Log.providers.info("replaced a stalled connection") }
+    }
+}
+
+/// What one request is doing, for the session that sent it: the `URLSession` it went out
+/// on and when it last made progress.
+final class RequestTrace: Sendable {
+    private let state = Mutex<(session: URLSession?, lastProgress: ContinuousClock.Instant)>((nil, .now))
+    func sent(on session: URLSession) { state.withLock { $0 = (session, .now) } }
+    func progressed() { state.withLock { $0.lastProgress = .now } }
+    /// The `URLSession` of a request that has made no progress for `seconds`.
+    func stalledSession(after seconds: Double) -> URLSession? {
+        state.withLock { s in
+            guard let session = s.session, ContinuousClock.now - s.lastProgress >= .milliseconds(Int(seconds * 1000)) else { return nil }
+            return session
+        }
+    }
+}
+
+/// True for the first caller only.
+private final class Once: Sendable {
+    private let done = Mutex(false)
+    func claim() -> Bool { done.withLock { d in defer { d = true }; return !d } }
+}
+
+/// The HTTP clients of one task's model sessions: one `URLSession` per provider host, so
+/// the actor, planner, watcher and safety sessions on a host share one HTTP/2 connection
+/// (instead of one TLS connection each) and open it once. Get one from
+/// `ProviderSessionFactory.sharingConnections()`.
+public final class ProviderConnections: Sendable {
+    private let clients = Mutex<[String: StreamingHTTPClient]>([:])
+
+    public init() {}
+
+    /// The shared client for `url`'s host, made with `environment` on first use.
+    func client(for url: URL?, environment: ProviderEnvironment) -> StreamingHTTPClient {
+        guard let url, let key = Self.key(url) else { return StreamingHTTPClient(environment: environment) }
+        return clients.withLock { c in
+            if let existing = c[key] { return existing }
+            let made = StreamingHTTPClient(environment: environment)
+            c[key] = made
+            return made
+        }
+    }
+
+    /// The hosts with a shared client, as `scheme://host:port`, sorted.
+    public var hosts: [String] { clients.withLock { $0.keys.sorted() } }
+
+    static func key(_ url: URL) -> String? {
+        guard let scheme = url.scheme?.lowercased(), let host = url.host()?.lowercased() else { return nil }
+        let port = url.port ?? (scheme == "https" ? 443 : scheme == "http" ? 80 : -1)
+        return "\(scheme)://\(host):\(port)"
     }
 }

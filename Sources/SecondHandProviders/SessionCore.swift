@@ -80,6 +80,9 @@ public struct SessionOptions: Hashable, Sendable {
     public var imageResize: ImageResizeRule?
     /// The catalog's `turnReminder`; sent with actor turns on chat-completions servers.
     public var turnReminder: String?
+    /// An interrupt of a request that has made no progress for this long counts as a
+    /// stall: its connection is replaced for every session sharing it.
+    public var staleConnectionSeconds: Double = 15
 
     public init(maxHistoryImages: Int = 2, maxHistoryTurns: Int = 30, promptCaching: Bool = true,
                 defaultMaxOutputTokens: Int = 4096, classifierMaxOutputTokens: Int = 1024,
@@ -106,7 +109,7 @@ actor SessionCore {
     nonisolated let events: AsyncStream<ModelEvent>
     private let continuation: AsyncStream<ModelEvent>.Continuation
     private let wire: any WireAdapter
-    private let http: StreamingHTTPClient
+    nonisolated let http: StreamingHTTPClient
     private let keys: any APIKeyResolver
     let options: SessionOptions
 
@@ -121,12 +124,16 @@ actor SessionCore {
     private var usage = TokenUsage()
     private var stopReason: StopReason?
     private var currentInput: TurnInput?
+    /// The request of the open turn.
+    private var trace: RequestTrace?
 
-    init(wire: any WireAdapter, keys: any APIKeyResolver, environment: ProviderEnvironment, options: SessionOptions) {
+    /// With `connections`, the session uses the task's shared client for its host.
+    init(wire: any WireAdapter, keys: any APIKeyResolver, environment: ProviderEnvironment, options: SessionOptions,
+         connections: ProviderConnections? = nil) {
         self.wire = wire
         self.keys = keys
         self.options = options
-        http = StreamingHTTPClient(environment: environment)
+        http = connections?.client(for: wire.prewarmURL, environment: environment) ?? StreamingHTTPClient(environment: environment)
         (events, continuation) = AsyncStream.makeStream()
     }
 
@@ -166,11 +173,16 @@ actor SessionCore {
         stopReason = nil
         currentInput = input
         let id = turnID
-        turnTask = Task { await self.run(id: id, request: request) }
+        let trace = RequestTrace()
+        self.trace = trace
+        turnTask = Task { await self.run(id: id, request: request, trace: trace) }
     }
 
     func interrupt() {
         guard turnOpen else { return }
+        // A request silent for this long is likely on a half-open connection (the agent's
+        // stall limits are longer): do not let the resend or the other roles reuse it.
+        if let stalled = trace?.stalledSession(after: options.staleConnectionSeconds) { http.replace(stalled) }
         turnTask?.cancel()
         finish(id: turnID, reason: .interrupted)
     }
@@ -183,14 +195,18 @@ actor SessionCore {
 
     // MARK: Turn
 
-    private func run(id: Int, request: URLRequest) async {
+    private func run(id: Int, request: URLRequest, trace: RequestTrace) async {
         do {
-            let bytes = try await http.open(request, secrets: secrets)
+            let bytes = try await http.open(request, secrets: secrets, trace: trace) { [weak self] error, wait in
+                await self?.retrying(id: id, error, after: wait)
+            }
+            trace.progressed()
             var parser = SSEParser()
             var decoder = wire.makeDecoder()
             var done = false
             for try await b in bytes {
                 guard let e = parser.push(b) else { continue }
+                trace.progressed()
                 if apply(decoder.decode(e), id: id) { done = true; break }
             }
             if !done {
@@ -203,12 +219,21 @@ actor SessionCore {
             finish(id: id, reason: .interrupted)
         } catch let e as URLError {
             let err = HTTPErrorMapper.error(e, secrets: secrets)
+            if StreamingHTTPClient.suggestsDeadConnection(e), let s = trace.stalledSession(after: 0) { http.replace(s) }
             if err.kind == .cancelled || Task.isCancelled { finish(id: id, reason: .interrupted) } else { fail(id: id, err) }
         } catch {
             if Task.isCancelled { finish(id: id, reason: .interrupted) } else {
                 fail(id: id, ModelError(kind: .network, message: Redactor.redact("\(error)", secrets: secrets)))
             }
         }
+    }
+
+    /// The request is sent again after a backoff: tell the consumer (it is not output).
+    private func retrying(id: Int, _ error: ModelError, after seconds: Double) {
+        guard turnOpen, id == turnID else { return }
+        let safe = ModelError(kind: error.kind, message: Redactor.redact(error.message, secrets: secrets), retryable: error.retryable,
+                              retryAfter: error.retryAfter)
+        continuation.yield(.retrying(safe, afterSeconds: seconds))
     }
 
     /// Applies decoded events. Returns true when the turn is over.
@@ -253,7 +278,8 @@ actor SessionCore {
 
     private func fail(id: Int, _ error: ModelError) {
         guard turnOpen, id == turnID else { return }
-        let safe = ModelError(kind: error.kind, message: Redactor.redact(error.message, secrets: secrets), retryable: error.retryable)
+        let safe = ModelError(kind: error.kind, message: Redactor.redact(error.message, secrets: secrets), retryable: error.retryable,
+                              retryAfter: error.retryAfter)
         continuation.yield(.error(safe))
         finish(id: id, reason: .error)
     }
@@ -262,6 +288,7 @@ actor SessionCore {
         guard turnOpen, id == turnID else { return }
         turnOpen = false
         turnTask = nil
+        trace = nil
         if reason != .error, let input = currentInput, let config, config.role == .actor || config.role == .planner {
             remember(input, output: output.isEmpty ? (reason == .interrupted ? "(interrupted before any output)" : "(no output)") : output)
         }

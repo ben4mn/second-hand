@@ -41,13 +41,36 @@ error).
   errors are retried before the stream starts: exponential backoff from 0.5 s,
   capped at 8 s, honoring `retry-after`, up to 3 retries. A stream that fails after
   it started ends the turn with a retryable `ModelError`; the agent loop decides
-  whether to resend.
+  whether to resend. Each backoff is announced as `ModelEvent.retrying(error,
+  afterSeconds:)`, and a final failure keeps the server's `retry-after`
+  (`ModelError.retryAfter`). The loop cancels an actor turn whose stream sends nothing
+  within `firstByteTimeoutMs` (20 s; 120 s, `localFirstByteTimeoutMs`, for a loopback
+  server, `ProviderCapabilities.isLocal`, where a cold model load takes long) of the
+  request going out, or nothing for `streamIdleTimeoutMs` (30 s) after its first event,
+  instead of waiting for `URLSession`'s 60 s request timeout. The client's backoff is not
+  counted: the clock starts again when the request is resent. If the request had failed
+  before (a 429), the turn fails with that error rather than a bare timeout. Nothing ran
+  yet: the same input is resent (`maxTurnRetries`), after at least the server's
+  `retry-after`. Input ran: the loop pauses with the error.
 - **Interrupt.** `interrupt()` cancels the HTTP task and emits
   `turnFinished(.interrupted)` at once; the partial reply stays in history.
-- **Connections.** One ephemeral `URLSession` per client (HTTP/2 reuse). `start`
-  sends a HEAD to the API host to open the connection early (`prewarm`).
+- **Connections.** Ephemeral `URLSession`s (HTTP/2 reuse). A factory from
+  `sharingConnections()` (the runtime makes one per task) gives every session it builds
+  for one host the same client, so the actor, planner, watcher and safety sessions share
+  one connection instead of opening up to four. `start` sends a HEAD to the API host to
+  open the connection early (`prewarm`), once per client. Without sharing each session
+  has its own `URLSession`, as before. A shared connection must not become a shared
+  failure: when a request times out or loses its connection, or is interrupted after
+  making no progress for `staleConnectionSeconds` (15 s; the agent's stall limits are
+  longer), the client's `URLSession` is replaced (the old one finishes its requests and
+  takes no new ones), so the resend and every other role on that host start a fresh
+  connection.
 - **Keys.** Read from the Keychain by account (`KeychainKeyResolver`) at `start`,
-  kept in memory only for the session. Keys are never logged; every error message
+  kept in memory only for the session. The runtime's factory for a task wraps its
+  resolver in `OnceKeyResolver`, which keeps a key after its first read. The key check
+  reads each provider's key once, one after another, before the role sessions start
+  together, so those starts find it there and read no Keychain. (Two first reads in
+  flight at the same time are not merged.) Keys are never logged; every error message
   passes through `Redactor` (the key itself plus `sk-…`, `AIza…`, bearer tokens and
   key headers become `[redacted]`).
 - **Coordinates.** `ProviderSessionFactory` sets each session's coordinate space and
@@ -84,12 +107,17 @@ the actor's turn to end.
 
 - **Watcher**: verifies `done` from a fresh frame (YES/NO; NO adds a note and the task
   continues, at most `maxDoneRejections` times), and classifies stalls after
-  `stallTurns` turns without input (PROGRESSING / STUCK / BLOCKED).
+  `stallTurns` turns without a screen change (PROGRESSING / STUCK / BLOCKED). With
+  `verifyDoneOnlyWhenUnseen` (off by default) the check of `done` is skipped when that
+  turn ran no input, the screen still shows the frame the actor saw, and no NO came since
+the last input.
 - **Safety**: reviews commands the local policy flags with `confirm`. It can BLOCK;
   it can only ALLOW without asking the user if `safetyModelMayAutoApprove` is on
   (off by default). Otherwise the user confirms.
-- **Planner** (optional): a first plan, and a new plan after
-  `failedTurnsBeforePlanning` (2) consecutive failed turns or a STUCK stall.
+- **Planner** (optional): a new plan after `failedTurnsBeforePlanning` (2) consecutive
+  failed turns or a STUCK stall. A first plan before turn 1 only with `planFirst` (off
+  by default, so the actor starts at once); a plan made ahead while the user talks is
+  used if it is finished when the task starts.
 
 Role calls have a timeout (`roleTimeoutMs`, 10 s) and never block the loop for
 longer.
@@ -99,7 +127,12 @@ longer.
 The executor reports user input. The loop aborts the turn, interrupts the model,
 releases everything held (`abortAll`) and pauses; `resume(note:)` continues with an
 `userInterrupted` note. Escape twice stops the task, also while waiting for a
-confirmation or an answer.
+confirmation or an answer. While the loop waits for the user Hands keeps watching. An
+answer given with the mouse or keyboard in the app's own UI (the HUD's Allow, Deny or
+answer field, or the CLI's terminal) clears the latch that input left, without stopping
+the watch, and the next command waits out the normal quiet period. A spoken or
+programmatic answer excuses nothing: input during the wait pauses the task. Input after
+any answer is a takeover, also before the next command starts.
 
 ### Readiness gate
 
@@ -111,10 +144,13 @@ and frame-to-first-command p50, grounding hits, basic failures).
 
 ### Latency
 
-`AgentLoop.latency` records six stages per turn into Core's `LatencyRecorder`:
+`AgentLoop.latency` records seven stages per turn into Core's `LatencyRecorder`:
 `captureToEncoded`, `sendToFirstToken`, `firstTokenToFirstCommand`,
-`commandToExecuted`, `actionToSettle`, `turnTotal`. `exportJSON(metadata:)` writes
-the per-stage summaries plus every sample with its command and turn.
+`commandToExecuted`, `actionToSettle`, `turnTotal`, `frameToFirstCommand`. Task stages
+cover what the turns leave out: `startup`, `plan`, `firstAction` (run requested → first
+input), `doneCheck`, `teardown`, `taskTotal` (docs/agent-loop.md). `exportJSON(metadata:)`
+writes the per-stage summaries plus every sample with its command and turn, and a
+`task` object with the task stages in milliseconds.
 
 ### Classic mode (the baseline)
 
@@ -164,13 +200,26 @@ confirmations were already answered. The app wires it:
 
 ```swift
 let gate = ExecutionGate(policy: DefaultSafetyPolicy())
+let lookups = ContextHandoff(provider: AXContextProvider())
 InputExecutor(..., gate: { command, context in
     switch gate.check(command, context: context) {
     case .block(let reason): .block(reason: reason)
     default: .allow
     }
-})
+}, contextProvider: lookups.provider, contextHandoff: lookups)
+// the loop gets lookups.agentProvider as its ActionContextProvider
 ```
+
+**One lookup per command where safe.** The loop looks up the element under each
+input command for its review; through `ContextHandoff` the gate reuses that lookup
+instead of a second one, but only for the same point, when it started at most 50 ms ago,
+no real user input arrived since (`InputArbiter.lastUserInputAt`), Hands posted nothing
+from 1 s before it started until the gate check (`InputExecutor.lastPostedAt`: the
+agent's own Tab can move focus to a password field a moment later), and no other check
+used it. In practice that is the first command of a turn; commands chained right after
+other input are looked up again. After a safety-model call or a confirmation the loop looks up again right
+before the command runs, so the gate never gets a lookup from before a wait. An executor
+without a handoff (the script runner) always looks up itself.
 
 **Audit log.** `AuditLog` appends one JSON line per input command (command, frame,
 policy verdict, target app/title/role, receipt, duration) to

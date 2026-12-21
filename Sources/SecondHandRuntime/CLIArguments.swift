@@ -11,6 +11,16 @@ public enum CLICommand: Hashable, Sendable {
     case help
 }
 
+/// When the watcher checks a `done` against the screen (`--verify-done`).
+public enum VerifyDone: String, Hashable, Sendable {
+    /// Every `done` (the default).
+    case always
+    /// Only after a turn that ran input or saw the screen change (`verifyDoneOnlyWhenUnseen`).
+    case unseen
+    /// Never: `done` is taken as given.
+    case never
+}
+
 /// What to do when the agent asks for a confirmation.
 public enum ConfirmAnswer: String, Hashable, Sendable {
     /// Decline every confirmation (the default when nobody is at a terminal).
@@ -27,6 +37,10 @@ public struct RunArguments: Hashable, Sendable {
     public var maxTurns: Int?
     public var timeoutSeconds: Double?
     public var classic = false
+    /// Ask the planner before the first turn and wait for its plan (`AgentSettings.planFirst`).
+    public var planFirst = false
+    /// Nil: the loop's default (`always`).
+    public var verifyDone: VerifyDone?
     public var latencyJSON: String?
     public var audit: String?
     public var baseURL: String?
@@ -82,7 +96,8 @@ public enum CLIParser {
     public static let usage = """
     Usage:
       secondhand run "<task>" --setup <preset|path.json> [--max-turns N] [--timeout seconds]
-                     [--classic] [--latency-json out.json] [--audit out.jsonl] [--base-url URL]
+                     [--classic] [--plan-first] [--verify-done always|unseen|never]
+                     [--latency-json out.json] [--audit out.jsonl] [--base-url URL]
                      [--run-anyway] [--no-overlay] [--on-confirm deny|approve|ask]
                      [--auto-deny-confirms] [--quiet]
       secondhand check-setup <preset|path.json> [--measure] [--base-url URL]
@@ -94,6 +109,10 @@ public enum CLIParser {
 
     Confirmations are asked on the terminal when there is one and denied when not;
     --auto-deny-confirms (same as --on-confirm deny) denies them without asking.
+
+    The actor starts at once; --plan-first asks the setup's planner for a plan first and
+    waits for it. The watcher checks every done against the screen; --verify-done unseen
+    skips the check when the last turn ran no input and the screen did not change.
 
     Exit codes (run): 0 done, 1 failed, 2 timeout, 3 stopped by user, 4 setup grade F.
 
@@ -159,6 +178,11 @@ public enum CLIParser {
                     guard let s = Double(v), s > 0, s.isFinite else { throw CLIUsageError("--timeout needs a positive number of seconds, got \(v)") }
                     run.timeoutSeconds = s
                 case "--classic": run.classic = true
+                case "--plan-first": run.planFirst = true
+                case "--verify-done":
+                    let v = try value(a, &rest)
+                    guard let d = VerifyDone(rawValue: v) else { throw CLIUsageError("--verify-done is always, unseen or never, got \(v)") }
+                    run.verifyDone = d
                 case "--latency-json": run.latencyJSON = try value(a, &rest)
                 case "--audit": run.audit = try value(a, &rest)
                 case "--base-url":

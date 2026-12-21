@@ -35,6 +35,7 @@ func stopEndsTheRunWhenNoModelEverReplies(_ phase: StopPhase) async throws {
     var settings = testAgentSettings()
     settings.verifyDone = true
     settings.planning = phase == .waitingOnPlanner ? .auto : .never
+    settings.planFirst = phase == .waitingOnPlanner
     settings.roleTimeoutMs = 600_000
     let session = Session(setup: TestCatalog.fastSetup, catalog: TestCatalog.catalog, environment: env, options: SessionOptions(agent: settings))
     let rec = EventRecorder(session)
@@ -90,4 +91,21 @@ func doubleEscapeDuringTheDoneCheckStops() async {
     #expect(await eventually { silent.sends == 1 })
     await hands.userTakesOver(.doubleEscape)
     #expect(await outcome == .stopped)
+}
+
+/// A model that hangs and ignores `interrupt` after a `hold`: the stall still ends the
+/// turn (after the grace) and nothing stays pressed.
+@Test(.timeLimit(.minutes(3)))
+func aStallOnAHungModelEndsTheTurnAndReleases() async throws {
+    let hands = HoldingHands()
+    let env = FakeEnvironment(turns: [], executor: hands)
+    env.overrides[.actor] = SilentSession(opening: "hold shift\n")
+    var settings = testAgentSettings()
+    settings.firstByteTimeoutMs = 300
+    settings.streamIdleTimeoutMs = 300
+    let session = makeSession(env, policy: .end, agent: settings)
+    _ = EventRecorder(session)
+    let outcome = await session.run(task: "x")
+    #expect(outcome == .failed("The model stopped sending for 0.3 s"))
+    #expect(await hands.held.isEmpty)
 }

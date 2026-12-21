@@ -50,11 +50,14 @@ public actor InputExecutor: ActionExecutor {
     private let locator: any PointerLocator
     private let gate: InputGate?
     private let contextProvider: (any ActionContextProvider)?
+    private let contextHandoff: ContextHandoff?
     private var monitor: InputMonitor?
 
     /// What Hands holds down right now.
     public private(set) var held = HeldState()
     private var pointer: CGPoint?
+    /// When Hands last posted an event (its own input), on `clock`.
+    public private(set) var lastPostedAt: MonotonicInstant?
     private var abortEpoch: UInt64 = 0
     private var isShutOff = false
     private var busy = false
@@ -68,6 +71,7 @@ public actor InputExecutor: ActionExecutor {
         pointer: any PointerLocator = SystemPointerLocator(),
         gate: InputGate? = nil,
         contextProvider: (any ActionContextProvider)? = nil,
+        contextHandoff: ContextHandoff? = nil,
         configuration: Configuration = Configuration()
     ) {
         self.sink = sink
@@ -77,6 +81,7 @@ public actor InputExecutor: ActionExecutor {
         self.locator = pointer
         self.gate = gate
         self.contextProvider = contextProvider
+        self.contextHandoff = contextHandoff
         self.configuration = configuration
         (userInterrupts, interruptContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(64))
         let cont = interruptContinuation
@@ -90,9 +95,11 @@ public actor InputExecutor: ActionExecutor {
     /// The real thing: posts to the HID stream, watches the user with an event tap,
     /// reads the system keyboard layout. Throws (never silently degrades) if
     /// Accessibility or Input Monitoring is missing or the tap cannot be created.
+    /// With `contextHandoff` the gate may reuse the agent's lookup for a command.
     public static func live(
         gate: InputGate? = nil,
         contextProvider: (any ActionContextProvider)? = nil,
+        contextHandoff: ContextHandoff? = nil,
         configuration: Configuration = Configuration(),
         arbiterConfiguration: ArbiterConfiguration = ArbiterConfiguration(),
         permissions: any HandsPermissionChecking = SystemHandsPermissions()
@@ -107,7 +114,8 @@ public actor InputExecutor: ActionExecutor {
         let monitor = InputMonitor(arbiter: arbiter)
         try monitor.start(permissions: permissions)
         let executor = InputExecutor(sink: SystemEventSink(), arbiter: arbiter, layouts: SystemKeyboardLayoutProvider(),
-                                     gate: gate, contextProvider: contextProvider, configuration: configuration)
+                                     gate: gate, contextProvider: contextProvider, contextHandoff: contextHandoff,
+                                     configuration: configuration)
         await executor.attach(monitor)
         return executor
     }
@@ -165,23 +173,37 @@ public actor InputExecutor: ActionExecutor {
         arbiter.resume()
     }
 
+    /// The agent is in control and waits for the user: real input from now on counts
+    /// (it latches and is reported), even before the next command. Nothing is released.
+    public func watchForUserInput() {
+        arbiter.engage()
+    }
+
+    /// Clears a latch the user's answer left (their click or keys in the app's own UI)
+    /// and keeps watching, so any input after the answer is a takeover. Unlike
+    /// `abortAll` it releases nothing and never stops watching.
+    public func clearLatch() {
+        arbiter.resume()
+        arbiter.engage()
+    }
+
     /// Releases every key and button Hands holds. Always leaves `held` empty, even if
     /// posting fails, and never waits on arbitration (it must run during an interrupt).
     public func releaseAll() async {
         let p = currentPointer()
         for b in held.buttons.reversed() {
             if let e = factory.mouse(EventFactory.type(b, .up), at: p, button: b, clickState: 1, flags: held.flags) {
-                _ = sink.post(e)
+                _ = send(e)
             }
             held.release(button: b)
         }
         for code in held.keys.reversed() {
-            if let e = factory.key(code, down: false, flags: held.flags) { _ = sink.post(e) }
+            if let e = factory.key(code, down: false, flags: held.flags) { _ = send(e) }
             held.release(key: code)
         }
         for m in held.modifiers.reversed() {
             held.release(modifier: m)
-            if let e = factory.modifier(m, flags: held.flags) { _ = sink.post(e) }
+            if let e = factory.modifier(m, flags: held.flags) { _ = send(e) }
         }
         held = HeldState()
     }
@@ -240,7 +262,12 @@ public actor InputExecutor: ActionExecutor {
 
         if let gate {
             let anchor = command.anchor.map { mapper.screenPoint($0) }
-            let context = await contextProvider?.context(at: anchor) ?? ActionContext()
+            let context: ActionContext
+            if let reused = contextHandoff?.take(at: anchor, userInputAt: arbiter.lastUserInputAt, agentInputAt: lastPostedAt) {
+                context = reused // the agent looked this up for this command just now
+            } else {
+                context = await (contextProvider ?? contextHandoff?.provider)?.context(at: anchor) ?? ActionContext()
+            }
             switch gate(parsed, context) {
             case .allow: break
             case .block(let reason): return .blocked(reason: reason)
@@ -295,7 +322,7 @@ public actor InputExecutor: ActionExecutor {
     private func post(_ event: CGEvent?, _ t: Token) throws {
         try checkpoint(t)
         guard let event else { throw HandsError.eventCreationFailed }
-        guard sink.post(event) else { throw HandsError.postFailed }
+        guard send(event) else { throw HandsError.postFailed }
     }
 
     private func pause(_ seconds: Double, _ t: Token) async throws {
@@ -305,6 +332,13 @@ public actor InputExecutor: ActionExecutor {
     }
 
     private func currentPointer() -> CGPoint { pointer ?? locator.current() }
+
+    /// Posts one synthetic event and notes when (`lastPostedAt`).
+    private func send(_ event: CGEvent) -> Bool {
+        guard sink.post(event) else { return false }
+        lastPostedAt = clock.now()
+        return true
+    }
 
     private func perform(_ command: Command, mapper: CoordinateMapper, token t: Token) async throws {
         switch command {
@@ -446,8 +480,8 @@ public actor InputExecutor: ActionExecutor {
                 guard let down = factory.unicode(s, down: true), let up = factory.unicode(s, down: false) else {
                     throw HandsError.eventCreationFailed
                 }
-                guard sink.post(down) else { throw HandsError.postFailed }
-                guard sink.post(up) else { throw HandsError.postFailed }
+                guard send(down) else { throw HandsError.postFailed }
+                guard send(up) else { throw HandsError.postFailed }
             case .key(let k):
                 let code = KeyCodes.code(for: k)
                 try keyDown(code, flags: held.flags, t)

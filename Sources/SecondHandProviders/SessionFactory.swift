@@ -28,14 +28,27 @@ public struct ProviderSessionFactory: Sendable {
     public var environment: ProviderEnvironment
     public var endpoints: ProviderEndpoints
     public var sessionOptions: SessionOptions
+    /// Shared HTTP clients (one per host) for the sessions this factory makes; nil: every
+    /// session gets its own `URLSession`.
+    public var connections: ProviderConnections?
 
     public init(catalog: ModelCatalog, keys: any APIKeyResolver = KeychainKeyResolver(), environment: ProviderEnvironment = ProviderEnvironment(),
-                endpoints: ProviderEndpoints = ProviderEndpoints(), sessionOptions: SessionOptions = SessionOptions()) {
+                endpoints: ProviderEndpoints = ProviderEndpoints(), sessionOptions: SessionOptions = SessionOptions(),
+                connections: ProviderConnections? = nil) {
         self.catalog = catalog
         self.keys = keys
         self.environment = environment
         self.endpoints = endpoints
         self.sessionOptions = sessionOptions
+        self.connections = connections
+    }
+
+    /// This factory with a fresh set of shared connections: the sessions it makes for one
+    /// task use one HTTP client per provider host, prewarmed once.
+    public func sharingConnections() -> ProviderSessionFactory {
+        var f = self
+        f.connections = ProviderConnections()
+        return f
     }
 
     /// Provider defaults: Anthropic and OpenAI click in picture pixels; Gemini models
@@ -49,8 +62,26 @@ public struct ProviderSessionFactory: Sendable {
         }
     }
 
+    /// The base URL sessions for `provider` talk to.
+    public func baseURL(for provider: ProviderKind) -> URL? {
+        switch provider {
+        case .anthropic: endpoints.anthropic.baseURL
+        case .openAI: endpoints.openAI.baseURL
+        case .gemini: endpoints.gemini.baseURL
+        case .openAICompatible: endpoints.openAICompatible?.baseURL
+        }
+    }
+
+    /// True for a loopback host (this machine): `localhost`, `127.x.x.x`, `::1`.
+    public static func isLoopback(_ url: URL?) -> Bool {
+        guard var host = url?.host()?.lowercased() else { return false }
+        if host.hasPrefix("[") && host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
+        return host == "localhost" || host == "::1" || host.hasPrefix("127.")
+    }
+
     public func capabilities(for choice: ModelChoice) -> ProviderCapabilities {
         var caps = Self.defaultCapabilities(choice.provider)
+        caps.isLocal = Self.isLoopback(baseURL(for: choice.provider))
         if let m = catalog.model(choice) {
             switch m.coordinateSpace {
             case .pixels: caps.preferredCoordinates = .pixels
@@ -79,16 +110,20 @@ public struct ProviderSessionFactory: Sendable {
         sessionOptions.imageResize = caps.modelImageResize
         switch choice.provider {
         case .anthropic:
-            return AnthropicSession(options: endpoints.anthropic, capabilities: caps, keys: keys, environment: environment, sessionOptions: sessionOptions)
+            return AnthropicSession(options: endpoints.anthropic, capabilities: caps, keys: keys, environment: environment, sessionOptions: sessionOptions,
+                                    connections: connections)
         case .openAI:
-            return OpenAIResponsesSession(options: endpoints.openAI, capabilities: caps, keys: keys, environment: environment, sessionOptions: sessionOptions)
+            return OpenAIResponsesSession(options: endpoints.openAI, capabilities: caps, keys: keys, environment: environment, sessionOptions: sessionOptions,
+                                          connections: connections)
         case .gemini:
-            return OpenAICompatibleSession(options: endpoints.gemini, capabilities: caps, keys: keys, environment: environment, sessionOptions: sessionOptions)
+            return OpenAICompatibleSession(options: endpoints.gemini, capabilities: caps, keys: keys, environment: environment, sessionOptions: sessionOptions,
+                                           connections: connections)
         case .openAICompatible:
             guard let opts = endpoints.openAICompatible else {
                 throw ModelError(kind: .invalidRequest, message: "Set a base URL for the OpenAI-compatible provider first")
             }
-            return OpenAICompatibleSession(options: opts, capabilities: caps, keys: keys, environment: environment, sessionOptions: sessionOptions)
+            return OpenAICompatibleSession(options: opts, capabilities: caps, keys: keys, environment: environment, sessionOptions: sessionOptions,
+                                           connections: connections)
         }
     }
 

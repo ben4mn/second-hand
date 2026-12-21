@@ -69,6 +69,7 @@ must say so (do not silently fall back).
 | Preset | Actor | Watcher / safety | Planner | Note |
 |---|---|---|---|---|
 | Anthropic Fast | `claude-sonnet-5-5` | `claude-haiku-5-5` | `claude-opus-5-5` | Default recommendation. |
+| Anthropic Instant | `claude-haiku-5-5` | `claude-haiku-5-5` | none | Untested: no task results yet, graded C ("untested"). |
 | Gemini Live | `gemini-4-live` | `gemini-3.5-flash-lite` | (actor) | Live API only (`liveOnly`); needs the live session, not built yet. |
 | OpenAI | `gpt-6.1-terra` | `gpt-6-luna` | `gpt-6.3-astra` | |
 | Budget | `gemini-3.5-flash-lite` for every role | | | Flagged "may be slow or inaccurate". |
@@ -201,7 +202,8 @@ dialog, drag, form, reaction or scroll. It was 0 of 10 before the reply-format
 reminder. On the 10 GB card the two models swap, so the watcher's check of `done`
 could miss its 10 s limit and leave a false `done` unverified. Local Budget is marked
 `weak` (C), because the larger Holo model failed most of the tasks. OpenAI, Gemini Live: no task results.
-Budget: weak → C. The Local models' own numbers are real
+Budget: weak → C. Anthropic Instant (Haiku for every role, no planner): no task
+results, actor not measured on the proving ground → C, untested. The Local models' own numbers are real
 (`docs/benchmarks/local-models-2026-12-14.json`: Holo-3.1 9B first command p50
 0.90 s, 100% grounding at 1280 px on the synthetic set; Holo-3.1 4B 0.57 s,
 97.5%), and a test checks that, but a synthetic grounding set does not show a model

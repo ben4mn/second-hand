@@ -1,6 +1,7 @@
 import Foundation
 import SecondHandAgent
 import SecondHandCore
+import SecondHandInput
 import SecondHandProtocol
 import SecondHandSafety
 import Synchronization
@@ -57,6 +58,12 @@ public actor Session {
     private var teardownDone = false
     /// A task was handed to the loop (a discarded warm session has no latency to report).
     private var ranTask = false
+    /// The last utterance voice reported, so an answer that repeats it counts as spoken.
+    private var lastUtterance: (text: String, at: ContinuousClock.Instant)?
+    /// When `run` was called (system clock), for the task stages.
+    private var requestedAt: MonotonicInstant?
+    /// Run requested → components up and the first frame ready.
+    private var startupNanoseconds: UInt64 = 0
 
     private enum StopCause { case user, timeout }
     private var stopCause: StopCause?
@@ -92,6 +99,8 @@ public actor Session {
     public func run(task: String, runAnyway: Bool = false, timeout: Duration? = nil) async -> SessionOutcome {
         guard !used else { return .failed("A session runs one task; create a new one") }
         used = true
+        let requested = MonotonicInstant.now()
+        requestedAt = requested
 
         var timer: Task<Void, Never>?
         if let timeout {
@@ -111,6 +120,7 @@ public actor Session {
         case .ready:
             break
         }
+        startupNanoseconds = Self.nanoseconds(from: requested, to: .now())
         let result = await runLoop(task: task, runAnyway: runAnyway)
         await teardown()
         return finish(result)
@@ -172,35 +182,37 @@ public actor Session {
         if let stopped = stoppedOutcome() { return .failed(stopped) }
 
         guard let actor = c.sessions[.actor] else { return .failed(.failed("The setup has no actor model")) }
-        for role in ModelRole.allCases {
-            guard let rs = c.sessions[role] else { continue }
-            do {
-                try await rs.session.start(rs.config)
-            } catch {
-                return .failed(.failed("Could not start the \(role.rawValue) model (\(rs.config.modelID)): \(Self.message(error))"))
-            }
-            if let stopped = stoppedOutcome() { return .failed(stopped) }
-        }
 
+        // The model sessions (key lookup, connection prewarm) start while capture starts and
+        // the first frame arrives. Failures are reported in the old order: a model first (in
+        // role order), then capture, then a missing first frame.
+        let modelsFailed = StartFlag()
+        let modelStarts = Task { [sessions = c.sessions] in await Self.start(sessions, failed: modelsFailed) }
+        var captureFailure: String?
+        var gotFrame = false
         do {
             try await c.lifecycle.startCapture()
+            gotFrame = await waitForFirstFrame(c.frames, unless: modelsFailed)
         } catch {
-            return .failed(.failed("Could not start screen capture: \(Self.message(error))"))
+            captureFailure = "Could not start screen capture: \(Self.message(error))"
         }
-        guard await waitForFirstFrame(c.frames) else {
-            if let stopped = stoppedOutcome() { return .failed(stopped) }
-            return .failed(.failed("No screen frames arrived. Check the Screen Recording permission."))
-        }
+        if let modelFailure = await modelStarts.value { return .failed(.failed(modelFailure)) }
         if let stopped = stoppedOutcome() { return .failed(stopped) }
+        if let captureFailure { return .failed(.failed(captureFailure)) }
+        guard gotFrame else { return .failed(.failed("No screen frames arrived. Check the Screen Recording permission.")) }
 
         let emit = self.emitter
         let hands = ObservingExecutor(inner: c.executor, emit: emit)
         self.hands = hands
         var roles: [ModelRole: any ModelSession] = [:]
         for (role, rs) in c.sessions where role != .actor { roles[role] = rs.session }
+        // The real Hands has an interrupt latch: keep it watching while the user answers.
+        let latch = (c.executor as? InputExecutor).map { input in
+            InterruptLatch(watch: { await input.watchForUserInput() }, clear: { await input.clearLatch() })
+        }
         let deps = AgentDependencies(frames: c.frames, executor: hands, overlay: ObservingOverlay(inner: c.overlay, emit: emit),
                                      model: actor.session, safety: c.safety, context: c.context, clock: c.clock,
-                                     roles: roles, audit: c.audit)
+                                     roles: roles, audit: c.audit, latch: latch)
         let loop = AgentLoop(dependencies: deps, settings: options.agent)
         self.loop = loop
         latency = loop.latency
@@ -213,7 +225,9 @@ public actor Session {
         guard let loop, let hands else { return .failed("The session is not ready") }
         ranTask = true
         emit(.started(task: task))
-        var result = await loop.run(task: task, readiness: warmReadiness ?? readiness(), runAnyway: runAnyway || warmRunAnyway)
+        latency?.record(LatencySample(stage: .startup, nanoseconds: startupNanoseconds))
+        var result = await loop.run(task: task, readiness: warmReadiness ?? readiness(), runAnyway: runAnyway || warmRunAnyway,
+                                    startupNanoseconds: startupNanoseconds)
         while true {
             if let stopped = stoppedOutcome() { return stopped }
             switch result {
@@ -270,12 +284,34 @@ public actor Session {
         }
     }
 
-    private func waitForFirstFrame(_ frames: any FrameSource) async -> Bool {
+    /// Starts every role's session at once. The first failure in role order, or nil.
+    private static func start(_ sessions: [ModelRole: RoleSession], failed: StartFlag) async -> String? {
+        let errors = await withTaskGroup(of: (ModelRole, String?).self) { group in
+            for (role, rs) in sessions {
+                group.addTask {
+                    do {
+                        try await rs.session.start(rs.config)
+                        return (role, nil)
+                    } catch {
+                        failed.set()
+                        return (role, "Could not start the \(role.rawValue) model (\(rs.config.modelID)): \(message(error))")
+                    }
+                }
+            }
+            var out: [ModelRole: String] = [:]
+            for await (role, e) in group { if let e { out[role] = e } }
+            return out
+        }
+        return ModelRole.allCases.lazy.compactMap { errors[$0] }.first
+    }
+
+    /// Waits for the first frame; gives up early on a stop or once a model failed to start.
+    private func waitForFirstFrame(_ frames: any FrameSource, unless failed: StartFlag) async -> Bool {
         let deadline = ContinuousClock.now + .milliseconds(options.firstFrameTimeoutMs)
         while ContinuousClock.now < deadline {
             if frames.latest() != nil { return true }
-            if stopCause != nil { return false }
-            try? await Task.sleep(for: .milliseconds(20))
+            if stopCause != nil || failed.value { return false }
+            try? await Task.sleep(for: .milliseconds(5))
         }
         return frames.latest() != nil
     }
@@ -329,14 +365,40 @@ public actor Session {
         w.resume(returning: .resume(note))
     }
 
-    /// Answers a pending confirmation.
+    /// Approves or declines the confirmation `id` (from `.promptRequest`). Ignored unless
+    /// that confirmation is the one pending. `source`: how the user answered. Pass
+    /// `.userInterface` from the HUD's buttons; only that kind excuses the mouse and
+    /// keyboard input during the wait (the click on Allow). Anything else, including the
+    /// default, treats such input as the user taking over.
+    public func confirm(id: PromptID, approved: Bool, source: AnswerSource = .programmatic) async {
+        await loop?.confirm(id: id, approved: approved, source: source)
+    }
+
+    /// Answers the question `id` (from `.promptRequest`). Ignored unless that question is
+    /// the one pending. `source` as for `confirm(id:approved:source:)`; a typed HUD answer
+    /// is `.userInterface`.
+    public func answer(id: PromptID, text: String, source: AnswerSource = .programmatic) async {
+        await loop?.answer(id: id, text: text, source: source)
+    }
+
+    /// Approves or declines whatever confirmation is pending, even one that replaced the
+    /// prompt the user saw. Counts as answered in the HUD (`.userInterface`).
+    @available(*, deprecated, message: "Pass the id from .promptRequest: confirm(id:approved:source:)")
     public func confirm(_ approved: Bool) async {
         await loop?.confirm(approved)
     }
 
-    /// Answers a pending `ask`.
+    /// Answers whatever question is pending. Voice answers questions this way
+    /// (`VoiceTarget`) right after the utterance ended (`noteVoice`): an answer that is that
+    /// utterance counts as spoken, so mouse or keyboard input during the wait is a
+    /// takeover. Any other answer came from the HUD (`.userInterface`).
+    @available(*, deprecated, message: "Pass the id from .promptRequest: answer(id:text:source:)")
     public func answer(_ text: String) async {
-        await loop?.answer(text)
+        guard let loop, let id = await loop.pendingPromptID else { return }
+        let said = lastUtterance
+        lastUtterance = nil
+        let spoken = said.map { $0.text == text.trimmingCharacters(in: .whitespacesAndNewlines) && ContinuousClock.now - $0.at < .seconds(2) } ?? false
+        await loop.answer(id: id, text: text, source: spoken ? .voice : .userInterface)
     }
 
     /// The agent loop's state (idle before the loop exists).
@@ -351,6 +413,7 @@ public actor Session {
     private func teardown() async {
         guard !teardownDone else { return }
         teardownDone = true
+        let start = MonotonicInstant.now()
         var issues: [String] = []
         if let c = components {
             let attempts: [String?] = [
@@ -372,7 +435,12 @@ public actor Session {
             if let i = await Self.attempt("audit", { try await c.lifecycle.closeAudit() }) { issues.append(i) }
         }
         await drain()
-        if let latency, ranTask { emit(.latency(latency.recorder.summaries())) }
+        if let latency, ranTask {
+            let end = MonotonicInstant.now()
+            latency.record(LatencySample(stage: .teardown, from: start, to: end))
+            if let requestedAt { latency.record(LatencySample(stage: .taskTotal, from: requestedAt, to: end)) }
+            emit(.latency(latency.recorder.summaries()))
+        }
         for f in forwarders { f.cancel() }
         forwarders = []
         await hands?.finish()
@@ -413,12 +481,17 @@ public actor Session {
                 case .turnStarted(let n): emit(.turnStarted(n))
                 case .thought(let t): emit(.thought(t))
                 case .say(let s): emit(.say(s))
-                case .question(let q): emit(.prompt(.question(q)))
-                case .confirmationNeeded(let r): emit(.prompt(.confirm(r)))
+                case .question(let q, let id):
+                    emit(.promptRequest(PromptRequest(id: id, prompt: .question(q))))
+                    emit(.prompt(.question(q)))
+                case .confirmationNeeded(let r, let id):
+                    emit(.promptRequest(PromptRequest(id: id, prompt: .confirm(r))))
+                    emit(.prompt(.confirm(r)))
                 case .receipt(let r): emit(.receipt(r))
                 case .warning(let w): emit(.warning(w))
                 case .plan(let p): emit(.plan(p))
                 case .watcher(let w): emit(.watcher(w))
+                case .activity(let a): emit(.activity(a.map(SessionActivity.init)))
                 case .turnFinished: emit(.latency(latency.recorder.summaries()))
                 }
             }
@@ -445,6 +518,10 @@ public actor Session {
         } catch {
             return "\(name): \(message(error))"
         }
+    }
+
+    private static func nanoseconds(from start: MonotonicInstant, to end: MonotonicInstant) -> UInt64 {
+        end.nanoseconds >= start.nanoseconds ? end.nanoseconds - start.nanoseconds : 0
     }
 
     static func message(_ error: any Error) -> String {
@@ -488,6 +565,9 @@ extension Session: VoiceTarget {
 
     public func noteVoice(_ event: VoiceEvent) async {
         guard used, outcome == nil, !event.isAudio else { return }
+        if case .utteranceEnded(let u) = event {
+            lastUtterance = (u.text.trimmingCharacters(in: .whitespacesAndNewlines), ContinuousClock.now)
+        }
         emit(.voice(event))
     }
 
@@ -498,6 +578,23 @@ extension Session: VoiceTarget {
         guard let live = inner as? any LiveModelSession, live.capabilities.liveAudioIn else { return nil }
         return live
     }
+}
+
+extension SessionActivity {
+    init(_ a: AgentActivity) {
+        switch a {
+        case .planning: self = .planning
+        case .checkingResult: self = .checkingResult
+        case .recovering: self = .recovering
+        }
+    }
+}
+
+/// Set once a model session failed to start.
+final class StartFlag: Sendable {
+    private let state = Mutex(false)
+    var value: Bool { state.withLock { $0 } }
+    func set() { state.withLock { $0 = true } }
 }
 
 /// Counts emitted events, so `drain` can tell when forwarding has gone quiet.

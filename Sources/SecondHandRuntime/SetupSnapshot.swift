@@ -26,14 +26,17 @@ public struct SetupSnapshot: Hashable, Sendable {
         providersNeedingKeys = settings.providersNeedingKeys(catalog: catalog)
         let presetName = preset?.name ?? "Custom"
         name = settings.roleOverrides.isEmpty ? presetName : "\(presetName) (custom)"
-        screenLine = ScreenDestination.line(for: setup, compatibleBaseURL: settings.compatibleBaseURL)
+        screenLine = ScreenDestination.line(for: setup, compatibleBaseURL: settings.compatibleBaseURL,
+                                            planWhileTalking: settings.voice.planWhileTalking)
         usesCompatibleProvider = setup.distinctChoices.contains { $0.provider == .openAICompatible }
     }
 
     /// True if going from `old` to `new` changes anything the snapshot reads: the preset,
-    /// role overrides, the OpenAI-compatible server, or the measured checks.
+    /// role overrides, the OpenAI-compatible server, the measured checks, or "Plan while
+    /// I talk" (the screen line).
     public static func isAffected(from old: AppSettings, to new: AppSettings) -> Bool {
         old.presetID != new.presetID || old.roleOverrides != new.roleOverrides
             || old.compatibleBaseURL != new.compatibleBaseURL || old.measuredChecks != new.measuredChecks
+            || old.voice.planWhileTalking != new.voice.planWhileTalking
     }
 }

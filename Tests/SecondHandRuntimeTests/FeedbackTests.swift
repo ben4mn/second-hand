@@ -190,6 +190,45 @@ import Testing
         == "Screen is sent to openrouter.ai, Gemini and Anthropic while a task runs")
 }
 
+@Test func onlyRealLoopbackAddressesCountAsThisMac() {
+    let ollama = ModelSetup(actor: ModelChoice(provider: .openAICompatible, modelID: "holo"))
+    func line(_ url: String) -> String { ScreenDestination.line(for: ollama, compatibleBaseURL: url) }
+    for url in ["http://localhost:1/v1", "http://LOCALHOST:1/v1", "http://127.0.0.1:1/v1", "http://127.255.3.9:1/v1",
+                "http://[::1]:1/v1", "http://[0:0:0:0:0:0:0:1]:1/v1"] {
+        #expect(line(url) == "Screen stays on this Mac", "\(url)")
+    }
+    #expect(line("http://127.example.com/v1") == "Screen is sent to 127.example.com while a task runs", "a name, not an address")
+    #expect(line("http://127.0.0.1.example.com/v1") == "Screen is sent to 127.0.0.1.example.com while a task runs")
+    #expect(line("http://128.0.0.1/v1") == "Screen is sent to 128.0.0.1 while a task runs")
+    #expect(line("http://127.1/v1") == "Screen is sent to 127.1 while a task runs", "only a full dotted IPv4 literal")
+    #expect(line("http://localhost.example.com/v1") == "Screen is sent to localhost.example.com while a task runs")
+    #expect(line("http://[::2]/v1") == "Screen is sent to ::2 while a task runs")
+    #expect(ScreenDestination.isLoopback("127.0.0.1") && !ScreenDestination.isLoopback("127.0.0.256"))
+}
+
+@Test func planningWhileTheUserTalksSendsTheScreenBeforeATaskRuns() {
+    let local = "http://localhost:11434/v1"
+    let cloud = ModelSetup(actor: ModelChoice(provider: .anthropic, modelID: "a"), planner: ModelChoice(provider: .anthropic, modelID: "p"))
+    #expect(ScreenDestination.line(for: cloud, compatibleBaseURL: local, planWhileTalking: true)
+        == "Screen is sent to Anthropic while a task runs and while you talk")
+    #expect(ScreenDestination.line(for: cloud, compatibleBaseURL: local, planWhileTalking: false)
+        == "Screen is sent to Anthropic while a task runs")
+    let noPlanner = ModelSetup(actor: ModelChoice(provider: .anthropic, modelID: "a"))
+    #expect(ScreenDestination.line(for: noPlanner, compatibleBaseURL: local, planWhileTalking: true)
+        == "Screen is sent to Anthropic while a task runs", "without a planner nothing is planned ahead")
+    let ollama = ModelSetup(actor: ModelChoice(provider: .openAICompatible, modelID: "h"), planner: ModelChoice(provider: .openAICompatible, modelID: "p"))
+    #expect(ScreenDestination.line(for: ollama, compatibleBaseURL: local, planWhileTalking: true) == "Screen stays on this Mac")
+
+    var s = AppSettings(presetID: "fast")
+    s.setOverride(TestCatalog.slow, for: .planner)
+    #expect(SetupSnapshot(settings: s, catalog: TestCatalog.catalog).screenLine.hasSuffix("and while you talk"),
+            "Plan while I talk is on by default")
+    var off = s
+    off.voice.planWhileTalking = false
+    #expect(SetupSnapshot.isAffected(from: s, to: off), "the line depends on Plan while I talk")
+    #expect(SetupSnapshot(settings: off, catalog: TestCatalog.catalog).screenLine.hasSuffix("while a task runs"))
+}
+
 // MARK: - Why voice is off
 
 @Test func voiceSaysWhyItIsOff() {

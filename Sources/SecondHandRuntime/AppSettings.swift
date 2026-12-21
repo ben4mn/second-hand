@@ -39,6 +39,20 @@ public struct HotkeySpec: Codable, Hashable, Sendable {
     }
 }
 
+/// What the app says when the system refused to register the shortcut (another app
+/// or macOS owns the combination).
+public enum HotkeyNotice {
+    /// Next to the shortcut recorder in Settings.
+    public static func settingsMessage(_ spec: HotkeySpec) -> String {
+        "\(spec.display) is not working: another app or macOS already uses it. Choose a different shortcut."
+    }
+
+    /// One line in the menu bar menu.
+    public static func menuLine(_ spec: HotkeySpec) -> String {
+        "Shortcut \(spec.display) is not available"
+    }
+}
+
 /// Everything the app remembers. API keys are never here: they live in the Keychain.
 public struct AppSettings: Codable, Hashable, Sendable {
     public var presetID: String

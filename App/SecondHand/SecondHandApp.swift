@@ -27,9 +27,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.onPromptAnswered = { [weak self] in self?.hud.relinquishFocus() }
         model.onTaskStarted = { [weak self] in self?.commandBar.hide() }
         model.isPointerOverHUD = { [weak self] in self?.hud.containsPointer ?? false }
-        model.onHotkeyChange = { spec in HotkeyCenter.shared.register(spec) }
+        model.onHotkeyChange = { [weak self] spec in self?.registerHotkey(spec) }
         HotkeyCenter.shared.action = { [weak self] in self?.commandBar.toggle() }
-        HotkeyCenter.shared.register(model.settings.hotkey)
+        registerHotkey(model.settings.hotkey)
 
         if let dir = UISnapshot.requestedDirectory {
             UISnapshot(model: model, delegate: self, directory: dir).run()
@@ -44,6 +44,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Not started (a permission is missing, say): the bar shows why, with the task kept.
             if !self.model.start(task) { self.commandBar.show(prefill: task) }
         }
+    }
+
+    /// Registers the shortcut and keeps the result, so Settings and the menu can say when
+    /// it is not working.
+    private func registerHotkey(_ spec: HotkeySpec) {
+        model.noteHotkeyRegistered(HotkeyCenter.shared.register(spec))
     }
 
     func showSettings() { WindowManager.shared.showSettings(model: model) }
@@ -62,7 +68,10 @@ struct MenuContent: View {
         } else {
             Text(RunPreflight.statusLine(missing: model.missingRunPermissions, setupName: model.setupName))
         }
-        Button("New Task…  \(model.settings.hotkey.display)") { delegate.commandBar.show() }
+        if !model.hotkeyAvailable {
+            Text(HotkeyNotice.menuLine(model.settings.hotkey))
+        }
+        Button(model.hotkeyAvailable ? "New Task…  \(model.settings.hotkey.display)" : "New Task…") { delegate.commandBar.show() }
             .disabled(model.isRunning)
         let recent = model.recent.latest()
         if !recent.isEmpty {

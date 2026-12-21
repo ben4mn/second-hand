@@ -350,6 +350,12 @@ struct GeneralPane: View {
                     }
                 }
                 if let hotkeyError { Text(hotkeyError).font(.caption).foregroundStyle(.red) }
+                if !model.hotkeyAvailable, !recording {
+                    Label(HotkeyNotice.settingsMessage(model.settings.hotkey), systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             VoiceSection(model: model)
@@ -441,7 +447,7 @@ struct GeneralPane: View {
     private func stopRecording() {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
-        if recording { HotkeyCenter.shared.register(model.settings.hotkey) }
+        if recording { model.reregisterHotkey() }
         recording = false
     }
 

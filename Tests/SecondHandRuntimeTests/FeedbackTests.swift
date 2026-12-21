@@ -152,3 +152,12 @@ import Testing
     #expect(RunPreflight.statusLine(missing: [], setupName: "Anthropic Fast") == "Ready · Anthropic Fast")
     #expect(RunPreflight.statusLine(missing: [.accessibility], setupName: "x") == "Needs permission: Accessibility")
 }
+
+// MARK: - Shortcut
+
+@Test func aShortcutThatCouldNotBeRegisteredIsNamed() {
+    let spec = HotkeySpec.default
+    #expect(HotkeyNotice.settingsMessage(spec)
+        == "⌥Space is not working: another app or macOS already uses it. Choose a different shortcut.")
+    #expect(HotkeyNotice.menuLine(spec) == "Shortcut ⌥Space is not available")
+}

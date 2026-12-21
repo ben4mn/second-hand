@@ -38,6 +38,8 @@ final class AppModel {
     private(set) var voiceAvailability: VoiceAvailability?
     /// The last runs of this app session. In memory only: task text never goes to disk.
     private(set) var recent = RecentRuns()
+    /// False when the system refused the shortcut (another app or macOS owns it).
+    private(set) var hotkeyAvailable = true
 
     @ObservationIgnored private let store: any SettingsStore
     @ObservationIgnored private let keychain = KeychainStore()
@@ -94,6 +96,14 @@ final class AppModel {
         if voiceChanged { applyVoiceSettings() }
         if case .done = check { check = .idle }
     }
+
+    /// The result of registering the shortcut.
+    func noteHotkeyRegistered(_ ok: Bool) {
+        if hotkeyAvailable != ok { hotkeyAvailable = ok }
+    }
+
+    /// Registers the shortcut again (the recorder releases it while it listens).
+    func reregisterHotkey() { onHotkeyChange?(settings.hotkey) }
 
     var setup: ModelSetup { settings.setup(catalog: catalog) }
     var preset: CatalogPreset? { settings.preset(catalog: catalog) }

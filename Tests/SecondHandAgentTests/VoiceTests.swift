@@ -56,7 +56,9 @@ private let noiseNote = TurnNote.text(AgentLoop.noiseNote)
 struct BargeInTests {
     @Test(.timeLimit(.minutes(1)))
     func speechWhileActingDropsQueuedInputAndContinuesWithTheTranscript() async throws {
-        let rig = Rig(turns: [VM.turn(["click 10,10", "click 20,20", "key return", "done \"first\""]), VM.turn(["done \"blue\""])])
+        // Lines 400 ms apart, so the model is surely still streaming when the user starts to talk
+        // (at 100 ms apart a busy machine could let the turn finish first).
+        let rig = Rig(turns: [VM.turn(msPerLine: 400, ["click 10,10", "click 20,20", "key return", "done \"first\""]), VM.turn(["done \"blue\""])])
         await rig.hands.setOnExecute { [loop = rig.loop] c in if c.seq == 1 { await loop.userStartedSpeaking() } }
         let loop = rig.loop
         async let outcome = loop.run(task: "click the button")

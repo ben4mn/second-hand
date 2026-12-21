@@ -976,7 +976,7 @@ public actor AgentLoop {
                     handle(.turnDrained(done: true))
                     return .done(summary: summary, verified: verdict.verified)
                 }
-                pendingNotes.append(.text("A check of the screen says the task is not finished yet: \(verdict.reason). Continue the task."))
+                pendingNotes.append(.text(verdict.note))
                 handle(.turnDrained(done: false))
             case .continue:
                 handle(.turnDrained(done: false))
@@ -1082,7 +1082,16 @@ public actor AgentLoop {
             return TurnResult(end: .failed("No screen frame is available (is Screen Recording allowed?)"))
         }
         let startFrame = sent.info.id
-        let input = TurnInput(userText: pendingUserText, frames: [sent.frame], receipts: pendingReceipts, notes: pendingNotes)
+        // Where keyboard input goes at this frame: shown to the model, and the first place its
+        // keys and typing may go in this turn ("see before you type").
+        var focusLine: String?
+        var allowedFocus: [FocusKey] = []
+        if let targets = dependencies.targets {
+            let focus = await untilStopped { await targets.identity(at: nil) } ?? nil
+            focusLine = Self.focusLine(focus)
+            if let k = FocusKey(focus) { allowedFocus.append(k) }
+        }
+        let input = TurnInput(userText: pendingUserText, frames: [sent.frame], receipts: pendingReceipts, notes: pendingNotes, focus: focusLine)
 
         // Send (unless stop arrived while encoding or waiting for the session)
         let channel = channel(for: dependencies.model)
@@ -1130,6 +1139,7 @@ public actor AgentLoop {
         let (items, itemSink) = AsyncStream<TurnItem>.makeStream()
         let state = TurnState(number: number, sentFrame: sent.frame, items: itemSink)
         state.promptRecord = carriedRecord // a question's, if the screen did not settle after its answer
+        state.allowedFocus = allowedFocus
         carriedRecord = nil
         turn = state
         if let kind = unhandledInterrupt { // arrived while sending
@@ -1207,6 +1217,8 @@ public actor AgentLoop {
             result.end = .replan
         case .cannotProceed?:
             result.end = .continue // `targetPause` pauses the run
+        case .unseen?:
+            result.end = .continue // the next turn looks first
         default:
             if let q = state.question {
                 result.end = .question(q)
@@ -1224,8 +1236,9 @@ public actor AgentLoop {
             pendingNotes = input.notes + pendingNotes
         }
 
-        // Settle before the next frame.
-        if case .interrupted = result.end {} else if !stopRequested, state.inputExecuted > 0, !state.settledAfterLastInput {
+        // Settle before the next frame (also when keyboard input waits for one: it is looked at next).
+        if case .interrupted = result.end {} else if !stopRequested, state.inputExecuted > 0 || state.abort?.isUnseen == true,
+                                                   !state.settledAfterLastInput || state.abort?.isUnseen == true {
             await settleAfterTurn(state, turn: number)
         }
         await record(.turnTotal, from: turnStart, to: clock.now(), turn: number)
@@ -1333,6 +1346,9 @@ public actor AgentLoop {
             // Dropped after an interrupt, decline, stale target or stop.
             if cmd.isInput, t.abort == .stale { addReceipt(Receipt(seq: c.seq, outcome: .skippedStale, startedAt: clock.now(), finishedAt: clock.now()), t) }
             if cmd.isInput, t.abort == .replan { addReceipt(Receipt(seq: c.seq, outcome: (replanPending ?? .afterAnswer).receipt, startedAt: clock.now(), finishedAt: clock.now()), t) }
+            if cmd.isInput, case .unseen(let why)? = t.abort {
+                addReceipt(Receipt(seq: c.seq, outcome: .failed(reason: "not run: dropped because \(why)"), startedAt: clock.now(), finishedAt: clock.now()), t)
+            }
             return
         }
         if t.doneSummary != nil, cmd.isInput { return } // nothing runs after `done`
@@ -1456,12 +1472,47 @@ public actor AgentLoop {
             if stopRequested || t.abort != nil { return }
         }
 
+        // See before you type: keys and typing go only where the model saw or put the focus,
+        // and nothing more is typed in a turn after Return.
+        var run = c
+        var cutAtReturn = false
+        var clicked: FocusKey?
+        if Self.isTyping(c.command), !c.textAlreadyStreamed {
+            if t.keyboardClosed {
+                await refuseUnseen(c, why: "Return was pressed earlier in this turn, and what it did is not on the frame you planned from",
+                                   verdict: verdict, context: context, turn: t)
+                return
+            }
+            if let targets = dependencies.targets {
+                let now = await focusOutsideUs(targets)
+                if stopRequested || t.abort != nil { return }
+                guard let key = FocusKey(now), t.allowedFocus.contains(where: { $0.admits(key) }) else {
+                    await refuseUnseen(c, why: "keyboard focus moved to \(Self.focusLine(now)), which you have not seen",
+                                       verdict: verdict, context: context, turn: t)
+                    return
+                }
+            }
+            if let (cut, rest) = Self.upToReturn(c.command) {
+                run = ParsedCommand(seq: c.seq, frame: c.frame, sourceLine: c.sourceLine, command: cut)
+                cutAtReturn = rest
+            }
+        } else if let targets = dependencies.targets, Self.isClick(c.command), let p = points.first {
+            clicked = FocusKey(await untilStopped { await targets.identity(at: p) } ?? nil) // where the click puts the focus
+            if stopRequested || t.abort != nil { return }
+        }
+
         // Execute.
         await dependencies.overlay.showIntent(c, mapper: mapper)
         if t.abort != nil || stopRequested { return } // stopped or interrupted while drawing
         t.frameBeforeLastInput = dependencies.frames.latest()?.id ?? frameID
         if t.frameBeforeFirstInput == nil { t.frameBeforeFirstInput = t.frameBeforeLastInput }
-        var receipt = await execute(c, mapper: mapper)
+        var receipt = await execute(run, mapper: mapper)
+        if Self.pressesReturn(run.command), receipt.outcome == .ok || Self.mayHaveReleased(receipt.outcome) {
+            t.keyboardClosed = true // Return committed something; the next keys wait for a new frame
+        }
+        if cutAtReturn {
+            pendingNotes.append(.text("Command #\(c.seq) ran up to its first return (or line break); the rest of it did not run, because nothing more is typed in a turn after return. Look at the new frame, then go on."))
+        }
         if receipt.outcome != .ok, let latch = dependencies.latch, await latch.windowActed() == true {
             // Hands refused it because the person acted: the loop takes the re-plan path.
             receipt = Receipt(seq: c.seq, outcome: Self.usedTheMac, startedAt: receipt.startedAt, finishedAt: receipt.finishedAt)
@@ -1472,6 +1523,7 @@ public actor AgentLoop {
         if receipt.outcome == .ok {
             noteHeld(c, mapper: mapper)
             doneRejectedSinceInput = false // input really went out
+            if let clicked { t.allowedFocus.append(clicked) }
             if let last = lastChangedRefusal, last.matches(RefusedTarget(verb: c.command.keyword, point: points.first), radius: settings.staleRadiusPoints) {
                 lastChangedRefusal = nil // what was refused went through in the end
             }
@@ -1529,6 +1581,73 @@ public actor AgentLoop {
     static func points(of command: Command, mapper: CoordinateMapper) -> [CGPoint] {
         if case .drag(let from, let to) = command { return [mapper.screenPoint(from), mapper.screenPoint(to)] }
         return command.anchor.map { [mapper.screenPoint($0)] } ?? []
+    }
+
+    /// Commands that send keys or text to whatever has keyboard focus.
+    static func isTyping(_ command: Command) -> Bool {
+        switch command {
+        case .type, .typeDelta, .key: true
+        default: false
+        }
+    }
+
+    /// Commands that click (and so may move keyboard focus to what they click).
+    static func isClick(_ command: Command) -> Bool {
+        switch command {
+        case .click, .drag: true
+        default: false
+        }
+    }
+
+    /// A chord with Return, alone or with modifiers.
+    static func isReturn(_ chord: KeyChord) -> Bool { chord.key == .named(.return) }
+
+    /// The line breaks `type` presses as Return.
+    static func isLineBreak(_ c: Character) -> Bool { c == "\n" || c == "\r" || c == "\r\n" }
+
+    /// True if the command presses Return: a chord with Return, or a line break in typed text.
+    static func pressesReturn(_ command: Command) -> Bool {
+        switch command {
+        case .key(let chords): chords.contains(where: isReturn)
+        case .type(let t), .typeDelta(let t): t.contains(where: isLineBreak)
+        default: false
+        }
+    }
+
+    /// The part of a keyboard command up to and including its first Return (a chord with
+    /// Return, or a line break in typed text), and whether anything came after it. Nil if
+    /// the command has no Return before its end.
+    static func upToReturn(_ command: Command) -> (Command, Bool)? {
+        switch command {
+        case .key(let chords):
+            guard let i = chords.firstIndex(where: isReturn), i < chords.count - 1 else { return nil }
+            return (.key(Array(chords[...i])), true)
+        case .type(let t), .typeDelta(let t):
+            guard let i = t.firstIndex(where: isLineBreak), t.index(after: i) < t.endIndex else { return nil }
+            let head = String(t[...i])
+            if case .type = command { return (.type(head), true) }
+            return (.typeDelta(head), true)
+        default:
+            return nil
+        }
+    }
+
+    /// The focus line of a turn (`TurnInput.focus`).
+    static func focusLine(_ t: TargetIdentity?) -> String {
+        guard let t else { return "unknown" }
+        if t.isOwnProcess { return "Second Hand's own window (click where you want to type first)" }
+        let app = t.appName ?? "an app"
+        guard t.element != nil else { return "\(app) (no focused element reported)" }
+        var line = "\(app), \(t.roleDescription ?? "an element")"
+        if let title = t.title, !title.isEmpty { line += " \"\(title)\"" }
+        return line
+    }
+
+    /// A keyboard command that would go somewhere the model has not seen: it does not run,
+    /// the rest of the turn is dropped, and the next turn starts from a settled frame.
+    private func refuseUnseen(_ c: ParsedCommand, why: String, verdict: SafetyVerdict?, context: ActionContext, turn t: TurnState) async {
+        await refuse(c, .failed(reason: "not run: \(why); look at the new frame first"), verdict: verdict, context: context, turn: t)
+        await abortTurn(.unseen(why))
     }
 
     /// Input after which keyboard focus is where the agent put it: a click, a drag, keys.
@@ -1929,28 +2048,44 @@ public actor AgentLoop {
     }
 
     /// Asks the watcher whether `done` is real, from a fresh frame.
-    private func verifyDone(summary: String, turn r: TurnResult) async -> (accepted: Bool, verified: Bool?, reason: String) {
-        guard settings.verifyDone, doneRejections < settings.maxDoneRejections, !actorSawTheResult(r) else { return (true, nil, "") }
+    ///
+    /// A blind `done` (input ran earlier in the same turn, so the actor wrote it before it
+    /// could see the result) is not a result: it is always checked, whatever `verifyDone`
+    /// says, and it is never accepted unchecked. When the watcher gives no verdict, or has
+    /// already rejected `maxDoneRejections` times, the loop drops it instead and the next
+    /// turn, with a fresh frame, may say `done` again.
+    private func verifyDone(summary: String, turn r: TurnResult) async -> (accepted: Bool, verified: Bool?, note: String) {
+        let blind = r.inputExecuted > 0
+        let unchecked: (accepted: Bool, verified: Bool?, note: String) = blind ? (false, nil, Self.blindDoneNote) : (true, nil, "")
+        if blind {
+            guard doneRejections < settings.maxDoneRejections else { return unchecked }
+        } else {
+            guard settings.verifyDone, doneRejections < settings.maxDoneRejections, !actorSawTheResult(r) else { return unchecked }
+        }
         updateContinuation.yield(.activity(.checkingResult))
         let start = clock.now()
         defer {
             latency.record(LatencySample(stage: .doneCheck, from: start, to: clock.now()))
             updateContinuation.yield(.activity(nil))
         }
-        guard let frame = await encodeLatest(maxLongSide: caps(.watcher).maxImageLongSide) else { return (true, nil, "") }
+        guard let frame = await encodeLatest(maxLongSide: caps(.watcher).maxImageLongSide) else { return unchecked }
         let q = """
         Task: \(task)
         The assistant says the task is done: \(summary.isEmpty ? "(no summary)" : summary)
         Look at the screen. Is the task complete? Reply YES or NO on the first line, then one short reason.
         """
         guard let text = await callRole(.watcher, TurnInput(userText: q, frames: [frame.frame])),
-              let r = RoleReply.parse(text, allowed: ["YES", "NO"]) else { return (true, nil, "") }
-        updateContinuation.yield(.watcher("\(r.verdict): \(r.reason)"))
-        if r.verdict == "YES" { return (true, true, r.reason) }
+              let v = RoleReply.parse(text, allowed: ["YES", "NO"]) else { return unchecked }
+        updateContinuation.yield(.watcher("\(v.verdict): \(v.reason)"))
+        if v.verdict == "YES" { return (true, true, "") }
         doneRejections += 1
         doneRejectedSinceInput = true
-        return (false, false, r.reason.isEmpty ? "the screen does not show the result" : r.reason)
+        let reason = v.reason.isEmpty ? "the screen does not show the result" : v.reason
+        return (false, false, "A check of the screen says the task is not finished yet: \(reason). Continue the task.")
     }
+
+    /// Why a blind `done` was not taken.
+    static let blindDoneNote = "Your done came in the same turn as input, before you could see what that input did, so it was not taken. Look at the new frame; if the task is finished, say done again."
 
     /// True when `verifyDoneOnlyWhenUnseen` lets the actor's own view stand: its turn ran
     /// no input, the screen is still the one it was shown, and the watcher has not said NO
@@ -2448,6 +2583,11 @@ private final class TurnState {
         case replan
         /// Check A refused the same command twice in a row: the run pauses (`targetPause`).
         case cannotProceed
+        /// Keys or typing would go somewhere the model has not seen (another app or window, or
+        /// after Return): the rest of the turn is dropped and the next one looks first.
+        case unseen(String)
+
+        var isUnseen: Bool { if case .unseen = self { true } else { false } }
     }
 
     let number: Int
@@ -2473,6 +2613,11 @@ private final class TurnState {
     var settledAfterLastInput = true
     /// Check A's reference once a prompt was raised in this turn (or a question's, carried over).
     var promptRecord: PromptRecord?
+    /// Where this turn's keys and typing may go: the focus at its frame, and where the
+    /// agent's own clicks in it put the focus (`FocusKey.admits`).
+    var allowedFocus: [FocusKey] = []
+    /// Return was pressed in this turn: no more keys or typing until a new frame.
+    var keyboardClosed = false
     /// Set by the reader once the model's `turnFinished` arrived (no interrupt needed then).
     let modelFinished = Flag()
 

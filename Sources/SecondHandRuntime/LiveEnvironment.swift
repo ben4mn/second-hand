@@ -237,6 +237,7 @@ public struct LiveContext: ActionContextProvider, TargetIdentifying {
     public func identity(at point: CGPoint?) async -> TargetIdentity? {
         guard let t = await targets.target(at: point) else { return nil }
         return TargetIdentity(pid: t.pid, frontmostPID: t.frontmostPID, element: t.element.map(TargetToken.init),
-                              window: t.window.map(TargetToken.init), isOwnProcess: t.isOwnProcess)
+                              window: t.window.map(TargetToken.init), isOwnProcess: t.isOwnProcess, appName: t.appName,
+                              roleDescription: t.roleDescription, title: t.title)
     }
 }

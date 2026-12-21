@@ -117,7 +117,7 @@ private struct WindowRig {
 
     init(turns: [[VirtualModel.Step]], policy: any SafetyPolicy = ConfirmPolicy(), context: (any ActionContextProvider)? = nil,
          targets: (any TargetIdentifying)? = nil, slowLookupMs: Int? = nil, lateEventsMs: Int? = nil,
-         settling: Bool = false, configure: (inout AgentSettings) -> Void = { _ in }) {
+         settling: Bool = false, watcher watcherTurns: [[VirtualModel.Step]]? = nil, configure: (inout AgentSettings) -> Void = { _ in }) {
         sink = RecordingEventSink(clock: clock)
         tap = VirtualTap(arbiter: arbiter, clock: clock)
         tap.watch(sink)
@@ -126,6 +126,7 @@ private struct WindowRig {
         executor = InputExecutor(sink: sink, arbiter: arbiter, clock: clock, pointer: FixedPointerLocator(CGPoint(x: 10, y: 10)), configuration: c)
         actor = VirtualModel(clock: clock, turns: turns, capabilities: ProviderCapabilities(preferredCoordinates: .pixels, maxImageLongSide: 1440))
         let safety = VirtualModel(clock: clock, turns: Array(repeating: VM.reply("CONFIRM\nsends it"), count: 8))
+        let watcher = VirtualModel(clock: clock, turns: watcherTurns ?? Array(repeating: VM.reply("YES\nthe screen shows it"), count: 20))
         var settings = testAgentSettings()
         settings.interruptEventGraceMs = 2000
         configure(&settings)
@@ -136,7 +137,7 @@ private struct WindowRig {
         let hands: any ActionExecutor = lateEventsMs.map { DelayedInterrupts(inner: executor, clock: clock, ms: $0) } ?? executor
         loop = AgentLoop(dependencies: AgentDependencies(frames: source, executor: hands, overlay: RecordingOverlay(), model: actor, safety: policy,
                                                          context: lookups,
-                                                         clock: clock, roles: [.safety: safety],
+                                                         clock: clock, roles: [.safety: safety, .watcher: watcher],
                                                          latch: InputExecutorLatch(executor), targets: targets),
                          settings: settings)
         clock.startAutoAdvance()
@@ -291,7 +292,7 @@ func allowWithAStillPointerRunsTheApprovedCommandAfterTheHold() async throws {
     rig.clickAllow()
     let answeredAt = rig.clock.now()
     #expect(await rig.loop.confirmPending(true, source: .userInterface) == .accepted)
-    #expect(await outcome == .done(summary: "sent", verified: nil))
+    #expect(await outcome == .done(summary: "sent", verified: true))
     let click = try #require(rig.agentClicks.first)
     #expect(ms(answeredAt, click.time) >= 400, "held after the answer (took \(ms(answeredAt, click.time)) ms)")
     #expect(ms(answeredAt, click.time) < 500, "no click quiet period after Allow (took \(ms(answeredAt, click.time)) ms)")
@@ -306,7 +307,7 @@ func pointerMovementAfterAllowDelaysThroughThePointerQuietPeriod() async throws 
     let answeredAt = rig.clock.now()
     rig.justAfterTheAnswer(.mouseMoved) // the hand moves the pointer away
     await rig.loop.confirmPending(true, source: .userInterface)
-    #expect(await outcome == .done(summary: "sent", verified: nil), "no pause")
+    #expect(await outcome == .done(summary: "sent", verified: true), "no pause")
     let click = try #require(rig.agentClicks.first)
     #expect(ms(answeredAt, click.time) >= 600)
 }
@@ -320,7 +321,7 @@ func returnAsTheAnswerWithItsUpLaterRunsTheApprovedCommand() async throws {
     await rig.loop.confirmPending(true, source: .userInterface)
     await rig.sleep(650)
     rig.user(.keyUp, key: 36)
-    #expect(await outcome == .done(summary: "sent", verified: nil))
+    #expect(await outcome == .done(summary: "sent", verified: true))
     #expect(rig.agentClicks.count == 1)
     #expect(await rig.actor.sent.count == 1, "no re-plan")
 }
@@ -338,7 +339,7 @@ func anAnsweringKeyDownDeliveredLateStillRunsTheApprovedCommand() async throws {
     #expect(await rig.loop.confirmPending(true, source: .userInterface) == .accepted)
     await rig.sleep(600)
     rig.user(.keyUp, key: 36)
-    #expect(await outcome == .done(summary: "sent", verified: nil))
+    #expect(await outcome == .done(summary: "sent", verified: true))
     #expect(rig.agentClicks.count == 1)
     #expect(await rig.actor.sent.count == 1)
 }
@@ -353,7 +354,7 @@ func aButtonDownJustAfterTheAnswerReplansOnceAndTheNewTurnRuns() async throws {
     await rig.loop.confirmPending(true, source: .userInterface)
     await rig.sleep(300)
     rig.user(.mouseUp, at: CGPoint(x: 400, y: 300))
-    #expect(await outcome == .done(summary: "replanned", verified: nil))
+    #expect(await outcome == .done(summary: "replanned", verified: true))
     #expect(rig.agentClicks.isEmpty)
     #expect(await rig.actor.sent.count == 2, "one re-plan")
     #expect(rig.agentKeyDowns == [0, 8], "key a, then the new turn's key c: nothing is stuck")
@@ -372,7 +373,7 @@ func pointerMovementAfterShiftIsPressedAgainDoesNotPause() async throws {
     await rig.loop.confirmPending(true, source: .userInterface)
     await rig.sleep(100) // shift is down again; the click's last-moment lookup is under way
     rig.user(.mouseMoved, at: CGPoint(x: 420, y: 300))
-    #expect(await outcome == .done(summary: "sent", verified: nil), "re-pressing shift is not the next command: movement only delays")
+    #expect(await outcome == .done(summary: "sent", verified: true), "re-pressing shift is not the next command: movement only delays")
     let click = try #require(rig.agentClicks.first)
     #expect(click.flags.contains(.maskShift), "still a shift-click")
 }
@@ -408,7 +409,7 @@ func noCommandPlannedBeforeAQuestionsAnswerRuns() async throws {
     rig.type(3)
     let answeredAt = rig.clock.now()
     await rig.loop.answerPending("notes", source: .userInterface)
-    #expect(await outcome == .done(summary: "opened", verified: nil), "input before the answer does not count")
+    #expect(await outcome == .done(summary: "opened", verified: true), "input before the answer does not count")
     #expect(rig.agentKeyDowns == [0, 11], "key a and the new turn's key b; key z, planned before the answer, never ran")
     let sentAt = await rig.actor.sentAt
     try #require(sentAt.count == 2)
@@ -441,7 +442,7 @@ func aTerminalApprovedClickRunsWhenItsRegionIsUnchanged() async throws {
     rig.type(16) // y
     rig.type(36) // Return
     await rig.loop.confirmPending(true, source: .terminal)
-    #expect(await outcome == .done(summary: "sent", verified: nil), "typing the answer is the answering act")
+    #expect(await outcome == .done(summary: "sent", verified: true), "typing the answer is the answering act")
     #expect(rig.agentClicks.count == 1, "the element under the target is unchanged")
 }
 
@@ -576,7 +577,7 @@ func aSecondRunOnTheSameLoopIsNotRefused() async throws {
     #expect(await rig.executor.windowActed == nil, "the window does not outlive the run")
     rig.clickElsewhere() // between the runs
     await rig.sleep(1500)
-    #expect(await rig.loop.run(task: "two") == .done(summary: "two", verified: nil))
+    #expect(await rig.loop.run(task: "two") == .done(summary: "two", verified: true))
     #expect(rig.agentKeyDowns == [0, 11], "run 2's first command ran")
 }
 
@@ -640,7 +641,7 @@ func aFailedCommandClearsTheLoopsRecordOfHeldInput() async throws {
     #expect(await rig.waitFor(isConfirmation)) // turn 2's approved click
     rig.clickAllow()
     await rig.loop.confirmPending(true, source: .userInterface)
-    #expect(await outcome == .done(summary: "sent", verified: nil))
+    #expect(await outcome == .done(summary: "sent", verified: true))
     let shiftDowns = rig.sink.events.filter { $0.isTagged && $0.type == .flagsChanged && $0.flags.contains(.maskShift) }
     #expect(shiftDowns.count == 1, "shift was let go when key b failed and is not pressed again")
 }
@@ -693,7 +694,7 @@ func anAnswerPressedRightAfterThePreviousOneIsRefused() async throws {
     await rig.sleep(1500)
     rig.clickAllow() // a deliberate answer
     #expect(await rig.loop.confirmPending(true, source: .userInterface) == .accepted)
-    #expect(await outcome == .done(summary: "both", verified: nil), "the refused press does not count against the real answer")
+    #expect(await outcome == .done(summary: "both", verified: true), "the refused press does not count against the real answer")
     #expect(rig.agentKeyDowns == [11])
     #expect(ms(pressed, rig.clock.now().nanoseconds) >= 1500)
 }
@@ -728,7 +729,7 @@ func anAccessibilityPressAnswersWithoutAGesture() async throws {
     async let outcome = rig.loop.run(task: "send it")
     #expect(await rig.waitFor(isConfirmation))
     #expect(await rig.loop.confirmPending(true, source: .userInterface) == .accepted)
-    #expect(await outcome == .done(summary: "sent", verified: nil))
+    #expect(await outcome == .done(summary: "sent", verified: true))
     #expect(rig.agentClicks.count == 1)
 }
 
@@ -791,7 +792,7 @@ func aTypeAfterTheModelsConfirmRunsWhenFocusIsUnchanged() async throws {
     #expect(await rig.waitFor(isConfirmation))
     rig.clickAllow()
     await rig.loop.confirmPending(true, source: .userInterface)
-    #expect(await outcome == .done(summary: "filled", verified: nil))
+    #expect(await outcome == .done(summary: "filled", verified: true))
     #expect(rig.agentTyped == "hello")
 }
 
@@ -823,7 +824,7 @@ func ourOwnWindowUnderTheTargetFallsBackToTheScreenCheck() async throws {
     targets.set { p in p == nil ? element("focus") : element("hud-pill", pid: ownPID) }
     rig.clickAllow()
     await rig.loop.confirmPending(true, source: .userInterface)
-    #expect(await outcome == .done(summary: "sent", verified: nil))
+    #expect(await outcome == .done(summary: "sent", verified: true))
     #expect(rig.agentClicks.count == 1)
 }
 
@@ -845,7 +846,7 @@ func focusInOurOwnPanelForAMomentIsWaitedOut() async throws {
     #expect(await rig.waitFor(isConfirmation))
     ownUntil.withLock { $0 = rig.clock.now().nanoseconds &+ 300_000_000 }
     await rig.loop.confirmPending(true, source: .programmatic)
-    #expect(await outcome == .done(summary: "saved", verified: nil))
+    #expect(await outcome == .done(summary: "saved", verified: true))
     #expect(rig.agentKeyDowns == [1], "cmd+s went to the document")
 }
 
@@ -907,7 +908,7 @@ func aSmallMoveJustAfterAllowDelaysTheClickAndDoesNotPause() async throws {
         try? await rig.clock.sleep(nanoseconds: answeredAt.nanoseconds &+ 30_000_000 &- rig.clock.now().nanoseconds)
         rig.user(.mouseMoved, at: CGPoint(x: 702, y: 40)) // 2 pt: more than jitter
     }
-    #expect(await outcome == .done(summary: "sent", verified: nil), "not a pause")
+    #expect(await outcome == .done(summary: "sent", verified: true), "not a pause")
     _ = await moved.value
     let click = try #require(rig.agentClicks.first)
     #expect(ms(answeredAt, click.time) >= 630, "after the pointer quiet period from the move (took \(ms(answeredAt, click.time)) ms)")
@@ -1013,4 +1014,270 @@ func aFailedCommandThatLetGoOfHeldKeysSaysSo() async throws {
     let sent = await rig.actor.sent
     try #require(sent.count == 2)
     #expect(notes(sent[1]).contains { $0.contains("Second Hand let go of what you held (shift)") })
+}
+
+// MARK: - Review 3, item 9: see before you type
+
+/// A desktop for the keyboard-focus rules: where keyboard focus is, moved by the agent's
+/// own keys and clicks as `react` says, and what was typed into which app. It answers the
+/// loop's identity lookups (the fake Accessibility backend).
+private final class Desktop: TargetIdentifying, @unchecked Sendable {
+    struct Typed: Equatable { var app: String; var text: String }
+    private let lock = NSLock()
+    private var focus: TargetIdentity
+    private var under: @Sendable (CGPoint) -> TargetIdentity
+    private var typedLog: [Typed] = []
+    private var returnsIn: [String] = []
+    /// Called for each key down Hands posts (key code, flags), before it is logged.
+    var react: (@Sendable (Desktop, Int64, CGEventFlags) -> Void)?
+    /// Called for each click Hands posts (at its point).
+    var clicked: (@Sendable (Desktop, CGPoint) -> Void)?
+
+    init(focus: TargetIdentity, under: @escaping @Sendable (CGPoint) -> TargetIdentity) {
+        self.focus = focus
+        self.under = under
+    }
+
+    func setFocus(_ t: TargetIdentity) { lock.withLock { focus = t } }
+    var focused: TargetIdentity { lock.withLock { focus } }
+    /// What was typed, per app, in order (runs of one app joined).
+    var typed: [Typed] { lock.withLock { typedLog } }
+    func typed(in app: String) -> String { typed.filter { $0.app == app }.map(\.text).joined() }
+    var returns: [String] { lock.withLock { returnsIn } }
+
+    func identity(at point: CGPoint?) async -> TargetIdentity? {
+        lock.withLock { point.map(under) ?? focus }
+    }
+
+    /// Follows what Hands posts.
+    func watch(_ sink: RecordingEventSink) {
+        sink.onPost { [self] e in
+            guard e.isTagged else { return }
+            if e.type == .leftMouseDown { clicked?(self, e.location); return }
+            guard e.type == .keyDown else { return }
+            let app = focused.appName ?? "?"
+            if e.keyCode == 36 { lock.withLock { returnsIn.append(app) } }
+            react?(self, e.keyCode, e.flags)
+            let text = e.unicode.filter { !$0.isNewline && $0 != "\t" && !($0.asciiValue.map { $0 < 32 } ?? false) }
+            guard !text.isEmpty, e.flags.intersection([.maskCommand, .maskControl]).isEmpty else { return }
+            lock.withLock {
+                if let last = typedLog.last, last.app == app { typedLog[typedLog.count - 1].text += text } else { typedLog.append(Typed(app: app, text: text)) }
+            }
+        }
+    }
+}
+
+private func app(_ name: String, pid: Int32, window: String = "main", element: String, role: String = "text field", title: String? = nil) -> TargetIdentity {
+    TargetIdentity(pid: pid, frontmostPID: pid, element: TargetToken("\(pid)-\(element)"), window: TargetToken("\(pid)-\(window)"),
+                   appName: name, roleDescription: role, title: title)
+}
+
+private let chatPrompt = app("Claude", pid: 10, element: "prompt", role: "text area", title: "Prompt")
+private let spotlightField = app("Spotlight", pid: 20, window: "panel", element: "search", title: "Spotlight Search")
+private let calculator = app("Calculator", pid: 30, element: "display", role: "group")
+
+private func noLook(_ s: inout AgentSettings) {
+    s.turnSettleTimeoutMs = 1500 // as by default: the screen settles before the next turn's frame
+}
+
+/// The live run that typed into a chat app: one turn opened Spotlight, typed the app's name,
+/// pressed Return and typed the sum before Calculator was in front.
+@Test(.timeLimit(.minutes(1)))
+func theSpotlightRunTypesNothingIntoTheChatAppAndTheSumOnlyIntoCalculator() async throws {
+    let desktop = Desktop(focus: chatPrompt) { _ in chatPrompt }
+    let done = "done \"Calculator is open with 17 × 23 = 391 shown on the display.\""
+    let rig = WindowRig(turns: [
+        VM.turn(["key cmd+space", "wait-change", "type \"Calculator\"", "wait-change 2000", "key return", "wait-change 2000",
+                 "type \"17*23\"", "key return", "wait-change", done]),
+        VM.turn(["type \"Calculator\"", "wait-change 2000", "key return", "wait-change 2000", "type \"17*23\"", "key return", "wait-change", done]),
+        VM.turn(["type \"17*23\"", "key return", "wait-change", done]),
+    ], policy: AllowAllPolicy(), targets: desktop, settling: true, configure: noLook)
+    desktop.watch(rig.sink)
+    desktop.react = { [rig] d, code, flags in
+        if code == 49, flags.contains(.maskCommand) { // Spotlight opens
+            d.setFocus(spotlightField)
+            rig.frames.push(FakeFrameSource.makeFrame(rig.frames.latest()!.id.rawValue + 1, changeScore: 0.4))
+        } else if code == 36, d.focused == spotlightField { // Spotlight closes; Calculator starts and comes forward a moment later
+            d.setFocus(chatPrompt)
+            Task {
+                for step in 1...3 {
+                    rig.frames.push(FakeFrameSource.makeFrame(rig.frames.latest()!.id.rawValue + 1, changeScore: 0.4))
+                    try? await rig.clock.sleep(ms: 150)
+                    if step == 2 { d.setFocus(calculator) }
+                }
+            }
+        }
+    }
+    let outcome = await rig.loop.run(task: "Open the Calculator app and work out 17 times 23.")
+    #expect(outcome == .done(summary: "Calculator is open with 17 × 23 = 391 shown on the display.", verified: true))
+    #expect(desktop.typed(in: "Claude").isEmpty, "nothing typed into the chat app")
+    #expect(!desktop.returns.contains("Claude"), "and nothing sent there")
+    #expect(desktop.typed == [.init(app: "Spotlight", text: "Calculator"), .init(app: "Calculator", text: "17*23")], "the sum typed once, into Calculator")
+    let sent = await rig.actor.sent
+    try #require(sent.count == 3, "re-planned after cmd+space and again after Return")
+    #expect(sent[0].focus == "Claude, text area \"Prompt\"", "the model is shown the keyboard focus")
+    #expect(sent[1].focus == "Spotlight, text field \"Spotlight Search\"")
+    #expect(sent[1].receipts.contains { $0.seq == 3 && $0.outcome == .failed(reason: "not run: keyboard focus moved to Spotlight, text field \"Spotlight Search\", which you have not seen; look at the new frame first") })
+    #expect(sent[2].focus == "Calculator, group")
+    #expect(sent[2].receipts.contains { $0.seq == 5 && $0.outcome == .failed(reason: "not run: Return was pressed earlier in this turn, and what it did is not on the frame you planned from; look at the new frame first") })
+}
+
+@Test(.timeLimit(.minutes(1)))
+func clickAFieldThenTypeThenReturnRunsInOneTurn() async throws {
+    let field = app("Notes", pid: 40, element: "title")
+    let desktop = Desktop(focus: chatPrompt) { _ in field }
+    desktop.clicked = { d, _ in d.setFocus(field) }
+    let rig = WindowRig(turns: [VM.turn(["click 300,300", "type \"hello\"", "key return", "done \"typed\""])], policy: AllowAllPolicy(), targets: desktop)
+    desktop.watch(rig.sink)
+    #expect(await rig.loop.run(task: "type hello") == .done(summary: "typed", verified: true))
+    #expect(desktop.typed == [.init(app: "Notes", text: "hello")])
+    #expect(desktop.returns == ["Notes"])
+    #expect(await rig.actor.sent.count == 1, "one turn")
+}
+
+@Test(.timeLimit(.minutes(1)))
+func selectAllThenTypeInTheSameFieldRuns() async throws {
+    let field = app("TextEdit", pid: 41, element: "doc", role: "text area")
+    let desktop = Desktop(focus: field) { _ in field }
+    let rig = WindowRig(turns: [VM.turn(["key cmd+a", "type \"new text\"", "done \"replaced\""])], policy: AllowAllPolicy(), targets: desktop)
+    desktop.watch(rig.sink)
+    #expect(await rig.loop.run(task: "replace it") == .done(summary: "replaced", verified: true))
+    #expect(desktop.typed(in: "TextEdit") == "new text")
+}
+
+@Test(.timeLimit(.minutes(1)))
+func tabBetweenFieldsOfOneWindowRuns() async throws {
+    let first = app("Contacts", pid: 42, element: "first"), last = app("Contacts", pid: 42, element: "last")
+    let desktop = Desktop(focus: first) { _ in first }
+    desktop.react = { d, code, _ in if code == 48 { d.setFocus(d.focused == first ? last : first) } }
+    let rig = WindowRig(turns: [VM.turn(["type \"Ada\"", "key tab", "type \"Lovelace\"", "done \"filled\""])], policy: AllowAllPolicy(), targets: desktop)
+    desktop.watch(rig.sink)
+    #expect(await rig.loop.run(task: "fill it") == .done(summary: "filled", verified: true))
+    #expect(desktop.typed(in: "Contacts") == "AdaLovelace")
+    #expect(await rig.actor.sent.count == 1)
+}
+
+@Test(.timeLimit(.minutes(1)))
+func aSheetThatOpensBeforeTypeDropsIt() async throws {
+    let doc = app("TextEdit", pid: 43, element: "doc", role: "text area")
+    let sheet = app("TextEdit", pid: 43, window: "save-sheet", element: "name", title: "Save As")
+    let desktop = Desktop(focus: doc) { _ in doc }
+    desktop.react = { d, code, flags in if code == 1, flags.contains(.maskCommand) { d.setFocus(sheet) } } // cmd+s
+    let rig = WindowRig(turns: [VM.turn(["key cmd+s", "type \"report\"", "key return", "done \"saved\""]),
+                                VM.turn(["type \"report\"", "done \"named\""])], policy: AllowAllPolicy(), targets: desktop)
+    desktop.watch(rig.sink)
+    #expect(await rig.loop.run(task: "save it as report") == .done(summary: "named", verified: true))
+    #expect(desktop.typed == [.init(app: "TextEdit", text: "report")], "typed once, after the sheet was seen")
+    #expect(desktop.returns.isEmpty)
+    let sent = await rig.actor.sent
+    try #require(sent.count == 2)
+    #expect(sent[1].focus == "TextEdit, text field \"Save As\"")
+}
+
+/// Accessibility gives no window: the app's process id decides.
+@Test(.timeLimit(.minutes(1)))
+func withoutAWindowTheAppDecides() async throws {
+    func noWindow(_ name: String, pid: Int32, _ element: String) -> TargetIdentity {
+        TargetIdentity(pid: pid, frontmostPID: pid, element: TargetToken("\(pid)-\(element)"), window: nil, appName: name, roleDescription: "text field")
+    }
+    let a1 = noWindow("Forms", pid: 44, "a1"), a2 = noWindow("Forms", pid: 44, "a2"), other = noWindow("Chat", pid: 45, "box")
+    let desktop = Desktop(focus: a1) { _ in a1 }
+    desktop.react = { d, code, _ in
+        if code == 48 { d.setFocus(a2) } // tab: another field of the same app
+        if code == 36 { d.setFocus(other) }
+    }
+    let rig = WindowRig(turns: [VM.turn(["key tab", "type \"x\"", "key return"]), VM.turn(["done \"ok\""])], policy: AllowAllPolicy(), targets: desktop)
+    desktop.watch(rig.sink)
+    #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
+    #expect(desktop.typed(in: "Forms") == "x", "the same app, no window to compare")
+    // Another app takes the focus (still no window): its process id differs, so `type` waits.
+    let rig2 = WindowRig(turns: [VM.turn(["key f5", "type \"y\""]), VM.turn(["done \"ok\""])], policy: AllowAllPolicy(), targets: desktop)
+    desktop.setFocus(a1)
+    desktop.react = { d, code, _ in if code == 96 { d.setFocus(other) } } // f5
+    desktop.watch(rig2.sink)
+    #expect(await rig2.loop.run(task: "y") == .done(summary: "ok", verified: nil))
+    #expect(desktop.typed(in: "Chat").isEmpty, "not typed into the other app")
+    let sent = await rig2.actor.sent
+    try #require(sent.count == 2)
+    #expect(sent[1].receipts.contains { $0.seq == 2 && $0.outcome == .failed(reason: "not run: keyboard focus moved to Chat, text field, which you have not seen; look at the new frame first") })
+}
+
+/// A line break in `type` is a Return: what comes after it waits for a new frame.
+@Test(.timeLimit(.minutes(1)))
+func aLineBreakInTypeIsAReturn() async throws {
+    let doc = app("TextEdit", pid: 46, element: "doc", role: "text area")
+    let desktop = Desktop(focus: doc) { _ in doc }
+    let rig = WindowRig(turns: [VM.turn(["type \"first line\\nsecond line\"", "type \"more\""]), VM.turn(["done \"ok\""])],
+                        policy: AllowAllPolicy(), targets: desktop)
+    desktop.watch(rig.sink)
+    #expect(await rig.loop.run(task: "write two lines") == .done(summary: "ok", verified: nil))
+    #expect(desktop.typed(in: "TextEdit") == "first line", "nothing after the line break")
+    #expect(desktop.returns == ["TextEdit"])
+    let sent = await rig.actor.sent
+    try #require(sent.count == 2)
+    #expect(notes(sent[1]).contains { $0.hasPrefix("Command #1 ran up to its first return") })
+}
+
+/// `--verify-done never`: a `done` written in the same turn as input is still checked.
+@Test(.timeLimit(.minutes(1)))
+func aBlindDoneIsCheckedEvenWithVerificationOff() async throws {
+    let doc = app("TextEdit", pid: 47, element: "doc", role: "text area")
+    let desktop = Desktop(focus: doc) { _ in doc }
+    let rig = WindowRig(turns: [VM.turn(["type \"milk\"", "done \"wrote milk\""]), VM.turn(["done \"wrote milk\""])],
+                        policy: AllowAllPolicy(), targets: desktop) { $0.verifyDone = false }
+    desktop.watch(rig.sink)
+    #expect(await rig.loop.run(task: "write milk") == .done(summary: "wrote milk", verified: true), "the blind one was checked by the watcher")
+    #expect(await rig.actor.sent.count == 1, "no extra actor turn: the watcher looked")
+}
+
+@Test(.timeLimit(.minutes(1)))
+func aBlindDoneTheWatcherCannotCheckIsNotTaken() async throws {
+    let rig = WindowRig(turns: [VM.turn(["key a", "done \"blind\""]), VM.turn(["done \"seen\""])], policy: AllowAllPolicy(), watcher: []) {
+        $0.verifyDone = false
+    }
+    #expect(await rig.loop.run(task: "x") == .done(summary: "seen", verified: nil), "the next turn, with a fresh frame, said done")
+    let sent = await rig.actor.sent
+    try #require(sent.count == 2)
+    #expect(notes(sent[1]).contains { $0.hasPrefix("Your done came in the same turn as input") })
+}
+
+// MARK: Sending needs a yes
+
+private struct FocusContext: ActionContextProvider {
+    let context: ActionContext
+    func context(at screenPoint: CGPoint?) async -> ActionContext { context }
+}
+
+@Test(.timeLimit(.minutes(1)))
+func returnInAMessagingAppAsksFirstAndADenyIsRefused() async throws {
+    let slackBox = app("Slack", pid: 48, element: "composer", role: "text area", title: "Message #general")
+    let desktop = Desktop(focus: slackBox) { _ in slackBox }
+    let context = FocusContext(context: ActionContext(frontmostBundleID: "com.tinyspeck.slackmacgap", targetAXTitle: "Message #general",
+                                                      targetAXRole: "AXTextArea"))
+    let rig = WindowRig(turns: [VM.turn(["type \"see you at 5\"", "key return", "done \"sent\""]), VM.turn(["done \"not sent\""])],
+                        policy: DefaultSafetyPolicy(), context: context, targets: desktop)
+    desktop.watch(rig.sink)
+    let reasons = Mutex<[String]>([])
+    let watcher = Task { for await u in rig.loop.updates { if case .confirmationNeeded(let r, _) = u { reasons.withLock { $0.append(r) } } } }
+    async let outcome = rig.loop.run(task: "tell them")
+    #expect(await rig.waitFor(isConfirmation))
+    await rig.loop.confirmPending(false, source: .programmatic) // `--on-confirm deny`
+    #expect(await outcome == .done(summary: "not sent", verified: nil))
+    watcher.cancel()
+    #expect(reasons.withLock { $0 }.first?.hasPrefix("This would send what is typed in Slack.") == true)
+    #expect(desktop.typed(in: "Slack") == "see you at 5")
+    #expect(desktop.returns.isEmpty, "Return was never pressed")
+}
+
+/// Return commits (here: sends) while the focus stays where it was, so the focus rule alone
+/// cannot see it: nothing more is typed in the turn.
+@Test(.timeLimit(.minutes(1)))
+func typeAfterReturnInTheSameAppWaits() async throws {
+    let desktop = Desktop(focus: chatPrompt) { _ in chatPrompt }
+    let rig = WindowRig(turns: [VM.turn(["type \"hello\"", "key return", "type \"and more\"", "key return"]), VM.turn(["done \"ok\""])],
+                        policy: AllowAllPolicy(), targets: desktop)
+    desktop.watch(rig.sink)
+    #expect(await rig.loop.run(task: "say hello") == .done(summary: "ok", verified: nil))
+    #expect(desktop.typed(in: "Claude") == "hello")
+    #expect(desktop.returns == ["Claude"], "one Return")
 }

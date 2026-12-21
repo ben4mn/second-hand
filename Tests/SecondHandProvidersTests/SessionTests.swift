@@ -545,3 +545,10 @@ func localServerWithoutKeyAndEndOfStreamWithoutDone() async throws {
     #expect(text.contains("Note: The user started speaking while you worked, so your remaining commands were dropped."))
     #expect(!text.contains("mouse") && !text.contains("pressed a key"))
 }
+
+/// Review 3, item 9: every turn tells the model where keyboard input goes.
+@Test func focusLineIsRendered() {
+    let text = TurnRenderer.text(for: TurnInput(receipts: [], notes: [.text("n")], focus: "Claude, text area \"Prompt\""))
+    #expect(text == "Keyboard focus: Claude, text area \"Prompt\"\nNote: n")
+    #expect(!TurnRenderer.text(for: TurnInput(notes: [.text("n")])).contains("Keyboard focus"), "no line when it is not known")
+}

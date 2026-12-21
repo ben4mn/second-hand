@@ -486,7 +486,7 @@ struct Rig {
     init(turns: [[VirtualModel.Step]], roles: [ModelRole: [[VirtualModel.Step]]] = [:], settings: AgentSettings = .testing,
          safety: any SafetyPolicy = DefaultSafetyPolicy(), context: ActionContext = ActionContext(frontmostBundleID: "com.apple.TextEdit"),
          contextAt: @escaping @Sendable (CGPoint?) -> ActionContext? = { _ in nil },
-         actorCapabilities: ProviderCapabilities = ProviderCapabilities(maxImageLongSide: 1440),
+         actorCapabilities: ProviderCapabilities = ProviderCapabilities(maxImageLongSide: 1440), defaultWatcher: Bool = true,
          configure: (VirtualClock, VirtualScreen) -> Void = { _, _ in }) {
         clock = VirtualClock()
         screen = VirtualScreen(clock: clock)
@@ -495,6 +495,10 @@ struct Rig {
         actor = VirtualModel(clock: clock, turns: turns, capabilities: actorCapabilities)
         var roleSessions: [ModelRole: any ModelSession] = [:]
         for (role, t) in roles { roleSessions[role] = VirtualModel(clock: clock, turns: t) }
+        // A `done` after input in the same turn is always checked: by default the watcher agrees.
+        if defaultWatcher, roleSessions[.watcher] == nil {
+            roleSessions[.watcher] = VirtualModel(clock: clock, turns: Array(repeating: VirtualModel.reply("YES\nthe screen shows it"), count: 40))
+        }
         loop = AgentLoop(dependencies: AgentDependencies(frames: screen, executor: hands, overlay: overlay, model: actor, safety: safety,
                                                          context: FixedContext(byDefault: context, at: contextAt), clock: clock,
                                                          roles: roleSessions, audit: audit),

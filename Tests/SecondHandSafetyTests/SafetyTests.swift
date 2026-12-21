@@ -204,3 +204,39 @@ func ordinaryTextIsNotACredential(_ text: String) {
     await log.record(AuditRecord(session: "a", seq: 1, frame: nil, command: "click 1,1", category: "pointer"))
     #expect(await log.failures == 1)
 }
+
+// MARK: - Sending needs a yes
+
+private func key(_ chords: [KeyChord]) -> ParsedCommand { ParsedCommand(seq: 1, frame: nil, sourceLine: "", command: .key(chords)) }
+private func typing(_ t: String) -> ParsedCommand { ParsedCommand(seq: 1, frame: nil, sourceLine: "", command: .type(t)) }
+
+@Test func returnInAMessagingAppsTextFieldIsASend() {
+    let policy = DefaultSafetyPolicy()
+    let slack = ActionContext(frontmostBundleID: "com.tinyspeck.slackmacgap", targetAXTitle: "Message #general", targetAXRole: "AXTextArea")
+    #expect(policy.review(key([KeyChord([], .named(.return))]), context: slack) == .confirm(reason: "This would send what is typed in Slack."))
+    #expect(policy.review(key([KeyChord(.cmd, .named(.return))]), context: slack) == .confirm(reason: "This would send what is typed in Slack."))
+    #expect(policy.review(key([KeyChord(.shift, .named(.return))]), context: slack) == .allow, "shift+return starts a new line")
+    #expect(policy.review(typing("hi\nthere"), context: slack) == .confirm(reason: "This would send what is typed in Slack."), "a line break is a return")
+    #expect(policy.review(typing("hi there"), context: slack) == .allow)
+    let claude = ActionContext(frontmostBundleID: "com.anthropic.claudefordesktop", targetAXTitle: "Prompt", targetAXRole: "AXTextArea")
+    #expect(policy.review(key([KeyChord([], .named(.return))]), context: claude) == .confirm(reason: "This would send what is typed in Claude."))
+    let button = ActionContext(frontmostBundleID: "com.apple.mail", targetAXTitle: "Inbox", targetAXRole: "AXRow")
+    #expect(policy.review(key([KeyChord([], .named(.return))]), context: button) == .allow, "not in a text field")
+}
+
+@Test func inABrowserOnlyAMessageBoxIsASend() {
+    let policy = DefaultSafetyPolicy()
+    let compose = ActionContext(frontmostBundleID: "com.google.Chrome", targetAXTitle: "Write a message", targetAXRole: "AXTextArea")
+    #expect(policy.review(key([KeyChord([], .named(.return))]), context: compose) == .confirm(reason: "This would send what is typed in Chrome."))
+    let search = ActionContext(frontmostBundleID: "com.google.Chrome", targetAXTitle: "Search", targetAXRole: "AXTextField")
+    #expect(policy.review(key([KeyChord([], .named(.return))]), context: search) == .allow)
+    let other = ActionContext(frontmostBundleID: "com.apple.TextEdit", targetAXRole: "AXTextArea")
+    #expect(policy.review(key([KeyChord([], .named(.return))]), context: other) == .allow)
+}
+
+@Test func theMessagingListIsData() {
+    var policy = DefaultSafetyPolicy()
+    policy.messagingApps["com.example.chat"] = "Example Chat"
+    let ctx = ActionContext(frontmostBundleID: "com.example.chat", targetAXRole: "AXTextField")
+    #expect(policy.review(key([KeyChord([], .named(.return))]), context: ctx) == .confirm(reason: "This would send what is typed in Example Chat."))
+}

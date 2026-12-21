@@ -25,14 +25,22 @@ public struct TargetIdentity: Hashable, Sendable {
     public var window: TargetToken?
     /// The element belongs to Second Hand itself (its HUD or a panel). Never a target.
     public var isOwnProcess: Bool
+    /// For the model's focus line: the app's name, the element's role description ("text
+    /// area") and its title. Never its value.
+    public var appName: String?
+    public var roleDescription: String?
+    public var title: String?
 
     public init(pid: Int32? = nil, frontmostPID: Int32? = nil, element: TargetToken? = nil, window: TargetToken? = nil,
-                isOwnProcess: Bool = false) {
+                isOwnProcess: Bool = false, appName: String? = nil, roleDescription: String? = nil, title: String? = nil) {
         self.pid = pid
         self.frontmostPID = frontmostPID
         self.element = element
         self.window = window
         self.isOwnProcess = isOwnProcess
+        self.appName = appName
+        self.roleDescription = roleDescription
+        self.title = title
     }
 }
 
@@ -91,6 +99,34 @@ struct PromptRecord: Sendable {
 
     /// The index of the recorded point at `p`, if it was looked up.
     func index(of p: CGPoint) -> Int? { points.firstIndex { hypot($0.x - p.x, $0.y - p.y) < 1 } }
+}
+
+/// Where keyboard input goes, as rule 2 of "see before you type" compares it: the app
+/// (process) and window of the focused element. Without an element (or a window), the
+/// app alone (the frontmost app's pid when there is no element).
+struct FocusKey: Equatable, Sendable {
+    var pid: Int32?
+    var window: TargetToken?
+
+    /// Nil for Second Hand's own UI, which keyboard input never goes to.
+    init?(_ t: TargetIdentity?) {
+        guard let t else { pid = nil; window = nil; return }
+        if t.isOwnProcess { return nil }
+        if t.element != nil {
+            pid = t.pid ?? t.frontmostPID
+            window = t.window
+        } else {
+            pid = t.frontmostPID
+            window = nil
+        }
+    }
+
+    /// True if input may go to `now`, given that it may go here: the same app and window,
+    /// or the same app when either side has no window.
+    func admits(_ now: FocusKey) -> Bool {
+        if let w = window, let nw = now.window { return pid == now.pid && w == nw }
+        return pid == now.pid
+    }
 }
 
 /// The target of a command check A refused, to notice the same refusal twice in a row.

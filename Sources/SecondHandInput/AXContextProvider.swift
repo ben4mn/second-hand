@@ -41,13 +41,22 @@ public struct AXTarget: Hashable, Sendable {
     public var window: AXRef?
     /// The element belongs to this process (Second Hand's own window or panel).
     public var isOwnProcess: Bool
+    /// For people and the model: the element's app, its role description ("text area")
+    /// and its title (or description). Never its value.
+    public var appName: String?
+    public var roleDescription: String?
+    public var title: String?
 
-    public init(pid: Int32? = nil, frontmostPID: Int32? = nil, element: AXRef? = nil, window: AXRef? = nil, isOwnProcess: Bool = false) {
+    public init(pid: Int32? = nil, frontmostPID: Int32? = nil, element: AXRef? = nil, window: AXRef? = nil, isOwnProcess: Bool = false,
+                appName: String? = nil, roleDescription: String? = nil, title: String? = nil) {
         self.pid = pid
         self.frontmostPID = frontmostPID
         self.element = element
         self.window = window
         self.isOwnProcess = isOwnProcess
+        self.appName = appName
+        self.roleDescription = roleDescription
+        self.title = title
     }
 }
 
@@ -138,7 +147,8 @@ public struct SystemAXBackend: AXBackend {
     }
 
     public func target(at point: CGPoint?) -> AXTarget? {
-        let frontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let front = NSWorkspace.shared.frontmostApplication
+        let frontmost = front?.processIdentifier
         let found: AXUIElement?
         if let point {
             let system = AXUIElementCreateSystemWide()
@@ -148,12 +158,15 @@ public struct SystemAXBackend: AXBackend {
         } else {
             found = focused()
         }
-        guard let element = found else { return frontmost.map { AXTarget(frontmostPID: $0) } }
+        guard let element = found else { return frontmost.map { AXTarget(frontmostPID: $0, appName: front?.localizedName) } }
         AXUIElementSetMessagingTimeout(element, timeout)
         var pid: pid_t = 0
         let owner: Int32? = AXUIElementGetPid(element, &pid) == .success ? pid : nil
+        let app = owner.flatMap { NSRunningApplication(processIdentifier: $0)?.localizedName } ?? front?.localizedName
+        let title = string(element, kAXTitleAttribute).flatMap { $0.isEmpty ? nil : $0 } ?? string(element, kAXDescriptionAttribute)
         return AXTarget(pid: owner, frontmostPID: frontmost, element: AXRef(element), window: self.element(element, kAXWindowAttribute).map(AXRef.init),
-                        isOwnProcess: owner == ProcessInfo.processInfo.processIdentifier)
+                        isOwnProcess: owner == ProcessInfo.processInfo.processIdentifier, appName: app,
+                        roleDescription: string(element, kAXRoleDescriptionAttribute), title: title.map { String($0.prefix(80)) })
     }
 
     private func focused() -> AXUIElement? {

@@ -143,7 +143,7 @@ func cliRunDoneExitsZeroAndWritesLatency() async throws {
     let log = Lines(), out = Lines()
     let code = await runner(log, out).run(args, environment: env)
     #expect(code == 0)
-    #expect(out.all == ["Done: typed hello (not verified)"], "the fake watcher gives no verdict")
+    #expect(out.all == ["Done: typed hello"], "a done after input is always checked (the fake watcher agrees)")
     #expect(log.all.contains("  > click 3,3"))
     let json = try JSONSerialization.jsonObject(with: Data(contentsOf: dir.appending(path: "lat.json"))) as? [String: Any]
     let meta = json?["metadata"] as? [String: String]
@@ -215,8 +215,9 @@ func cliAsksAtATerminalAndRecordsPromptsAndUsage() async throws {
     #expect(prompts?.first?["kind"] == "confirm" && prompts?.first?["answer"] == "approved")
     #expect(json?["turns"] as? Int == 2)
     let usage = json?["usage"] as? [String: [String: Any]]
-    // Two turns plus the done check, which falls back to the actor's session (no watcher here).
-    #expect(usage?["actor"]?["calls"] as? Int == 3, "every call on the actor's session is metered")
+    // Two turns; the done check goes to the watcher.
+    #expect(usage?["actor"]?["calls"] as? Int == 2, "every call on the actor's session is metered")
+    #expect(usage?["watcher"]?["calls"] as? Int == 1)
     #expect(usage?["safety"]?["calls"] as? Int == 1, "role calls are metered too")
     #expect((json?["summary"] as? [String: Any])?["frameToFirstCommand"] != nil)
 }

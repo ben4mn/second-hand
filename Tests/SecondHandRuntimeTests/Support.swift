@@ -139,6 +139,9 @@ final class FakeEnvironment: SessionEnvironment, @unchecked Sendable {
         self.policy = policy
     }
 
+    /// The watcher when a test gives none: it says YES.
+    let defaultWatcher = ScriptedModelSession(turns: Array(repeating: [.action("YES\nthe screen shows it")], count: 40))
+
     var recording: RecordingExecutor? { executor as? RecordingExecutor }
     var holding: HoldingHands? { executor as? HoldingHands }
 
@@ -159,6 +162,11 @@ final class FakeEnvironment: SessionEnvironment, @unchecked Sendable {
         for (role, s) in roles {
             sessions[role] = RoleSession(session: s, config: SessionConfig(systemPrompt: role.rawValue, modelID: "m",
                                                                            apiKey: APIKeyReference(keychainAccount: "test"), role: role))
+        }
+        if sessions[.watcher] == nil, overrides[.watcher] == nil {
+            // A `done` after input in the same turn is always checked: by default the watcher agrees.
+            sessions[.watcher] = RoleSession(session: defaultWatcher, config: SessionConfig(systemPrompt: "watcher", modelID: "m",
+                                                                                           apiKey: APIKeyReference(keychainAccount: "test"), role: .watcher))
         }
         for (role, o) in overrides {
             sessions[role] = RoleSession(session: o, config: SessionConfig(systemPrompt: role.rawValue, modelID: "m",

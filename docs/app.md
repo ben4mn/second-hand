@@ -59,7 +59,10 @@ Voice (docs/ears.md): `VoiceController` owns the `VoiceSource` and routes each e
 with `VoiceRouting` (pure): an utterance starts a task when none runs, speech barges in
 while the agent thinks or acts, an utterance answers a question, "stop" stops, a stable
 draft plans ahead in a warm session, and raw audio goes to a live actor session.
-`Session` is its `VoiceTarget`; voice state reaches the HUD as `SessionEvent.voice`.
+`Session` is its `VoiceTarget`; voice state reaches the HUD as `SessionEvent.voice`. A
+spoken answer goes to the question that was pending when the user began to speak, by its
+id (`pendingQuestionID()`, then `answer(id:text:source: .voice)`), never to a
+confirmation.
 
 Also in the runtime:
 
@@ -75,55 +78,189 @@ Also in the runtime:
 - `AppSettings` (+ `UserDefaultsSettingsStore`): preset, per-role overrides,
   compatible-server URL, hotkey, cursor speed, blocked apps, audit location,
   overlay on/off, measured checks, voice (`VoiceSettings`: listen when the bar opens,
-  run when I stop talking, end-of-speech pause, plan while I talk). API keys are never in settings:
-  Keychain only.
+  run when I stop talking, end-of-speech pause, plan while I talk), plan before acting
+  (`planFirst`). Missing or bad fields decode as their defaults. API keys are never in
+  settings: Keychain only.
 - View logic for the app, tested with `swift test`: `ReadinessBanner` (none / yellow
-  C / red F with "Run anyway"), `SetupPicker`, `CommandBarLogic`, `HUDState` (folds
-  session events into what the pill shows), `VoiceCaption` (the orb and the live
+  C / red F with "Run anyway"; a dash for a setup not tested yet), `SetupPicker`,
+  `CommandBarLogic`, `HUDState` (folds session events into what the pill shows),
+  `RunResult` and `ProviderProblem` (results and provider failures in plain words),
+  `ConfirmationGate`, `PermissionFlow`, `RecentRuns`, `VoiceCaption` (the orb and the live
   caption), `HotkeySpec`.
 - Keys: `EnvironmentKeyResolver` (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
   `GEMINI_API_KEY`, `SH_OPENAI_COMPAT_API_KEY`) chained before the Keychain.
 
 ## App
 
-- **Menu bar** (`hand.point.up.left`, filled while running): status, New Task,
-  Stop, Settings, Permissions, Welcome Guide, Show Audit Log, Quit.
-- **Command bar** (global hotkey, default ⌥Space; Carbon hot key, no extra
-  permission): "What should I do?", the setup chip with its grade (click to switch
-  preset), a hint line (missing key, C warning, F block), "Run anyway" for F, Run.
-  It is a non-activating panel, so the app you were in stays frontmost. The mic
-  button next to Run (⌘L while the bar is open) listens: a small orb follows the
-  level, the live transcript fills the field with the volatile tail dimmer, and the
-  task runs when you stop talking ("Run when I stop talking", on by default) or waits
-  for Run. Closing the bar turns the microphone off and drops what you were saying;
-  voice starts a task only while the bar is open. On macOS 15 the button is disabled
-  ("Needs macOS 26").
-- **HUD** while running: a pill under the menu bar with the state, the current
-  command, elapsed time, Pause and Stop. Inline prompts, no modal dialogs:
-  confirmations ("Allow / Deny"), questions (answer field), and "Paused, you took
-  over. Resume?". Double Escape stops (Hands' event tap). After a prompt is
-  answered the panel gives up keyboard focus so typing never lands in it. With voice
-  on: the listening orb, the live caption and a mic toggle. Voice that was on when the
-  run started stays on, so you can talk over the agent ("Listening" while it waits for
-  you to finish) or say "stop".
-- **Settings**: Setup (presets with grades, per-role model overrides, server URL
-  for OpenAI-compatible, readiness banner, "Check this setup"), API Keys
-  (Keychain only, env-var keys shown as such), General (hotkey recorder, Voice:
-  listen when the bar opens, run when I stop talking, plan while I talk (starts capture
-  and a planner call on a pause, before the task is committed), end-of-speech pause and
-  a status line such as "Needs macOS 26" or "Downloading speech model"; cursor speed, overlay,
-  blocked apps, audit log location), Permissions.
-- **Onboarding** on first launch: permissions, pick a preset, paste a key, run the
-  test task "open TextEdit and type hello".
-- `--ui-snapshot <dir>` opens the command bar and settings, writes PNGs and quits
-  (for docs; never starts a task).
+The app's view logic lives in the runtime (`Presentation.swift`, `PermissionFlow.swift`,
+`RecentRuns.swift`, `PlainErrors.swift`, tested with `swift test`); the views in
+`App/SecondHand` only draw it.
+
+### Menu bar
+
+`hand.point.up.left`, filled while a task runs. While running: the HUD's headline and
+Stop. Otherwise: a status line ("Ready · Anthropic Fast", "Needs permission: Screen
+Recording", "Restart to finish: Screen Recording"). Then where the screen goes ("Screen is
+sent to Anthropic while a task runs", "Screen stays on this Mac"), a line when the
+shortcut did not register, New Task (with its shortcut), a Recent submenu, Settings,
+Permissions, Welcome Guide, Show Audit Log and Quit.
+
+### Command bar
+
+The global shortcut (default ⌥Space; a Carbon hot key, no extra permission) opens a
+non-activating panel, so the app you were in stays frontmost. It holds "What should I
+do?" (grows to four lines, then scrolls), the microphone button, Run, and below them the
+setup chip with its grade (click it to switch setup), one hint line, "Run anyway" for a
+grade F setup, "Check this setup" for a setup that is not tested yet, and the Settings
+gear.
+
+- **Microphone** (⌘L while the bar is open): a small orb follows the level, the live
+  transcript fills the field with the volatile tail dimmer, and the task runs when you
+  stop talking ("Run when I stop talking", on by default) or waits for Run. Closing the
+  bar turns the microphone off and drops what you were saying; voice starts a task only
+  while the bar is open. When voice cannot run (macOS 15, a language the on-device model
+  lacks, the microphone denied) the button looks dimmed and a click says why under the
+  field.
+- **Recent runs** show under an empty field: the five newest distinct tasks of this app
+  session with their outcome, how long they took and when ("6 s · just now"; the tooltip
+  says "Took 6 seconds" and shows the whole task). A click puts the task back in the
+  field; Up and Down step through earlier tasks like a shell history. Recent runs are
+  kept in memory only (at most 20): task text never goes to disk.
+- **Before Run** the bar checks the permissions a run needs (Screen Recording,
+  Accessibility, Input Monitoring). A missing one shows a notice with "Open Permissions";
+  one that is on in System Settings but needs a restart shows "Restart". Run is disabled
+  while a key is missing or the grade is F without "Run anyway".
+
+### HUD
+
+A pill under the menu bar of the captured display, from the moment Run is pressed: the
+task at once, the elapsed time, the microphone toggle, Pause and Stop. Its headline and
+the line under it, in plain words:
+
+| Headline | Line under it |
+|---|---|
+| Getting ready | the task |
+| Thinking / Working | what it is doing: "Clicking", "Typing", "Scrolling", "Waiting for the screen", ...; while the session waits: "Planning", "Checking the result", "Trying another way" (`SessionActivity`); while a failed or silent turn is sent again: "The model is slow. Trying again" |
+| Listening | the task (voice: you are talking over the agent) |
+| Needs your OK | the task, with the reason and Deny / Allow |
+| Has a question | the task, with the question and an answer field |
+| Paused, you took over / Paused / Paused on an error | the task, with Resume (an error in plain words) |
+
+The agent's latest `say` line shows under the headline (up to three lines) while the run
+is active. With voice on, the listening orb and the live caption show too.
+
+**Prompts.** Confirmations and questions are inline, never modal. Each prompt has an id
+(`SessionEvent.promptRequest`), and the pill answers with the id it drew the prompt
+with (`Session.confirm(id:approved:source:)`, `answer(id:text:source:)`, source
+`.userInterface`): a button of an old prompt can never answer a newer one, and a question
+starts with an empty field. Allow works half a second after a confirmation appears and
+not again after an answer until the next prompt (`ConfirmationGate`); Deny is never
+delayed. An event the agent posted (it carries the agent's tag) never answers a prompt.
+Voice answers questions only, never confirmations, and only the question that was on
+screen when you began to speak (source `.voice`). After the answer the pill gives up
+keyboard focus, so the agent's typing never lands in it.
+
+**Your input after an answer** (docs/agent-loop.md, "Answers and the user's input"). After
+Allow or an answer in the pill, moving the pointer only delays the next action until you
+are still. A click, key press or scroll after that makes the agent look at the screen
+again and plan again from a fresh picture, without asking again for what you approved;
+it does not pause the run. Once the next action starts, your input is a takeover, as
+everywhere else. Double Escape stops at any time.
+
+**The pill and the mouse.** While the agent may act, the pill lets clicks through to what
+is under it, and takes the mouse only while your own pointer is over it
+(`PillMouseGate`); with a prompt, a pause or a result it always takes the mouse.
+
+**Results stay readable.** A finished run shows its headline ("Done", "Done (not
+verified)", "Failed", "Timed out", "Did not start", "Stopped", "Stopped after an error")
+and the full summary or message. A provider failure says what happened and what to do
+(`ProviderProblem`): "The server refused the key. Check the key in Settings." (401, 403),
+"The model provider is limiting requests. Try again in a moment." (429), "The model
+provider is having trouble. Try again." (5xx, 529, overloaded), "The model did not answer
+in time.", "No connection to the model server." Copy puts the headline, that line and the
+provider's own message on the clipboard. A failure stays until you close it or start a
+task, with Copy and Try again; any other result hides after 15 s, and the count stops
+while the pointer is over the pill.
+
+### Settings
+
+The window opens at the top with no field focused, is resizable down to 560 x 440, and
+each tab scrolls.
+
+- **Setup**: one "Setup" pop-up (every setup with its grade, "(not tested yet)" when there
+  is none) and a card with its summary, warning and the model per role ("No planner" when
+  it has none). For an OpenAI-compatible server the card has a Server group with the
+  address. Then the per-role model pop-ups ("Setup default: ..."), "Plan before acting"
+  (`AppSettings.planFirst`, off by default; "Starts slower. Can help on long tasks.";
+  disabled, with the reason, for a setup without a planner), and Readiness: the grade with
+  what it rests on ("Tested: passed 20 of 20 real test tasks", "Measured on this Mac ...",
+  "Estimated from the model catalog"), "Check this setup", and a better setup to switch to
+  with one sentence saying why. A setup with nothing measured or tested behind its grade
+  shows a dash, not a letter, and reads "Not tested yet. Check this setup to see its speed
+  and accuracy."
+- **API Keys**: one row per provider, Keychain only, a key from the environment shown as
+  such.
+- **General**: the shortcut recorder (with a notice when another app owns it); Voice
+  (listen when the bar opens, run when I stop talking, plan while I talk, end-of-speech
+  pause, and a status line such as "Needs macOS 26"; how to talk is shown only where voice
+  works); cursor speed, overlay, blocked apps, audit log location.
+- **Permissions**: the same rows as the Permissions window.
+
+### Permissions and Restart
+
+One honest state per permission (`PermissionFlow`): Not granted (Grant), Waiting for you
+(a spinner, "1. Turn on Second Hand in System Settings. 2. Come back here." and Open
+System Settings; after 20 s a hint that the switch may belong to an older build, with
+Reset, which runs `tccutil reset` for this app and asks again), Granted, needs a restart
+(one Restart button), Granted. Grant shows the system's own request once, then opens the
+right pane. The window's heading follows the state: "Second Hand needs a few
+permissions", "One permission left", "Restart Second Hand to finish", "Second Hand has
+what it needs".
+
+macOS does not let a running process see some grants made while it runs, so the app asks
+a fresh copy of itself (`--permission-probe <permission>`) and tells "granted but needs a
+restart" from "off". While a grant is in progress the window floats beside System
+Settings and comes forward when a row turns granted. State is checked every second while a
+row waits or a window that shows it is open, every 5 s while a needed permission is
+missing, and not at all otherwise. Restart relaunches the app and comes back to the window
+and onboarding step it left (`ResumePoint`); macOS's own "Quit & Reopen" does the same.
+
+### The agent never operates the app
+
+Capture leaves the app's windows out, so the model cannot see them, and
+`AgentInputGuard` drops every event the agent posted (it carries the agent's tag) before
+any of the app's windows sees it; the floating panels refuse such events a second time.
+
+### Onboarding
+
+On first launch, four steps: Permissions; pick a setup (the list opens at the top, and
+scrolls to the saved setup only when it is not in the first screenful); connect it (named
+by what the setup needs, "Connect My Gateway" or "Add your Anthropic key": the server
+address when it uses an OpenAI-compatible server, and a key per provider it needs); try
+it ("open TextEdit and type hello", with "Check this setup" for a setup not tested yet,
+the reason when Run cannot start, and the shortcut or why it does not work).
+
+### Offscreen renders
+
+`"Second Hand.app/Contents/MacOS/Second Hand" --render-screens <folder>` builds every
+screen's real view in the window or panel the app uses, with fixed test state, draws each
+in light and in dark ("dark-" in front of the name) to a 2x PNG, writes `index.json`
+(file, screen, state, appearance, size) and exits 0. It registers nothing, asks for and
+polls no permission, touches no Keychain and no settings on disk, and starts no capture,
+voice or network, so it is safe to run next to the installed app. Two states that draw
+the same bytes fail the run (exit 1). Fixtures (`ScreenRenderer.swift`) use generic names
+only: a user setup "My Gateway Fast" on `https://gateway.example.com/v1`.
+
+`--ui-snapshot <dir>` opens the real command bar and Settings, writes PNGs and quits (for
+docs; never starts a task).
 
 ## CLI
 
 ```sh
 swift build -c release --product secondhand
 secondhand run "<task>" --setup <preset|path.json> [--max-turns N] [--timeout s]
-               [--classic] [--latency-json out.json] [--audit out.jsonl] [--base-url URL]
+               [--classic] [--plan-first] [--verify-done always|unseen|never]
+               [--latency-json out.json] [--audit out.jsonl] [--base-url URL]
                [--run-anyway] [--no-overlay] [--on-confirm deny|approve|ask]
                [--auto-deny-confirms] [--quiet]
 secondhand check-setup <preset|path.json> [--measure] [--base-url URL]
@@ -147,10 +284,19 @@ secondhand permissions
   (SSH without a TTY, CI, the e2e runner); `--auto-deny-confirms` (= `--on-confirm
   deny`) denies without asking, `--on-confirm approve` approves. Questions get a
   "nobody can answer" reply.
-- `--latency-json` writes the agent's latency report (every `LatencyStage`, with
-  `frameToFirstCommand`) plus `usage` (tokens per role: calls, input, output, cache
-  read and write, model), `prompts` (each confirmation or question and its answer)
-  and `turns`.
+- `--plan-first`: the setup's planner writes a plan before the first action and the actor
+  waits for it (`AgentSettings.planFirst`). Without it the actor starts at once; recovery
+  planning after failed turns runs either way. The app's "Plan before acting" is the same.
+- `--verify-done always|unseen|never`: when the watcher checks a `done` against the
+  screen. `always` (the default) checks every one; `unseen` skips the check when the turn
+  that wrote `done` ran no input and the screen did not change; `never` takes `done` as
+  given.
+- `--latency-json` writes the agent's latency report (report `version` 2: every
+  `LatencyStage`, with `frameToFirstCommand`, and a `task` block with `startupMs`,
+  `planMs`, `firstActionMs`, `doneCheckMs`, `teardownMs` and `totalMs`, each absent when
+  not recorded; see docs/agent-loop.md) plus `usage` (tokens per role: calls, input,
+  output, cache read and write, model), `prompts` (each confirmation or question and its
+  answer) and `turns`.
 - `--setup` takes a preset id or name, or a JSON file holding a `ModelSetup`
   (`{"actor": {"provider": "anthropic", "modelID": "claude-sonnet-5-5"}}`) or a
   preset. `--base-url` (or `SH_OPENAI_COMPAT_BASE_URL`) points the

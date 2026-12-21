@@ -127,6 +127,37 @@ fields are never read. AX calls use a 250 ms messaging timeout.
 `targetAXValue`, `targetIsSecureTextField`); the change is additive with
 defaults, so existing callers compile unchanged.
 
+### Context handoff
+
+The agent looks up the element under each input command for its safety review, and
+the gate looks again right before Hands posts. `ContextHandoff` (`Sources/SecondHandInput/ContextHandoff.swift`)
+saves the second Accessibility call when nothing can have changed the target. The
+runtime builds one per task and wires both sides to it:
+
+```swift
+let lookups = ContextHandoff(provider: AXContextProvider())
+InputExecutor.live(gate: ..., contextProvider: lookups.provider, contextHandoff: lookups)
+// the agent loop gets lookups.agentProvider as its ActionContextProvider
+```
+
+Every lookup through `agentProvider` is a real one, and it is offered to the next gate
+check. The gate takes it instead of looking up again only when all of these hold:
+
+- it was for the same screen point;
+- it started at most `maxAgeMs` (50 ms) before the gate check;
+- no real user input arrived since it started (`InputArbiter.lastUserInputAt`);
+- Hands posted nothing of its own from `agentQuietMs` (1 s) before it started until the
+  gate check (`InputExecutor.lastPostedAt`). The agent's own Tab can move focus to a
+  password field a moment later, so a lookup right after the agent's input is never
+  reused;
+- no gate check used it yet: each lookup serves one check.
+
+Otherwise the gate looks up afresh, as it always does without a handoff (the script
+runner, tests). In practice the first command of a turn reuses the agent's lookup (the
+screen settled while the model wrote), and commands chained right after other input
+look up again. What neither lookup covers is a change the app makes on its own within
+those 50 ms. Tests: `Tests/SecondHandInputTests/ContextHandoffTests.swift`.
+
 ## Overlay
 
 `ScreenOverlay` → `OverlayController` → one `OverlayCanvas` (Core Animation layer

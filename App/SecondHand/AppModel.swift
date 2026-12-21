@@ -116,6 +116,11 @@ final class AppModel {
         settings.providersNeedingKeys(catalog: catalog).filter { !storedKeys.contains($0) && !hasEnvironmentKey($0) }
     }
     var usesCompatibleProvider: Bool { setup.distinctChoices.contains { $0.provider == .openAICompatible } }
+    /// The display a run captures: the command bar and the HUD open there.
+    var capturedDisplayID: CGDirectDisplayID {
+        CapturedDisplay.id(for: settings.liveConfiguration(catalog: catalog))
+    }
+
     /// "Screen is sent to Anthropic while a task runs" or "Screen stays on this Mac".
     var screenLine: String { ScreenDestination.line(for: setup, compatibleBaseURL: settings.compatibleBaseURL) }
 

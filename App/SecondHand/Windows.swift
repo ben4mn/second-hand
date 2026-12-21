@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import SecondHandRuntime
 import SwiftUI
 
 /// A borderless floating panel that can take keyboard focus without activating the
@@ -70,9 +71,8 @@ final class CommandBarController {
         pinnedTop = nil
         panel.contentView = host
         panel.setContentSize(host.fittingSize)
-        if let screen = NSScreen.main {
-            let f = screen.visibleFrame
-            panel.setFrameOrigin(NSPoint(x: f.midX - panel.frame.width / 2, y: f.maxY - f.height * 0.28 - panel.frame.height))
+        if let screen = NSScreen.captured(model.capturedDisplayID) {
+            panel.setFrameOrigin(PanelPlacement.commandBar(in: screen.visibleFrame, size: panel.frame.size))
         }
         pinnedTop = panel.frame.maxY
         panel.makeKeyAndOrderFront(nil)
@@ -183,11 +183,22 @@ final class HUDController {
         panel.orderFrontRegardless()
     }
 
-    /// Keeps the pill centered just under the menu bar as it grows and shrinks.
+    /// Keeps the pill centered just under the menu bar of the captured display as it
+    /// grows and shrinks.
     private func pinTop() {
-        guard let panel, let screen = NSScreen.main else { return }
-        let f = screen.visibleFrame
-        panel.setFrameOrigin(NSPoint(x: f.midX - panel.frame.width / 2, y: f.maxY - 10 - panel.frame.height))
+        guard let panel, let screen = NSScreen.captured(model.capturedDisplayID) else { return }
+        panel.setFrameOrigin(PanelPlacement.hud(in: screen.visibleFrame, size: panel.frame.size))
+    }
+}
+
+extension NSScreen {
+    /// The screen showing display `id`, else the first screen (the main display). Not
+    /// `NSScreen.main`, which is the screen with keyboard focus.
+    @MainActor
+    static func captured(_ id: CGDirectDisplayID) -> NSScreen? {
+        CapturedDisplay.pick(NSScreen.screens, target: id) {
+            ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+        }
     }
 }
 

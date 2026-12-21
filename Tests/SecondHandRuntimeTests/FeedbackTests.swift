@@ -219,3 +219,22 @@ import Testing
         #expect(VoiceNotice.caption(ok) == nil, "nothing to explain when voice can run or is still being checked")
     }
 }
+
+// MARK: - Which display the panels go on
+
+@Test func panelsGoOnTheDisplayThatIsCaptured() {
+    #expect(CapturedDisplay.id(configured: 7) == 7)
+    #expect(CapturedDisplay.id(configured: nil) == CGMainDisplayID(), "capture defaults to the main display")
+    #expect(CapturedDisplay.id(for: LiveConfiguration(catalog: TestCatalog.catalog)) == CGMainDisplayID(),
+            "the app's configuration captures the main display")
+
+    struct Screen: Equatable { var id: CGDirectDisplayID?; var name: String }
+    let screens = [Screen(id: 2, name: "built-in"), Screen(id: 5, name: "external"), Screen(id: nil, name: "odd")]
+    #expect(CapturedDisplay.pick(screens, target: 5, id: \.id)?.name == "external", "not the one with keyboard focus")
+    #expect(CapturedDisplay.pick(screens, target: 9, id: \.id)?.name == "built-in", "unknown display: the first screen")
+    #expect(CapturedDisplay.pick([Screen](), target: 1, id: \.id) == nil)
+
+    let visible = CGRect(x: 1000, y: 0, width: 2000, height: 1000)
+    #expect(PanelPlacement.commandBar(in: visible, size: CGSize(width: 700, height: 100)) == CGPoint(x: 1650, y: 620))
+    #expect(PanelPlacement.hud(in: visible, size: CGSize(width: 520, height: 60)) == CGPoint(x: 1740, y: 930))
+}

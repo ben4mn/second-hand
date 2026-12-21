@@ -121,25 +121,23 @@ struct SetupPane: View {
     private var checkStatus: some View { CheckStatusLine(model: model) }
 }
 
-/// The OpenAI-compatible server the setup talks to, in its own group of the detail card.
+/// The OpenAI-compatible server the setup talks to, in its own group of the detail card:
+/// the address it uses and where it comes from, and where its key comes from.
 private struct ServerGroup: View {
     let model: AppModel
-    @State private var baseURL = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             Text("Server").font(.subheadline.weight(.semibold))
-            TextField("Server address", text: $baseURL, prompt: Text(verbatim: RuntimeCatalog.localBaseURL.absoluteString), axis: .vertical)
-                .lineLimit(1...3) // a long address wraps instead of running out of the field
-                .labelsHidden()
-                .multilineTextAlignment(.leading)
-                .textFieldStyle(.roundedBorder)
-                .onSubmit { model.update { $0.compatibleBaseURL = baseURL } }
-            Text("Ollama, LM Studio, vLLM or OpenRouter. A server on this Mac needs no key.")
-                .font(.caption).foregroundStyle(.secondary)
+            ServerAddressField(model: model)
+            if let server = model.server, server.needsKey {
+                KeySourceEditor(model: model, host: server.hostKey) {
+                    Text(model.storedKeys.contains(.openAICompatible) ? "The key saved on the API Keys tab is used." : "Paste the key on the API Keys tab.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
         }
         .padding(.vertical, 2)
-        .onAppear { baseURL = model.settings.compatibleBaseURL }
     }
 }
 
@@ -261,6 +259,8 @@ private struct KeyRow: View {
 
     private var stored: Bool { model.storedKeys.contains(provider) }
     private var needed: Bool { model.providersNeedingKeys.contains(provider) }
+    /// The setup's key for this provider comes from a command (for its server host).
+    private var command: (command: String, host: String)? { provider == .openAICompatible ? model.activeKeyCommand : nil }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -268,7 +268,9 @@ private struct KeyRow: View {
                 Text(provider.displayName).font(.body.weight(.medium))
                 if needed { Text("used by this setup").font(.caption2).foregroundStyle(.secondary) }
                 Spacer()
-                if stored {
+                if command != nil {
+                    EmptyView() // said once, below, in place of the paste field
+                } else if stored {
                     NoticeLabel(text: "In Keychain", symbol: "checkmark.seal.fill", tint: .success)
                 } else if model.hasEnvironmentKey(provider) {
                     NoticeLabel(text: "From \(provider.environmentVariable)", symbol: "terminal", tint: .secondary)
@@ -277,6 +279,15 @@ private struct KeyRow: View {
                                 tint: needed ? .failure : .secondary)
                 }
             }
+            if let command {
+                // In place of the paste field: the key is not kept anywhere to paste over.
+                VStack(alignment: .leading, spacing: 2) {
+                    Label("Key comes from a command", systemImage: "terminal").font(.callout)
+                    Text("Second Hand runs your command for \(command.host) when a task starts. Change it on the Setup tab.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
             HStack {
                 SecureField("\(provider.displayName) key", text: $text, prompt: Text(stored ? "Replace key" : "Paste key"))
                     .labelsHidden()
@@ -301,6 +312,7 @@ private struct KeyRow: View {
                     }
                 }
                 .frame(width: 18)
+            }
             }
         }
         .padding(.vertical, 2)

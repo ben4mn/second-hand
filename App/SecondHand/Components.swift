@@ -236,3 +236,117 @@ extension View {
     /// See `VisibleScroller`.
     func visibleScroller() -> some View { modifier(VisibleScroller()) }
 }
+
+/// "Saved key" or "Key from a command" for the OpenAI-compatible server `host` (Settings'
+/// detail card and the welcome guide's step 3). The command is plain app UI: only the
+/// user types it (the agent's own input never reaches the app's windows), it is saved
+/// for this host only, and Test says whether it gave a key without ever showing it.
+struct KeySourceEditor<SavedKey: View>: View {
+    let model: AppModel
+    let host: String
+    @ViewBuilder var savedKey: () -> SavedKey
+    @State private var useCommand = false
+    @State private var command = ""
+
+    static var caption: String { "Second Hand runs this command on your Mac and uses what it prints as the key." }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Key")
+                Spacer()
+                Picker("Key", selection: $useCommand) {
+                    Text("Saved key").tag(false)
+                    Text("Key from a command").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+            }
+            if useCommand {
+                HStack {
+                    TextField("Command", text: $command, prompt: Text(verbatim: "my-gateway-cli token"))
+                        .textFieldStyle(.roundedBorder)
+                        .font(.body.monospaced())
+                        .labelsHidden()
+                        .onSubmit(test)
+                    Button("Test", action: test)
+                        .disabled(command.trimmingCharacters(in: .whitespaces).isEmpty || model.keyTest == .running)
+                        .help("Runs the command now and says whether it printed a key. The key is never shown.")
+                        .fixedSize()
+                }
+                Text(Self.caption)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                testStatus
+            } else {
+                savedKey()
+            }
+        }
+        .onAppear(perform: load)
+        .onChange(of: host) { load() }
+        .onChange(of: useCommand) { _, on in model.setKeyCommand(on ? command : nil, forHost: host) }
+        .onChange(of: command) { _, text in if useCommand { model.setKeyCommand(text, forHost: host) } }
+    }
+
+    @ViewBuilder private var testStatus: some View {
+        switch model.keyTest {
+        case .idle:
+            EmptyView()
+        case .running:
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text("Running the command…").font(.caption).foregroundStyle(.secondary)
+            }
+        case .passed(let n):
+            NoticeLabel(text: "Got a key (\(n) characters)", symbol: "checkmark.circle.fill", tint: .success)
+        case .failed(let m):
+            NoticeLabel(text: m, symbol: "xmark.octagon.fill", tint: .failure)
+        }
+    }
+
+    private func load() {
+        let saved = model.settings.keyCommand(forHost: host)
+        useCommand = saved != nil
+        command = saved ?? ""
+    }
+
+    private func test() {
+        model.setKeyCommand(command, forHost: host)
+        model.testKeyCommand()
+    }
+}
+
+/// The server address the setup uses: its own ("Set by this setup") or the editable one
+/// from Settings, with the reason when it is not a valid address.
+struct ServerAddressField: View {
+    let model: AppModel
+    @State private var text = ""
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let own = model.preset?.baseURL {
+                Text(verbatim: own)
+                    .font(.body.monospaced())
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("Set by this setup.").font(.caption).foregroundStyle(.secondary)
+            } else {
+                TextField("Server address", text: $text, prompt: Text(verbatim: RuntimeCatalog.localBaseURL.absoluteString), axis: .vertical)
+                    .lineLimit(1...3) // a long address wraps instead of running out of the field
+                    .labelsHidden()
+                    .multilineTextAlignment(.leading)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { error = model.setCompatibleBaseURL(text) }
+                Text("Ollama, LM Studio, vLLM or OpenRouter. A server on this Mac needs no key.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let problem = error ?? model.serverProblem {
+                NoticeLabel(text: problem, symbol: "xmark.octagon.fill", tint: .failure)
+            }
+        }
+        .onAppear { text = model.settings.compatibleBaseURL }
+        .onChange(of: text) { error = nil }
+    }
+}

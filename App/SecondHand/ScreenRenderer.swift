@@ -86,6 +86,9 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
                 Self.onboarding(Fixtures.gatewayModel(keys: step == 2 ? [] : [.openAICompatible]), step: step)
             }
         }
+        add("onboarding-step3-key-command", "Onboarding", "Step 3, gateway setup, key from a command") {
+            Self.onboarding(Fixtures.gatewayModel(settings: Fixtures.gatewaySettings(keyCommand: true), keys: []), step: 2)
+        }
         add("onboarding-step4-no-key", "Onboarding", "Step 4, gateway key not saved yet") {
             Self.onboarding(Fixtures.gatewayModel(keys: []), step: 3)
         }
@@ -153,8 +156,24 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
         add("settings-setup-min-size", "Settings", "Setup, smallest window (opens at the top, nothing focused)") {
             Self.settings(Fixtures.gatewayModel(catalog: Fixtures.catalog(shown: 30)), tab: .setup, size: WindowManager.settingsMinSize)
         }
-        add("settings-keys", "Settings", "API Keys, own gateway setup") {
+        add("settings-keys", "Settings", "API Keys, own gateway setup, saved key") {
             Self.settings(Fixtures.gatewayModel(), tab: .keys)
+        }
+        add("settings-keys-command", "Settings", "API Keys, the gateway key comes from a command") {
+            Self.settings(Fixtures.gatewayModel(settings: Fixtures.gatewaySettings(keyCommand: true), keys: []), tab: .keys)
+        }
+        let keyTests: [(String, String, AppModel.KeyTestStatus)] = [
+            ("settings-setup-key-command", "Setup, gateway key from a command, not tested", .idle),
+            ("settings-setup-key-command-passed", "Setup, gateway key from a command, Test passed", .passed(characters: 43)),
+            ("settings-setup-key-command-failed", "Setup, gateway key from a command, Test failed",
+             .failed(CommandKeyError.failed(status: 1, stderr: "error: not signed in. Run my-gateway-cli login first.").message)),
+        ]
+        for (name, state, test) in keyTests {
+            add(name, "Settings", state) {
+                let m = Fixtures.gatewayModel(settings: Fixtures.gatewaySettings(keyCommand: true), keys: [])
+                m.loadPreview(keyTest: test)
+                return Self.settings(m, tab: .setup, height: 980)
+            }
         }
         add("settings-general", "Settings", "General, shortcut not available, voice off") {
             let model = Fixtures.gatewayModel(voice: .needsNewerSystem)
@@ -339,9 +358,10 @@ private enum Fixtures {
             CatalogModel(provider: .openAICompatible, modelID: gateway.modelID, displayName: "Gateway Fast Model", vision: true,
                          firstTokenMs: 700, grounding: .B),
         ]))
+        // A user preset with its own server address, as the override file may give it.
         var extra = [CatalogPreset(id: userPresetID, name: "My Gateway Fast",
-                                   summary: "A fast model through my own OpenAI-compatible gateway acts; the other roles use the same model. Needs the gateway's base URL and its token.",
-                                   setup: ModelSetup(actor: gateway))]
+                                   summary: "A fast model through my own OpenAI-compatible gateway acts; the other roles use the same model. Needs the gateway's key.",
+                                   setup: ModelSetup(actor: gateway), baseURL: gatewayURL)]
         let runnable = cat.presets.filter { RuntimeCatalog.isRunnable($0, catalog: cat) }.count + 1
         let actor = cat.presets.first { $0.id == "anthropic-fast" }?.setup ?? ModelSetup(actor: ModelChoice(provider: .anthropic, modelID: "x"))
         for i in 0..<max(0, shown - runnable) {
@@ -362,10 +382,11 @@ private enum Fixtures {
         return s
     }
 
-    /// The owner's case: his own gateway preset on a remote OpenAI-compatible server.
-    static func gatewaySettings() -> AppSettings {
+    /// The owner's case: his own gateway preset on a remote OpenAI-compatible server (the
+    /// preset carries the address; the global one stays the local default).
+    static func gatewaySettings(keyCommand: Bool = false) -> AppSettings {
         var s = settings(preset: userPresetID)
-        s.compatibleBaseURL = gatewayURL
+        if keyCommand { s.setKeyCommand("my-gateway-cli token", forHost: "gateway.example.com") }
         return s
     }
 
@@ -468,6 +489,11 @@ private enum Fixtures {
         var failed = running()
         failed.apply(.paused(.error("HTTP 529: overloaded_error: Overloaded")))
         failed.apply(.finished(.failed("HTTP 529: overloaded_error: Overloaded")), now: start.addingTimeInterval(14))
+        var commandKeyRefused = HUDState(task: longTask, startedAt: start)
+        commandKeyRefused.keyFromCommand = true
+        commandKeyRefused.apply(.preparing, now: start)
+        commandKeyRefused.apply(.finished(.failed("Could not start the actor model (gateway/fast-model): HTTP 401: token expired")),
+                                now: start.addingTimeInterval(2))
         var keyRefused = HUDState(task: longTask, startedAt: start)
         keyRefused.apply(.preparing, now: start)
         keyRefused.apply(.finished(.failed("Could not start the actor model (gateway/fast-model): HTTP 401: invalid_api_key: Incorrect API key provided")),
@@ -484,6 +510,7 @@ private enum Fixtures {
                 ("hud-paused-error", "Paused on a rate limit, in plain words", pausedError),
                 ("hud-done", "Done", done),
                 ("hud-failed", "Failed on an overloaded provider, in plain words", failed),
-                ("hud-failed-key", "Key refused at start, in plain words", keyRefused)]
+                ("hud-failed-key", "Key refused at start, in plain words", keyRefused),
+                ("hud-failed-command-key", "Key from a command refused at start", commandKeyRefused)]
     }
 }

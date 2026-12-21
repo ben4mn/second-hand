@@ -20,6 +20,14 @@ final class AppModel {
         case failed(String)
     }
 
+    /// The key command's Test button. Never holds the key: only its length.
+    enum KeyTestStatus: Equatable {
+        case idle
+        case running
+        case passed(characters: Int)
+        case failed(String)
+    }
+
     private(set) var settings: AppSettings
     let catalog: ModelCatalog
     /// Set when the user's catalog override file is malformed (the bundled one is used).
@@ -52,6 +60,7 @@ final class AppModel {
     /// Allow works: half a second after a confirmation appears, and not again after an
     /// answer until the next prompt (`ConfirmationGate`). Deny always works.
     private(set) var allowArmed = false
+    private(set) var keyTest: KeyTestStatus = .idle
 
     @ObservationIgnored private let store: any SettingsStore
     @ObservationIgnored private let keychain = KeychainStore()
@@ -67,6 +76,8 @@ final class AppModel {
     /// Up and Down in the command bar.
     @ObservationIgnored private var historyCursor = TaskHistoryCursor()
     @ObservationIgnored private var confirmationGate = ConfirmationGate()
+    /// The key command's resolver, kept across tasks for its 5-minute cache.
+    @ObservationIgnored private let keyCommandSlot = KeyCommandSlot()
     @ObservationIgnored private var armTask: Task<Void, Never>?
     /// Called when the hotkey setting changes (the app re-registers it).
     @ObservationIgnored var onHotkeyChange: ((HotkeySpec) -> Void)?
@@ -134,13 +145,14 @@ final class AppModel {
 
     /// Sets what a screen shows, for `--render-screens` only.
     func loadPreview(hud: HUDState = HUDState(), recent: RecentRuns = RecentRuns(), commandText: String = "",
-                     hotkeyAvailable: Bool = true, allowArmed: Bool = true) {
+                     hotkeyAvailable: Bool = true, allowArmed: Bool = true, keyTest: KeyTestStatus = .idle) {
         guard isPreview else { return }
         self.hud = hud
         self.recent = recent
         self.commandText = commandText
         self.hotkeyAvailable = hotkeyAvailable
         self.allowArmed = allowArmed
+        self.keyTest = keyTest
     }
 
     // MARK: Settings
@@ -191,6 +203,62 @@ final class AppModel {
     var needsServerURL: Bool { snapshot.needsServerURL }
     /// "Screen is sent to Anthropic while a task runs" or "Screen stays on this Mac".
     var screenLine: String { snapshot.screenLine }
+    /// The OpenAI-compatible server the setup talks to, and where its address comes from.
+    var server: ServerAddress? { snapshot.server }
+    /// The setup's server address is not valid: no run starts.
+    var serverProblem: String? { snapshot.serverProblem }
+    /// The key command in force for the setup's server host, if the user chose one.
+    var activeKeyCommand: (command: String, host: String)? { settings.activeKeyCommand(catalog: catalog) }
+
+    /// Saves the server address in Settings. Nil when saved; the reason when it is not a
+    /// valid address (nothing is saved then).
+    @discardableResult
+    func setCompatibleBaseURL(_ text: String) -> String? {
+        switch ServerAddress.parse(text, source: .settings) {
+        case .success(let s):
+            update { $0.compatibleBaseURL = s.url.absoluteString }
+            return nil
+        case .failure(let e):
+            return e.message
+        }
+    }
+
+    /// "Key from a command" for `host` (nil or blank: "Saved key").
+    func setKeyCommand(_ command: String?, forHost host: String) {
+        let before = settings.keyCommand(forHost: host)
+        update { $0.setKeyCommand(command, forHost: host) }
+        if settings.keyCommand(forHost: host) != before, keyTest != .idle { keyTest = .idle }
+    }
+
+    /// Test: runs the command now (off the main thread) and says whether it gave a key.
+    /// The key itself is never shown or copied.
+    func testKeyCommand() {
+        guard !isPreview, keyTest != .running, let resolver = commandResolver() else { return }
+        keyTest = .running
+        Task { [weak self] in
+            do {
+                let key = try await resolver.fetch(fresh: true)
+                self?.keyTest = .passed(characters: key.count)
+            } catch let e as CommandKeyError {
+                self?.keyTest = .failed(e.message)
+            } catch {
+                self?.keyTest = .failed(String(describing: error))
+            }
+        }
+    }
+
+    /// The resolver for the active key command (none in `--render-screens`).
+    private func commandResolver() -> CommandKeyResolver? {
+        guard !isPreview else { return nil }
+        let active = activeKeyCommand
+        return keyCommandSlot.resolver(command: active?.command, host: active?.host)
+    }
+
+    /// Keys for a run or a check: the active command's for the OpenAI-compatible
+    /// provider, the environment's or the Keychain's for the others.
+    private func keyResolver() -> any APIKeyResolver {
+        AppKeyResolver(command: commandResolver(), others: ChainedKeyResolver([EnvironmentKeyResolver(), KeychainKeyResolver()]))
+    }
 
     /// The display a run captures: the command bar and the HUD open there.
     var capturedDisplayID: CGDirectDisplayID {
@@ -212,7 +280,8 @@ final class AppModel {
     func hasEnvironmentKey(_ p: ProviderKind) -> Bool { environmentKeys.contains(p) }
 
     private func updateMissingKeys() {
-        let m = KeyStatus.missing(needed: snapshot.providersNeedingKeys, stored: storedKeys, environment: environmentKeys)
+        let m = KeyStatus.missing(needed: snapshot.providersNeedingKeys, stored: storedKeys, environment: environmentKeys,
+                                  fromCommand: activeKeyCommand == nil ? [] : [.openAICompatible])
         if m != missingKeys { missingKeys = m }
     }
 
@@ -241,11 +310,13 @@ final class AppModel {
     var isRunning: Bool { hud.isActive }
 
     func canRun(_ task: String) -> Bool {
-        CommandBarLogic.canRun(task: task, isRunning: isRunning, banner: banner, runAnyway: runAnyway, missingKeys: missingKeys)
+        serverProblem == nil
+            && CommandBarLogic.canRun(task: task, isRunning: isRunning, banner: banner, runAnyway: runAnyway, missingKeys: missingKeys)
     }
 
     var runHint: String? {
         if let e = catalogError { return e }
+        if let p = serverProblem { return p }
         return CommandBarLogic.hint(banner: banner, runAnyway: runAnyway, missingKeys: missingKeys)
     }
 
@@ -278,7 +349,7 @@ final class AppModel {
     /// it did not start: the setup cannot run, or a permission is missing (checked now).
     @discardableResult
     func start(_ task: String) -> Bool {
-        guard session == nil else { return false }
+        guard session == nil, serverProblem == nil else { return false }
         permissions.refresh()
         switch RunStartCheck.decide(task: task, isRunning: isRunning, banner: banner, runAnyway: runAnyway,
                                     missingKeys: missingKeys, missingPermissions: missingRunPermissions) {
@@ -314,10 +385,21 @@ final class AppModel {
     }
 
     private func makeSession() -> Session {
-        let config = settings.liveConfiguration(catalog: catalog,
-                                                keys: ChainedKeyResolver([EnvironmentKeyResolver(), KeychainKeyResolver()]))
-        return Session(setup: setup, catalog: catalog, environment: LiveEnvironment(configuration: config),
+        let config = settings.liveConfiguration(catalog: catalog, keys: keyResolver())
+        var environment: any SessionEnvironment = LiveEnvironment(configuration: config)
+        // A key from a command is fetched (off the main thread) before anything is built,
+        // so a failed command fails the run with its own words.
+        if let command = commandResolver() { environment = KeyCommandEnvironment(inner: environment, command: command) }
+        return Session(setup: setup, catalog: catalog, environment: environment,
                        options: SessionOptions(agent: settings.agentSettings(for: setup), measured: settings.measured(for: setup)))
+    }
+
+    /// A failure that is a refused key from the active command: the result says to sign
+    /// in again, and the cached key is dropped.
+    private func noteFailure(_ message: String, in h: inout HUDState) {
+        guard activeKeyCommand != nil, KeyRefusal.provider(message: message, setup: setup) == .openAICompatible else { return }
+        h.keyFromCommand = true
+        commandResolver()?.clear()
     }
 
     /// Folds a batch of events into the HUD with one change, so it redraws once.
@@ -327,6 +409,10 @@ final class AppModel {
         let gateBefore = confirmationGate
         let now = Date()
         for e in batch {
+            switch e {
+            case .paused(.error(let m)), .finished(.failed(let m)): noteFailure(m, in: &h)
+            default: break
+            }
             h.apply(e, now: now)
             confirmationGate.observe(e, now: now)
             if case .finished(let o) = e { outcome = o }
@@ -615,13 +701,21 @@ final class AppModel {
     /// Runs the synthetic readiness probes against the actor model (one short call per
     /// probe, drawn offscreen; the real screen is never touched).
     func runCheck() {
-        guard check != .running else { return }
+        guard check != .running, serverProblem == nil else { return }
         let setup = self.setup
-        let cfg = settings.liveConfiguration(catalog: catalog,
-                                             keys: ChainedKeyResolver([EnvironmentKeyResolver(), KeychainKeyResolver()]))
+        let command = commandResolver()
+        let cfg = settings.liveConfiguration(catalog: catalog, keys: keyResolver())
         let checker = SetupChecker(catalog: catalog, factory: cfg.sessionFactory)
+        let actorKeyFromCommand = command != nil && setup.actor.provider == .openAICompatible
         check = .running
         Task {
+            if let command {
+                // The same key a run uses, from the same command (off the main thread).
+                do throws(CommandKeyError) { _ = try await command.fetch() } catch {
+                    check = .failed(error.message)
+                    return
+                }
+            }
             do {
                 let report = try await checker.run(setup)
                 update { $0.record(report.result) }
@@ -631,7 +725,9 @@ final class AppModel {
                     + (r.basicFailures.isEmpty ? "" : ". Problems: \(r.basicFailures.joined(separator: ", "))")
                 check = .done(grade: report.readiness.grade, summary: summary)
             } catch let e as ModelError {
-                check = .failed(ProviderProblem(e)?.text ?? e.message)
+                let problem = ProviderProblem(e)?.forCommandKey(actorKeyFromCommand)
+                if problem == .commandKeyRefused { command?.clear() }
+                check = .failed(problem?.text ?? e.message)
             } catch {
                 check = .failed(String(describing: error))
             }

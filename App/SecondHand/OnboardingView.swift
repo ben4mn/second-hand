@@ -10,7 +10,6 @@ struct OnboardingView: View {
     @State private var step: Int
     /// One field per provider (a setup can need more than one key).
     @State private var keys: [ProviderKind: String] = [:]
-    @State private var serverURL = ""
     /// Step 2: the selected row's bottom edge in the step's content, and the height of
     /// the box it scrolls in. The list starts at the top unless the selection is below it.
     @State private var selectedRowBottom: CGFloat = 0
@@ -182,49 +181,54 @@ struct OnboardingView: View {
     }
 
     /// Exactly what the chosen setup needs: a key for each provider it uses, and the
-    /// server's URL when it uses an OpenAI-compatible server.
+    /// server's address when it uses an OpenAI-compatible server. A server that needs a
+    /// key can take it from a command instead of a saved key.
     private var keyStep: some View {
         let needed = model.providersNeedingKeys
+        let commandHost = model.server.flatMap { $0.needsKey ? $0.hostKey : nil }
+        let others = needed.filter { commandHost == nil || $0 != .openAICompatible }
         return VStack(alignment: .leading, spacing: 14) {
             Text("Model: \(model.actorName)").font(.callout).foregroundStyle(.secondary)
             if model.needsServerURL {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Server address").font(.body.weight(.medium))
-                    TextField("Server address", text: $serverURL, prompt: Text(verbatim: RuntimeCatalog.localBaseURL.absoluteString), axis: .vertical)
-                        .lineLimit(1...3)
-                        .textFieldStyle(.roundedBorder)
-                        .labelsHidden()
-                        .onSubmit { model.update { $0.compatibleBaseURL = serverURL } }
-                    Text("Ollama, LM Studio, vLLM or OpenRouter. A server on this Mac needs no key.")
-                        .font(.caption).foregroundStyle(.secondary)
+                    ServerAddressField(model: model)
                 }
-                .onAppear { serverURL = model.settings.compatibleBaseURL }
+            }
+            if let host = commandHost {
+                KeySourceEditor(model: model, host: host) {
+                    keyRow(.openAICompatible)
+                    Text("Keys stay in your macOS Keychain.").font(.caption).foregroundStyle(.secondary)
+                }
             }
             if needed.isEmpty {
                 NoticeLabel(text: "This setup needs no API key.", symbol: "checkmark.circle.fill", tint: .success, font: .callout)
-            } else {
-                ForEach(needed) { p in
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("\(p.shortName) key").font(.body.weight(.medium))
-                            Spacer()
-                            if model.storedKeys.contains(p) {
-                                NoticeLabel(text: "In Keychain", symbol: "checkmark.seal.fill", tint: .success)
-                            } else if let url = p.keyHelpURL {
-                                Link("Get a key", destination: url).font(.caption)
-                            }
-                        }
-                        HStack {
-                            SecureField("\(p.displayName) key", text: binding(p), prompt: Text(model.storedKeys.contains(p) ? "Replace key" : "Paste key"))
-                                .labelsHidden()
-                                .textFieldStyle(.roundedBorder)
-                                .onSubmit { save(p) }
-                            Button("Save") { save(p) }
-                                .disabled((keys[p] ?? "").trimmingCharacters(in: .whitespaces).isEmpty)
-                        }
-                    }
-                }
+            } else if !others.isEmpty {
+                ForEach(others) { p in keyRow(p) }
                 Text("Keys stay in your macOS Keychain.").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// A key for `p`: the paste field, and whether one is saved.
+    private func keyRow(_ p: ProviderKind) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("\(p.shortName) key").font(.body.weight(.medium))
+                Spacer()
+                if model.storedKeys.contains(p) {
+                    NoticeLabel(text: "In Keychain", symbol: "checkmark.seal.fill", tint: .success)
+                } else if let url = p.keyHelpURL {
+                    Link("Get a key", destination: url).font(.caption)
+                }
+            }
+            HStack {
+                SecureField("\(p.displayName) key", text: binding(p), prompt: Text(model.storedKeys.contains(p) ? "Replace key" : "Paste key"))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { save(p) }
+                Button("Save") { save(p) }
+                    .disabled((keys[p] ?? "").trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
     }

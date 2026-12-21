@@ -106,7 +106,7 @@ actor SessionCore {
     nonisolated let events: AsyncStream<ModelEvent>
     private let continuation: AsyncStream<ModelEvent>.Continuation
     private let wire: any WireAdapter
-    private let http: StreamingHTTPClient
+    nonisolated let http: StreamingHTTPClient
     private let keys: any APIKeyResolver
     let options: SessionOptions
 
@@ -122,11 +122,13 @@ actor SessionCore {
     private var stopReason: StopReason?
     private var currentInput: TurnInput?
 
-    init(wire: any WireAdapter, keys: any APIKeyResolver, environment: ProviderEnvironment, options: SessionOptions) {
+    /// With `connections`, the session uses the task's shared client for its host.
+    init(wire: any WireAdapter, keys: any APIKeyResolver, environment: ProviderEnvironment, options: SessionOptions,
+         connections: ProviderConnections? = nil) {
         self.wire = wire
         self.keys = keys
         self.options = options
-        http = StreamingHTTPClient(environment: environment)
+        http = connections?.client(for: wire.prewarmURL, environment: environment) ?? StreamingHTTPClient(environment: environment)
         (events, continuation) = AsyncStream.makeStream()
     }
 

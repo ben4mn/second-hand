@@ -304,6 +304,11 @@ func cliClassicAndMaxTurnsReachTheLoop() {
     #expect(s[.actor]?.config.systemPrompt.isEmpty == false)
     let withPlanner = try LiveEnvironment.roleSessions(for: ModelSetup(actor: TestCatalog.fast, planner: TestCatalog.slow), factory: cfg.sessionFactory)
     #expect(withPlanner[.planner]?.config.modelID == "slow")
+    // A live task's sessions share one HTTP client per provider host.
+    let factory = cfg.sessionFactory
+    _ = try LiveEnvironment.roleSessions(for: ModelSetup(actor: TestCatalog.fast, planner: TestCatalog.slow), factory: factory)
+    #expect(factory.connections?.hosts == ["https://api.anthropic.com:443"])
+    #expect(cfg.sessionFactory.connections !== factory.connections, "each task gets its own")
 }
 
 @Test func jsonLinesAuditWritesPrivateFile() async throws {

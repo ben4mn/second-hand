@@ -50,8 +50,12 @@ error).
   resends.
 - **Interrupt.** `interrupt()` cancels the HTTP task and emits
   `turnFinished(.interrupted)` at once; the partial reply stays in history.
-- **Connections.** One ephemeral `URLSession` per client (HTTP/2 reuse). `start`
-  sends a HEAD to the API host to open the connection early (`prewarm`).
+- **Connections.** Ephemeral `URLSession`s (HTTP/2 reuse). A factory from
+  `sharingConnections()` (the runtime makes one per task) gives every session it builds
+  for one host the same client, so the actor, planner, watcher and safety sessions share
+  one connection instead of opening up to four. `start` sends a HEAD to the API host to
+  open the connection early (`prewarm`), once per client. Without sharing each session
+  has its own `URLSession`, as before.
 - **Keys.** Read from the Keychain by account (`KeychainKeyResolver`) at `start`,
   kept in memory only for the session. Keys are never logged; every error message
   passes through `Redactor` (the key itself plus `sk-…`, `AIza…`, bearer tokens and

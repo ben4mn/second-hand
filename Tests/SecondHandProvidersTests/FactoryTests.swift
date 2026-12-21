@@ -170,3 +170,58 @@ func turnReminderGoesOnlyToTheNewestActorTurn() async throws {
     #expect(try userTexts(2) == [["User: Done?"]], "classifier roles have their own format")
     #expect(stub.requests[1].json["temperature"] as? Double == 0)
 }
+
+// MARK: - One connection per host
+
+private let anthropicModels = ModelCatalog(models: [
+    CatalogModel(provider: .anthropic, modelID: "claude-sonnet-5-5", displayName: "Sonnet", vision: true),
+    CatalogModel(provider: .anthropic, modelID: "claude-haiku-5-5", displayName: "Haiku", vision: true),
+])
+
+private func http(_ s: any ModelSession) -> URLSession? {
+    switch s {
+    case let a as AnthropicSession: a.core.http.session
+    case let o as OpenAIResponsesSession: o.core.http.session
+    case let c as OpenAICompatibleSession: c.core.http.session
+    default: nil
+    }
+}
+
+@Test(.timeLimit(.minutes(1)))
+func aTasksRoleSessionsShareOneClientPerHostAndPrewarmItOnce() async throws {
+    let stub = StubHost()
+    var env = stub.environment()
+    env.prewarm = true
+    let factory = ProviderSessionFactory(catalog: anthropicModels, keys: keys, environment: env,
+                                         endpoints: ProviderEndpoints(anthropic: AnthropicOptions(baseURL: stub.baseURL)))
+        .sharingConnections()
+    let sonnet = ModelChoice(provider: .anthropic, modelID: "claude-sonnet-5-5"), haiku = ModelChoice(provider: .anthropic, modelID: "claude-haiku-5-5")
+    let sessions = try [sonnet, sonnet, haiku, haiku].map { try factory.makeSession(for: $0) }
+    let first = try #require(http(sessions[0]))
+    #expect(sessions.allSatisfy { http($0) === first }, "actor, planner, watcher and safety use one URLSession, so one connection")
+    for (s, role) in zip(sessions, [ModelRole.actor, .planner, .watcher, .safety]) { try await s.start(config(role: role)) }
+    for _ in 0..<200 where stub.headCount == 0 { try await Task.sleep(nanoseconds: 10_000_000) }
+    try await Task.sleep(nanoseconds: 100_000_000)
+    #expect(stub.headCount == 1, "the shared connection is opened once")
+    #expect(factory.connections?.hosts == ["https://\(stub.host):443"])
+}
+
+@Test func differentHostsGetTheirOwnClient() throws {
+    let a = StubHost(), b = StubHost()
+    let factory = ProviderSessionFactory(catalog: anthropicModels, keys: keys, environment: a.environment(),
+                                         endpoints: ProviderEndpoints(anthropic: AnthropicOptions(baseURL: a.baseURL),
+                                                                      openAI: OpenAIResponsesOptions(baseURL: b.url("v1"))))
+        .sharingConnections()
+    let claude = try factory.makeSession(for: ModelChoice(provider: .anthropic, modelID: "claude-sonnet-5-5"))
+    let gpt = try factory.makeSession(for: ModelChoice(provider: .openAI, modelID: "gpt-6.1-terra"))
+    #expect(http(claude) !== http(gpt))
+    #expect(factory.connections?.hosts.count == 2)
+}
+
+@Test func withoutSharingEverySessionHasItsOwnClient() throws {
+    let factory = ProviderSessionFactory(catalog: anthropicModels, keys: keys)
+    #expect(factory.connections == nil)
+    let one = try factory.makeSession(for: ModelChoice(provider: .anthropic, modelID: "claude-sonnet-5-5"))
+    let two = try factory.makeSession(for: ModelChoice(provider: .anthropic, modelID: "claude-sonnet-5-5"))
+    #expect(http(one) !== http(two))
+}

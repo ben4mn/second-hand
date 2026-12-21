@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import SecondHandCore
 import SecondHandProtocol
 
@@ -106,9 +107,11 @@ enum HTTPErrorMapper {
 
 /// Opens streaming HTTP requests with retry and backoff. Only failures before the
 /// response body starts are retried; once a stream is open, errors go to the caller.
+/// Copies share one `URLSession` (and its connections).
 struct StreamingHTTPClient: Sendable {
     let session: URLSession
     let environment: ProviderEnvironment
+    private let warmed = Once()
 
     init(environment: ProviderEnvironment) {
         self.environment = environment
@@ -154,8 +157,10 @@ struct StreamingHTTPClient: Sendable {
         }
     }
 
-    /// Fire-and-forget HEAD to warm DNS, TLS and the HTTP/2 connection.
+    /// Fire-and-forget HEAD to warm DNS, TLS and the HTTP/2 connection. Once per client:
+    /// sessions that share it share the warm connection.
     func prewarm(_ url: URL) {
+        guard warmed.claim() else { return }
         var r = URLRequest(url: url)
         r.httpMethod = "HEAD"
         r.timeoutInterval = 10
@@ -165,5 +170,41 @@ struct StreamingHTTPClient: Sendable {
 
     private func checkCancelled() throws {
         if Task.isCancelled { throw ModelError(kind: .cancelled, message: "Cancelled") }
+    }
+}
+
+/// True for the first caller only.
+private final class Once: Sendable {
+    private let done = Mutex(false)
+    func claim() -> Bool { done.withLock { d in defer { d = true }; return !d } }
+}
+
+/// The HTTP clients of one task's model sessions: one `URLSession` per provider host, so
+/// the actor, planner, watcher and safety sessions on a host share one HTTP/2 connection
+/// (instead of one TLS connection each) and open it once. Get one from
+/// `ProviderSessionFactory.sharingConnections()`.
+public final class ProviderConnections: Sendable {
+    private let clients = Mutex<[String: StreamingHTTPClient]>([:])
+
+    public init() {}
+
+    /// The shared client for `url`'s host, made with `environment` on first use.
+    func client(for url: URL?, environment: ProviderEnvironment) -> StreamingHTTPClient {
+        guard let url, let key = Self.key(url) else { return StreamingHTTPClient(environment: environment) }
+        return clients.withLock { c in
+            if let existing = c[key] { return existing }
+            let made = StreamingHTTPClient(environment: environment)
+            c[key] = made
+            return made
+        }
+    }
+
+    /// The hosts with a shared client, as `scheme://host:port`, sorted.
+    public var hosts: [String] { clients.withLock { $0.keys.sorted() } }
+
+    static func key(_ url: URL) -> String? {
+        guard let scheme = url.scheme?.lowercased(), let host = url.host()?.lowercased() else { return nil }
+        let port = url.port ?? (scheme == "https" ? 443 : scheme == "http" ? 80 : -1)
+        return "\(scheme)://\(host):\(port)"
     }
 }

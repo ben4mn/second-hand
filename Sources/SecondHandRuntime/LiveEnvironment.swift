@@ -39,8 +39,9 @@ public struct LiveConfiguration: Sendable {
         ProviderEndpoints(openAICompatible: .custom(compatibleBaseURL ?? RuntimeCatalog.localBaseURL))
     }
 
+    /// A factory for one task: its sessions share one HTTP client per provider host.
     public var sessionFactory: ProviderSessionFactory {
-        ProviderSessionFactory(catalog: catalog, keys: keys, endpoints: endpoints)
+        ProviderSessionFactory(catalog: catalog, keys: keys, endpoints: endpoints).sharingConnections()
     }
 
     public var safetyPolicy: DefaultSafetyPolicy {

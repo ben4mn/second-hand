@@ -35,10 +35,10 @@ public final class OpenAIResponsesSession: ModelSession {
 
     public init(options: OpenAIResponsesOptions = OpenAIResponsesOptions(), capabilities: ProviderCapabilities = OpenAIResponsesSession.defaultCapabilities,
                 keys: any APIKeyResolver = KeychainKeyResolver(), environment: ProviderEnvironment = ProviderEnvironment(),
-                sessionOptions: SessionOptions = SessionOptions()) {
+                sessionOptions: SessionOptions = SessionOptions(), connections: ProviderConnections? = nil) {
         self.capabilities = capabilities
         core = SessionCore(wire: OpenAIResponsesWire(options: options, sessionOptions: sessionOptions), keys: keys,
-                           environment: environment, options: sessionOptions)
+                           environment: environment, options: sessionOptions, connections: connections)
     }
 
     public static let defaultCapabilities = ProviderCapabilities(preferredCoordinates: .pixels, maxImageLongSide: 1280, supportsPromptCaching: true)

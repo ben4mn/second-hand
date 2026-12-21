@@ -410,9 +410,10 @@ public struct HUDState: Hashable, Sendable {
     public var activity: SessionActivity?
     /// The model failed or went quiet and the turn is being sent again.
     public var modelRetrying = false
-    /// The user used the Mac while a prompt was open or just after answering: the loop
-    /// dropped what it had planned and looks again.
-    public var lookedAgain = false
+    /// Why the loop dropped what it had planned and looks again, until the model answers:
+    /// the user used the Mac during or just after a prompt, or the screen or focus changed
+    /// before an approved action.
+    public var lookedAgain: LookAgainReason?
     /// The setup's key for the failing provider came from a command (a refused key then
     /// reads "Sign in again with your tool").
     public var keyFromCommand = false
@@ -436,7 +437,7 @@ public struct HUDState: Hashable, Sendable {
             mode = .waiting(r.prompt)
             activity = nil
             modelRetrying = false
-            lookedAgain = false
+            lookedAgain = nil
         case .preparing:
             mode = .preparing
             if startedAt == nil { startedAt = now }
@@ -465,12 +466,12 @@ public struct HUDState: Hashable, Sendable {
             currentCommand = Self.describe(c)
             commandCount += 1
             modelRetrying = false
-            lookedAgain = false
+            lookedAgain = nil
         case .say(let s):
             lastSay = s
             modelRetrying = false
         case .receipt(let r):
-            if Self.isLookedAgain(r) { lookedAgain = true }
+            if let why = LookAgainReason(r) { lookedAgain = why }
         case .prompt(let p):
             mode = .waiting(p)
         case .paused(let p):
@@ -484,19 +485,19 @@ public struct HUDState: Hashable, Sendable {
             pausedError = nil
         case .warning(let w):
             // The loop's retry line is technical: the pill says it in plain words instead.
-            if Self.isRetryWarning(w) { modelRetrying = true } else { warning = w }
+            if Self.isRetryWarning(w) { modelRetrying = true } else { warning = Self.plainWarning(w) }
         case .activity(let a):
             activity = a
             if a != nil {
                 modelRetrying = false
-                lookedAgain = false
+                lookedAgain = nil
             }
         case .finished(let o):
             mode = .finished(o)
             finishedAt = now
             activity = nil
             modelRetrying = false
-            lookedAgain = false
+            lookedAgain = nil
         case .voice(let e):
             voice.apply(e)
         default:
@@ -506,15 +507,26 @@ public struct HUDState: Hashable, Sendable {
         }
     }
 
-    /// A command dropped because the user used the Mac after answering (the loop then
-    /// looks at the screen again).
-    public static func isLookedAgain(_ r: Receipt) -> Bool {
-        guard case .failed(let reason) = r.outcome else { return false }
-        return reason == InputExecutor.usedTheMacReason || reason.contains("after answering")
-    }
+    /// A command the loop dropped before it ran, so it looks at the screen again.
+    public static func isLookedAgain(_ r: Receipt) -> Bool { LookAgainReason(r) != nil }
 
-    /// The pill's line after the user used the Mac during or just after a prompt.
-    public static let lookedAgainLine = "You used the Mac, so I looked again."
+    /// A role call that failed ("watcher check failed: HTTP 529 ..."), in plain words:
+    /// what did not happen, and the provider problem when it is one. Other warnings stay.
+    public static func plainWarning(_ w: String) -> String {
+        for role in ModelRole.allCases {
+            let prefix = "\(role.rawValue) check failed: "
+            guard w.hasPrefix(prefix) else { continue }
+            let what = switch role {
+            case .watcher: "Could not check the result."
+            case .safety: "Could not get the safety review."
+            case .planner: "Could not get a plan."
+            case .actor: "The model did not answer."
+            }
+            let problem = ProviderProblem(message: String(w.dropFirst(prefix.count)))
+            return problem.map { "\(what) \($0.text)" } ?? what
+        }
+        return ReadinessBanner.sentence(w)
+    }
     /// The id to answer the prompt on screen with: the newest request, if it is the
     /// prompt shown. Nil while the shown prompt's own request has not arrived yet.
     public var answerablePromptID: PromptID? {
@@ -592,7 +604,7 @@ public struct HUDState: Hashable, Sendable {
     /// What the agent is doing, in plain words, while it runs.
     private var doingLine: String? {
         if modelRetrying { return Self.retryingLine }
-        if lookedAgain { return Self.lookedAgainLine }
+        if let lookedAgain { return lookedAgain.line }
         if let activity { return activity.label }
         return currentCommand
     }
@@ -660,6 +672,34 @@ public struct HUDState: Hashable, Sendable {
         case .point, .circle, .arrow, .box, .label: return "Pointing something out"
         case .clear: return "Clearing its marks"
         default: return "Working"
+        }
+    }
+}
+
+/// Why the loop dropped a command before it ran and looks at the screen again.
+public enum LookAgainReason: String, Hashable, Sendable {
+    /// The user clicked, typed or scrolled while a prompt was open or after answering.
+    case usedTheMac
+    /// The last-moment check found the screen or the focus changed since the review.
+    case screenChanged
+
+    /// From a receipt, nil for any other.
+    public init?(_ r: Receipt) {
+        guard case .failed(let reason) = r.outcome else { return nil }
+        if reason == InputExecutor.usedTheMacReason || reason.contains("after answering") {
+            self = .usedTheMac
+        } else if reason.contains("screen or focus changed") {
+            self = .screenChanged
+        } else {
+            return nil
+        }
+    }
+
+    /// The pill's line.
+    public var line: String {
+        switch self {
+        case .usedTheMac: "You used the Mac, so I looked again."
+        case .screenChanged: "The screen changed, so I looked again."
         }
     }
 }
@@ -738,7 +778,8 @@ public struct RunResult: Hashable, Sendable {
         switch outcome {
         case .done(let summary, let verified):
             kind = .done
-            headline = verified == true ? "Done" : "Done (not verified)"
+            // nil: the result was not checked (no watcher verdict); false: the watcher said no.
+            headline = verified == true ? "Done" : verified == nil ? "Done, not checked" : "Done, not confirmed"
             detail = text(summary)
         case .failed(let m):
             kind = .failed

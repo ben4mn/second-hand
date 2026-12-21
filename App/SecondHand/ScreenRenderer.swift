@@ -497,6 +497,17 @@ private enum Fixtures {
         var failed = running()
         failed.apply(.paused(.error("HTTP 529: overloaded_error: Overloaded")))
         failed.apply(.finished(.failed("HTTP 529: overloaded_error: Overloaded")), now: start.addingTimeInterval(14))
+        func dropped(_ reason: String) -> HUDState {
+            var h = running()
+            h.apply(.receipt(Receipt(seq: 4, outcome: .failed(reason: reason), startedAt: .now(), finishedAt: .now())))
+            h.apply(.state(.thinking))
+            return h
+        }
+        let usedTheMac = dropped("not run: the user clicked, typed or scrolled while the prompt was open or after answering")
+        let screenChanged = dropped("not run: the screen or focus changed after it was approved")
+        var notChecked = running()
+        notChecked.apply(.finished(.done(summary: "Renamed IMG_0412, IMG_0413 and IMG_0415 to 2026-12-01, 2026-12-03 and 2026-12-03-2.", verified: nil)),
+                         now: start.addingTimeInterval(14))
         var commandKeyRefused = HUDState(task: longTask, startedAt: start)
         commandKeyRefused.keyFromCommand = true
         commandKeyRefused.apply(.preparing, now: start)
@@ -516,7 +527,10 @@ private enum Fixtures {
                 ("hud-question", "Question prompt", question),
                 ("hud-paused", "Paused after takeover", paused),
                 ("hud-paused-error", "Paused on a rate limit, in plain words", pausedError),
+                ("hud-used-the-mac", "The user used the Mac after answering: looked again", usedTheMac),
+                ("hud-screen-changed", "The screen changed before an approved action: looked again", screenChanged),
                 ("hud-done", "Done", done),
+                ("hud-done-not-checked", "Done, the result not checked", notChecked),
                 ("hud-failed", "Failed on an overloaded provider, in plain words", failed),
                 ("hud-failed-key", "Key refused at start, in plain words", keyRefused),
                 ("hud-failed-command-key", "Key from a command refused at start", commandKeyRefused)]

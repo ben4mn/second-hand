@@ -73,7 +73,7 @@ import Testing
     h.apply(.command(ParsedCommand(seq: 1, frame: FrameID(1), sourceLine: "type hi", command: .type("hi"))))
     #expect(h.subtitle == "Typing")
     h.apply(.warning("Planner unavailable"))
-    #expect(h.warning == "Planner unavailable", "other warnings still show")
+    #expect(h.warning == "Planner unavailable.", "other warnings still show, as sentences")
 }
 
 // MARK: - Provider failures in plain words
@@ -317,4 +317,50 @@ import Testing
                  CatalogPreset(id: "b", name: "B", summary: "s", setup: ModelSetup(actor: b))])
     let banner = ReadinessBanner(SetupGrader.grade(ModelSetup(actor: a), catalog: cat), catalog: cat)
     #expect(banner.recommendation == nil && banner.recommendationLine == nil, "no better setup: nothing to switch to")
+}
+
+@Test func aCommandDroppedBeforeItRanSaysWhyTheAgentLookedAgain() {
+    func receipt(_ reason: String) -> Receipt { Receipt(seq: 2, outcome: .failed(reason: reason), startedAt: .now(), finishedAt: .now()) }
+    let used = receipt("not run: the user clicked, typed or scrolled while the prompt was open or after answering")
+    let changed = receipt("not run: the screen or focus changed after it was approved")
+    #expect(LookAgainReason(used) == .usedTheMac && LookAgainReason(changed) == .screenChanged)
+    #expect(LookAgainReason(receipt("not run: what you held was released while waiting for the user")) == nil)
+    #expect(HUDState.shows(.receipt(changed)))
+    var h = HUDState(task: "t")
+    h.apply(.started(task: "t"))
+    h.apply(.receipt(changed))
+    #expect(h.subtitle == "The screen changed, so I looked again.")
+    h.apply(.receipt(used))
+    #expect(h.subtitle == "You used the Mac, so I looked again.")
+}
+
+@Test func aResultNobodyCheckedSaysSoAndAFailedCheckReadsPlainly() {
+    #expect(RunResult(.done(summary: "Typed it", verified: nil)).headline == "Done, not checked")
+    #expect(RunResult(.done(summary: "Typed it", verified: true)).headline == "Done")
+    #expect(HUDState.plainWarning("watcher check failed: HTTP 529: overloaded_error: Overloaded")
+            == "Could not check the result. The model provider is having trouble. Try again.")
+    #expect(HUDState.plainWarning("safety check failed: something odd") == "Could not get the safety review.")
+    #expect(HUDState.plainWarning("Planner unavailable") == "Planner unavailable.")
+    var h = HUDState(task: "t")
+    h.apply(.warning("watcher check failed: The model session closed"))
+    #expect(h.warning == "Could not check the result.", "no raw text in the pill")
+}
+
+/// "A server on this Mac needs no key" covers this Mac (and `.local` names, as it always
+/// has); a server elsewhere on the network, private ranges and link-local included, needs a
+/// key. The providers' wider `isLocalNetwork` (a longer first-byte limit) does not change it.
+@Test func theNoKeyRuleDoesNotCoverServersElsewhereOnTheNetwork() throws {
+    func needsKey(_ address: String) throws -> Bool { try ServerAddress.resolve(settings: address).get().needsKey }
+    for local in ["http://localhost:11434/v1", "http://127.0.0.1:8000/v1", "http://[::1]:11434/v1", "http://gpu-box.local:11434/v1"] {
+        #expect(try !needsKey(local), "\(local)")
+    }
+    for elsewhere in ["http://192.168.1.20:11434/v1", "http://10.0.0.5:8000/v1", "http://172.16.4.2/v1", "http://169.254.10.1/v1",
+                      "http://[fe80::1]:11434/v1", "https://gateway.example.com/v1"] {
+        #expect(try needsKey(elsewhere), "\(elsewhere)")
+    }
+    var s = AppSettings(presetID: "fast")
+    s.setOverride(ModelChoice(provider: .openAICompatible, modelID: "q"), for: .actor)
+    s.compatibleBaseURL = "http://192.168.1.20:11434/v1"
+    #expect(s.providersNeedingKeys(catalog: TestCatalog.catalog) == [.openAICompatible])
+    #expect(s.liveConfiguration(catalog: TestCatalog.catalog).endpoints.openAICompatible?.requiresKey == true)
 }

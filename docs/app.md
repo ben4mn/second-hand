@@ -160,19 +160,25 @@ Voice answers questions only, never confirmations, and only the question that wa
 screen when you began to speak (source `.voice`). After the answer the pill gives up
 keyboard focus, so the agent's typing never lands in it.
 
-**Your input after an answer** (docs/agent-loop.md, "Answers and the user's input"). After
-Allow or an answer in the pill, moving the pointer only delays the next action until you
-are still. A click, key press or scroll after that makes the agent look at the screen
-again and plan again from a fresh picture, without asking again for what you approved;
-it does not pause the run. Once the next action starts, your input is a takeover, as
-everywhere else. Double Escape stops at any time.
+**Your input around a prompt** (docs/agent-loop.md, "Answers and the user's input"). The
+one click or key press that gives the answer in the pill is excused: after Allow with a
+still pointer the approved action runs at once, and moving the pointer only delays it
+until you are still. Any other click, key press or scroll while the prompt is open or
+after the answer (the second click of a double-click on Allow counts) makes the agent drop
+what it planned, look at the screen again and plan again, and the pill says "You used the
+Mac, so I looked again." It does not pause the run, and an action it still needs is asked
+again. Right before an approved action runs, the agent checks that the screen and the
+focus are as it reviewed them; if not, it looks again and the pill says "The screen
+changed, so I looked again." Once the next action starts, your input is a takeover, as
+everywhere else. Double Escape stops at any time. After any answer the pill keeps taking
+the mouse for half a second, so a second click lands on the pill, not on the app under it.
 
 **The pill and the mouse.** While the agent may act, the pill lets clicks through to what
 is under it, and takes the mouse only while your own pointer is over it
 (`PillMouseGate`); with a prompt, a pause or a result it always takes the mouse.
 
-**Results stay readable.** A finished run shows its headline ("Done", "Done (not
-verified)", "Failed", "Timed out", "Did not start", "Stopped", "Stopped after an error")
+**Results stay readable.** A finished run shows its headline ("Done", "Done, not
+checked" when the watcher gave no verdict, "Failed", "Timed out", "Did not start", "Stopped", "Stopped after an error")
 and the full summary or message. A provider failure says what happened and what to do
 (`ProviderProblem`): "The server refused the key. Check the key in Settings." (401, 403),
 "The model provider is limiting requests. Try again in a moment." (429), "The model

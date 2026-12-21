@@ -73,8 +73,8 @@ import Testing
     #expect(done.fullText == "Done: Renamed 3 photos")
 
     let unverified = RunResult(.done(summary: "", verified: nil))
-    #expect(unverified.headline == "Done (not verified)" && unverified.detail == nil)
-    #expect(unverified.fullText == "Done (not verified)")
+    #expect(unverified.headline == "Done, not checked" && unverified.detail == nil)
+    #expect(unverified.fullText == "Done, not checked")
 
     let long = String(repeating: "provider said no. ", count: 20)
     let failed = RunResult(.failed(long))

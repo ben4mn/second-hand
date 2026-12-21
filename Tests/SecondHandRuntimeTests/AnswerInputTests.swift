@@ -164,6 +164,28 @@ func anAnswerWhoseInterruptArrivesLateDoesNotPauseTheRun() async throws {
     #expect(rig.agentClicks == 1)
 }
 
+/// The late event of the answer is used once. A takeover in a later turn, whose event is
+/// also slow, is never put down to the answer.
+@Test(.timeLimit(.minutes(1)))
+func aLateAnswerDoesNotExcuseALaterTakeover() async throws {
+    let rig = AnswerRig(turns: [[.action("key a\n"), .action("click 100,100\n")], [.action("wait 200\n"), .action("key b\n"), .action("done \"x\"\n")]],
+                        wrap: { LateInterrupts(inner: $0, delay: .milliseconds(400)) })
+    // The user grabs the mouse 50 ms after the approved click lands.
+    rig.sink.onPost { [rig] e in
+        guard e.type == .leftMouseDown, e.isTagged else { return }
+        Task { try? await Task.sleep(for: .milliseconds(50)); rig.user(.mouseMoved, at: CGPoint(x: 300, y: 300)) }
+    }
+    await rig.start()
+    async let outcome = rig.loop.run(task: "send it")
+    #expect(await rig.waitFor(isConfirmation))
+    rig.clickInTheHUD()
+    await rig.loop.confirm(true) // before the answer's event is delivered
+    let result = await outcome
+    #expect(result == .paused(.userInterrupt(.mouse)))
+    #expect(rig.agentClicks == 1, "the approved click ran")
+    #expect(rig.agentKeyDowns == 1, "nothing after the takeover")
+}
+
 @Test(.timeLimit(.minutes(1)))
 func takingOverAfterTheAnswerStillPauses() async throws {
     let rig = AnswerRig(turns: [[.action("key a\n"), .action("click 100,100\n"), .action("done \"sent\"\n")]], clickQuietMs: 1500)

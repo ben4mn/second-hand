@@ -318,7 +318,8 @@ public actor AgentLoop {
     /// Answering clears the executor's latch it left (`userAnswered`).
     private var ignoredInterrupt: UserInterrupt.Kind?
     /// When the user last answered a question or confirmation, and how many interrupt
-    /// events had arrived by then. Input from before that moment gave the answer.
+    /// events had arrived by then. Input from before that moment gave the answer. Cleared
+    /// once the late event of that input has been handled: one latch gives one event.
     private var lastAnswer: (at: MonotonicInstant, interrupts: Int)?
     /// The newest interrupt event.
     private var lastInterrupt: UserInterrupt?
@@ -1157,6 +1158,7 @@ public actor AgentLoop {
         if interruptCount == answer.interrupts { await waitForInterruptEvent(after: answer.interrupts) }
         // Any input after the answer is a takeover and has aborted the turn by now.
         guard t.abort == nil, interruptCount > answer.interrupts, let last = lastInterrupt, Self.gaveTheAnswer(last, answer.at) else { return false }
+        lastAnswer = nil // used: a later refusal is never put down to this answer
         return true
     }
 
@@ -1434,7 +1436,10 @@ public actor AgentLoop {
             // Input from before the answer, delivered after it: the click or key that gave the
             // answer, not a takeover. Clear the latch it left, unless a command is in Hands:
             // that one comes back interrupted and runs again (`refusedBecauseOfTheAnswer`).
-            if !executing { await dependencies.executor.abortAll(reason: "user answered") }
+            if !executing {
+                lastAnswer = nil
+                await dependencies.executor.abortAll(reason: "user answered")
+            }
             return
         }
         switch state {

@@ -24,12 +24,27 @@ struct PermissionsView: View {
             }
 
             VStack(spacing: 0) {
-                ForEach(AppPermission.allCases) { p in
+                ForEach(PermissionGroups.needed) { p in
                     PermissionRow(permission: p, center: center, onGrantStarted: onGrantStarted, onRestart: onRestart)
-                    if p != AppPermission.allCases.last { Divider() }
+                    if p != PermissionGroups.needed.last { Divider() }
                 }
             }
             .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
+
+            // The microphone apart, as optional: "All set" is about the needed ones only.
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(PermissionGroups.optionalHeading).font(.headline)
+                    Text(PermissionGroups.optionalLine).font(.callout).foregroundStyle(.secondary)
+                }
+                VStack(spacing: 0) {
+                    ForEach(PermissionGroups.optional) { p in
+                        PermissionRow(permission: p, center: center, onGrantStarted: onGrantStarted, onRestart: onRestart)
+                        if p != PermissionGroups.optional.last { Divider() }
+                    }
+                }
+                .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
+            }
 
             // Where there is no heading to say it. A restart is said by its row only.
             if embedded, let line = PermissionSummary.line(center) {

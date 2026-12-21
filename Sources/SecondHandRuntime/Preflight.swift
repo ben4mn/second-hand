@@ -99,3 +99,88 @@ enum Phrase {
         }
     }
 }
+
+/// What the menu bar's first line says about the setup, and where it leads: "Ready" only
+/// when the setup can run (its key saved, by the names-only list; its address allowed;
+/// the permissions granted). Otherwise a short plain state.
+public struct MenuSetupState: Hashable, Sendable {
+    public enum Fix: Hashable, Sendable {
+        /// The Setup tab (choose a setup, change the address).
+        case setup
+        /// The API Keys tab.
+        case apiKeys
+        /// The Permissions window.
+        case permissions
+    }
+
+    public var missingPermissions: [RunPermission]
+    public var restartNeeded: [RunPermission]
+    public var missingKeys: [ProviderKind]
+    /// Why the setup cannot run (its address), nil when it can.
+    public var cannotRun: String?
+    /// The saved setup id the catalog does not have.
+    public var unknownSetup: String?
+
+    public init(missingPermissions: [RunPermission], restartNeeded: [RunPermission], missingKeys: [ProviderKind],
+                cannotRun: String?, unknownSetup: String?) {
+        self.missingPermissions = missingPermissions
+        self.restartNeeded = restartNeeded
+        self.missingKeys = missingKeys
+        self.cannotRun = cannotRun
+        self.unknownSetup = unknownSetup
+    }
+
+    public func line(setupName: String) -> String {
+        if unknownSetup != nil { return "Choose a setup" }
+        if cannotRun != nil { return "Cannot run · \(setupName)" }
+        if !missingPermissions.isEmpty {
+            return RunPreflight.statusLine(missing: missingPermissions, restartNeeded: restartNeeded, setupName: setupName)
+        }
+        if !missingKeys.isEmpty { return "Needs a key · \(setupName)" }
+        return "Ready · \(setupName)"
+    }
+
+    /// Where the line leads; nil when the setup is ready.
+    public var fix: Fix? {
+        if unknownSetup != nil || cannotRun != nil { return .setup }
+        if !missingPermissions.isEmpty { return .permissions }
+        if !missingKeys.isEmpty { return .apiKeys }
+        return nil
+    }
+}
+
+/// The window the app opens by itself at launch: the one a restart left, else the welcome
+/// guide while it is not done, else none.
+public enum LaunchWindow: Hashable, Sendable {
+    case permissions
+    case onboarding(step: Int)
+
+    public static func decide(resume: ResumePoint?, onboardingDone: Bool) -> LaunchWindow? {
+        if let r = resume {
+            switch r.window {
+            case .permissions: return .permissions
+            case .onboarding: return .onboarding(step: r.step)
+            }
+        }
+        return onboardingDone ? nil : .onboarding(step: 0)
+    }
+}
+
+/// The welcome guide's setup step: a click selects, Continue applies. Skip setup and
+/// closing the window leave the saved setup as it was.
+public struct SetupChoice: Hashable, Sendable {
+    public let saved: String
+    public private(set) var draft: String?
+
+    public init(saved: String) { self.saved = saved }
+
+    /// The row shown as selected.
+    public var selected: String { draft ?? saved }
+
+    public mutating func select(_ id: String) { draft = id }
+
+    /// Continue: the choice becomes the setup.
+    public func apply(to settings: inout AppSettings) {
+        if let draft { settings.selectPreset(draft) }
+    }
+}

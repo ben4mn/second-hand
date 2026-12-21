@@ -501,3 +501,13 @@ extension PanelPlacement {
         CGPoint(x: visible.maxX - size.width - 24, y: visible.midY - size.height / 2)
     }
 }
+
+/// The permissions a run needs, and apart from them, under their own heading, the
+/// optional ones: "All set" is said about the needed ones only, so it agrees with an
+/// optional row that is not granted.
+public enum PermissionGroups {
+    public static let needed = AppPermission.allCases.filter(\.neededForRun)
+    public static let optional = AppPermission.allCases.filter { !$0.neededForRun }
+    public static let optionalHeading = "Optional"
+    public static let optionalLine = "Only needed for voice."
+}

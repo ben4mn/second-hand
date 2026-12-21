@@ -198,6 +198,9 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
         add("settings-keys-other-server", "Settings", "API Keys, no key for this setup's server yet; another server has one (not used here)") {
             Self.settings(Fixtures.gatewayModel(keys: [], otherServers: [Fixtures.otherServer]), tab: .keys)
         }
+        add("settings-setup-unknown", "Settings", "Setup, the saved setup is not in the catalog: choose one (no fallback)") {
+            Self.settings(Fixtures.model(settings: Fixtures.settings(preset: "omg-fast")), tab: .setup)
+        }
         add("settings-keys-cannot-hold-key", "Settings", "API Keys, an address whose host cannot be stored with a key") {
             Self.settings(Fixtures.model(settings: Fixtures.localSettings(Fixtures.oddHostURL), keys: []), tab: .keys)
         }

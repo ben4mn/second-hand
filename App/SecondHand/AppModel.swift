@@ -287,7 +287,15 @@ final class AppModel {
     /// The OpenAI-compatible server the setup talks to, and where its address comes from.
     var server: ServerAddress? { snapshot.server }
     /// The setup's server address is not valid, or it is plain http elsewhere: no run starts.
-    var serverProblem: String? { snapshot.serverProblem }
+    var serverProblem: String? { snapshot.setupProblem ?? snapshot.serverProblem }
+    /// The saved setup is not in the catalog: the person chooses one (nothing falls back).
+    var setupProblem: String? { snapshot.setupProblem }
+
+    /// The menu's first line and where it leads (`MenuSetupState`).
+    var menuState: MenuSetupState {
+        MenuSetupState(missingPermissions: missingRunPermissions, restartNeeded: restartNeededForRun, missingKeys: missingKeys,
+                       cannotRun: snapshot.serverProblem, unknownSetup: snapshot.unknownSetup)
+    }
     /// The OpenAI-compatible server keys are saved for and shown with, even when the setup
     /// does not use that provider (the API Keys tab).
     var keyServer: ServerAddress? { snapshot.keyServer }

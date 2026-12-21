@@ -2597,6 +2597,14 @@ any of the app's windows sees it; the floating panels refuse such events a secon
 
 ### Onboarding
 
+Selecting a row on the setup step saves nothing: Continue applies the choice, and Skip
+setup or closing the window leave the setup as it was. The permissions step lists the
+three a run needs, then the microphone apart under "Optional" ("Only needed for voice."),
+so "All set" is about the needed ones. The guide opens by itself at launch while it is
+not done (`LaunchWindow`). Every control has a name for Accessibility; the setup rows give
+their name, summary and selected state (the app is driven through Accessibility, and a
+test fails on a symbol-only button without a name).
+
 On first launch, a window titled "Set up Second Hand" with four steps: Permissions; pick a setup (the list opens at the top, and
 scrolls to the saved setup only when it is not in the first screenful); connect it (named
 by what the setup needs, "Connect My Gateway" or "Add your Anthropic key": the server
@@ -2618,6 +2626,12 @@ only: a user setup "My Gateway Fast" on `https://gateway.example.com/v1`.
 
 `--ui-snapshot <dir>` opens the real command bar and Settings, writes PNGs and quits (for
 docs; never starts a task).
+
+The menu's first line says "Ready · <setup>" only when the setup can run: a key saved for
+it (by the names-only list), an address it may use, the permissions granted. Otherwise
+it is a short state that opens the place to fix it: "Choose a setup" (the saved setup is
+not in the catalog; nothing falls back to another setup, and Settings says so), "Cannot
+run · <setup>", "Needs permission: ...", "Needs a key · <setup>".
 
 A missing key's message in the app names Settings only ("No API key for Anthropic. Add
 one in Settings."): the app does not read keys it binds from the environment. The CLI's

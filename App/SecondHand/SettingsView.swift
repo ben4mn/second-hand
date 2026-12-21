@@ -545,6 +545,8 @@ struct GeneralPane: View {
                         Spacer()
                         Button { model.update { $0.blockedApps.removeAll { $0 == id } } } label: { Image(systemName: "minus.circle") }
                             .buttonStyle(.borderless)
+                            .accessibilityLabel("Remove \(id)")
+                            .help("Remove \(id)")
                     }
                 }
                 HStack {

@@ -191,7 +191,9 @@ struct CheckStatusLine: View {
     var body: some View {
         switch model.check {
         case .idle:
-            if model.serverProblem != nil {
+            if model.setupProblem != nil {
+                Text("Choose a setup to check it.").font(.caption).foregroundStyle(.secondary)
+            } else if model.serverProblem != nil {
                 Text(ReadinessBanner.cannotCheckLine).font(.caption).foregroundStyle(.secondary)
             } else if let line = model.keyCommandDraft.checkLine {
                 Text(line).font(.caption).foregroundStyle(.secondary)

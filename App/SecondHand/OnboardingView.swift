@@ -17,6 +17,8 @@ struct OnboardingView: View {
     @State private var selectedRowBottom: CGFloat = 0
     @State private var visibleHeight: CGFloat = 0
     @State private var scrollDecided = false
+    /// Step 2's choice: a click selects, Continue applies (`SetupChoice`).
+    @State private var choice: SetupChoice
 
     static let testTask = "open TextEdit and type hello"
     static let titles = ["Permissions", "Pick a setup", "Add your key", "Try it"]
@@ -29,6 +31,7 @@ struct OnboardingView: View {
         self.onFinish = onFinish
         self.onTestRun = onTestRun
         _step = State(initialValue: min(max(0, initialStep), Self.titles.count - 1))
+        _choice = State(initialValue: SetupChoice(saved: model.settings.presetID))
     }
 
     /// The step names; step 3 is named by what the setup needs ("Connect My Gateway").
@@ -98,11 +101,20 @@ struct OnboardingView: View {
             Divider()
 
             HStack {
-                if step > 0 { Button("Back") { step -= 1 } }
+                if step > 0 {
+                    Button("Back") { step -= 1 }
+                        .accessibilityLabel("Back")
+                }
                 Spacer()
                 if step < titles.count - 1 {
-                    Button("Skip setup") { finish() }.buttonStyle(.borderless)
-                    Button("Continue") { step += 1 }
+                    Button("Skip setup") { finish() }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Skip setup")
+                    Button("Continue") {
+                        if step == 1 { applyChoice() } // the setup changes here, not on a click
+                        step += 1
+                    }
+                    .accessibilityLabel("Continue")
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
                         // Step 3 waits for an address that can run and a saved command (or none).
@@ -111,10 +123,12 @@ struct OnboardingView: View {
                 } else if model.serverProblem != nil {
                     // The setup cannot run: finishing stays possible, but it is not the main way on.
                     Button("Done") { finish() }
+                        .accessibilityLabel("Done")
                 } else {
                     Button("Done") { finish() }
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
+                        .accessibilityLabel("Done")
                 }
             }
             .padding(.horizontal, 24)
@@ -144,21 +158,23 @@ struct OnboardingView: View {
     /// Once per visit to step 2, when both sizes are known: scroll only if the selected
     /// row does not fit in the first screenful.
     private func showSelectedPreset(_ proxy: ScrollViewProxy) {
-        guard step == 1, !scrollDecided, selectedRowBottom > 0, visibleHeight > 0, let id = model.selectedPresetID else { return }
+        guard step == 1, !scrollDecided, selectedRowBottom > 0, visibleHeight > 0 else { return }
+        let id = choice.selected
         scrollDecided = true
         if selectedRowBottom > visibleHeight - 8 {
             DispatchQueue.main.async { proxy.scrollTo(id, anchor: .center) }
         }
     }
 
-    /// Every runnable preset; the saved one is selected (`SetupPicker.selectedPresetID`).
-    /// Only a click writes a choice: moving between steps leaves the saved one alone.
+    /// Every runnable preset; the saved one is selected. A click selects a row and saves
+    /// nothing: Continue applies the choice; Skip setup and closing the window leave the
+    /// setup as it was.
     private var presetStep: some View {
-        let selected = model.selectedPresetID
+        let selected = choice.selected
         return VStack(alignment: .leading, spacing: 8) {
             ForEach(model.presetOptions.filter(\.runnable)) { p in
                 Button {
-                    model.update { $0.selectPreset(p.id) }
+                    choice.select(p.id)
                 } label: {
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: p.id == selected ? "largecircle.fill.circle" : "circle")
@@ -178,9 +194,13 @@ struct OnboardingView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                // Read by Accessibility: the row's name, its summary, and whether it is the choice.
+                .accessibilityLabel(p.name)
+                .accessibilityValue(p.summary)
+                .accessibilityAddTraits(p.id == selected ? [.isSelected] : [])
                 .id(p.id)
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.stepSpace)).maxY } action: { bottom in
-                    if p.id == model.selectedPresetID { selectedRowBottom = bottom }
+                    if p.id == choice.selected { selectedRowBottom = bottom }
                 }
             }
             Text(GradeBadge.legend).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -341,6 +361,13 @@ struct OnboardingView: View {
                             symbol: "exclamationmark.triangle.fill", tint: .attention)
             }
         }
+    }
+
+    /// Continue on the setup step: the choice becomes the setup.
+    private func applyChoice() {
+        let c = choice
+        model.update { c.apply(to: &$0) }
+        choice = SetupChoice(saved: model.settings.presetID)
     }
 
     private func finish() {

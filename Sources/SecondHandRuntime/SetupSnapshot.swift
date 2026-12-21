@@ -24,6 +24,13 @@ public struct SetupSnapshot: Hashable, Sendable {
     /// Why a run cannot start: the server address is not valid, or it is plain http to
     /// a server elsewhere than this Mac (no key goes there).
     public let serverProblem: String?
+    /// The saved setup id when the catalog has no such setup (an override file that is
+    /// gone, say). Nothing falls back to another setup in its place: the person chooses.
+    public let unknownSetup: String?
+    /// Why no run starts because of that, nil when the setup is known.
+    public var setupProblem: String? {
+        unknownSetup.map { "The setup \"\($0)\" is not in the model catalog. Choose a setup." }
+    }
     /// The OpenAI-compatible server a key is saved for and shown with ("Key for ..."),
     /// whether or not this setup uses that provider. Nil when the address is not valid.
     public let keyServer: ServerAddress?
@@ -41,8 +48,10 @@ public struct SetupSnapshot: Hashable, Sendable {
         banner = ReadinessBanner(readiness, catalog: catalog, measuredAt: settings.measured(for: setup)?.measuredAt,
                                  taskResults: preset.flatMap { $0.setup == setup && resultsApply ? $0.taskResults : nil })
         providersNeedingKeys = settings.providersNeedingKeys(catalog: catalog)
-        let presetName = preset?.name ?? "Custom"
-        name = settings.roleOverrides.isEmpty ? presetName : "\(presetName) (custom)"
+        let unknown = catalog.preset(id: settings.presetID) == nil ? settings.presetID : nil
+        unknownSetup = unknown
+        let presetName = unknown ?? preset?.name ?? "Custom"
+        name = settings.roleOverrides.isEmpty || unknown != nil ? presetName : "\(presetName) (custom)"
         let usesCompatible = setup.distinctChoices.contains { $0.provider == .openAICompatible }
         usesCompatibleProvider = usesCompatible
         switch settings.compatibleServer(catalog: catalog) {
@@ -59,7 +68,10 @@ public struct SetupSnapshot: Hashable, Sendable {
                                             planWhileTalking: settings.voice.planWhileTalking)
         var detail = PresetDetail(presetID: preset?.id, catalog: catalog, resultsApply: resultsApply)
         // A setup that cannot run has no grade anywhere, and never "Ready".
-        if let reason = serverProblem {
+        if let unknown {
+            banner.markCannotRun("The setup \"\(unknown)\" is not in the model catalog. Choose a setup.")
+            detail = nil // never another setup's card in its place
+        } else if let reason = serverProblem {
             banner.markCannotRun(reason)
             detail?.cannotRun = true
         }

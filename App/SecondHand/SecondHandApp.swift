@@ -46,14 +46,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // A restart (ours, or macOS's "Quit & Reopen" after a grant) comes back to the
         // window it left, with fresh state.
         let resume = ResumeStore()
-        if let point = resume.load() {
-            resume.clear()
-            switch point.window {
-            case .permissions: showPermissions()
-            case .onboarding: showOnboarding(step: point.step)
-            }
-        } else if !model.settings.onboardingDone {
-            showOnboarding()
+        let point = resume.load()
+        if point != nil { resume.clear() }
+        switch LaunchWindow.decide(resume: point, onboardingDone: model.settings.onboardingDone) {
+        case .permissions?: showPermissions()
+        case .onboarding(let step)?: showOnboarding(step: step) // opens by itself while the guide is not done
+        case nil: break
         }
     }
 
@@ -70,8 +68,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { permissions.refresh() }
         }
+        let model = self.model
         center.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { permissions.refresh() }
+            MainActor.assumeIsolated {
+                permissions.refresh()
+                model.loadKeysIfNeeded() // the state line reads which keys are saved (names only)
+            }
         }
         permissions.onStatusChange = { _, status in
             WindowManager.shared.permissionStatusChanged(status, center: permissions)
@@ -94,6 +96,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func showSettings() { WindowManager.shared.showSettings(model: model) }
+
+    /// Settings at `tab` (the menu's state line leads there).
+    func showSettings(tab: SettingsTab) {
+        model.showSettingsTab(tab)
+        showSettings()
+    }
     func showPermissions() { WindowManager.shared.showPermissions(model: model) }
 }
 
@@ -116,8 +124,19 @@ struct MenuContent: View {
             Button("Stop") { model.stop() }
             Divider()
         } else {
-            Text(RunPreflight.statusLine(missing: model.missingRunPermissions, restartNeeded: model.restartNeededForRun,
-                                         setupName: model.setupName, cannotRun: model.serverProblem != nil))
+            // "Ready" only when the setup can run; otherwise the state leads to its fix.
+            let state = model.menuState
+            if let fix = state.fix {
+                Button(state.line(setupName: model.setupName)) {
+                    switch fix {
+                    case .setup: delegate.showSettings(tab: .setup)
+                    case .apiKeys: delegate.showSettings(tab: .keys)
+                    case .permissions: delegate.showPermissions()
+                    }
+                }
+            } else {
+                Text(state.line(setupName: model.setupName))
+            }
         }
         Text(model.screenLine)
         if !model.hotkeyAvailable {

@@ -42,7 +42,9 @@ private struct AnswerRig {
                                                          overlay: RecordingOverlay(), model: actor, safety: policy, clock: SystemTimeSource(),
                                                          roles: [.safety: safety],
                                                          latch: InterruptLatch(watch: { await hands.watchForUserInput() },
-                                                                               clear: { await hands.clearLatch() })),
+                                                                               openWindow: { await hands.openPreCommandWindow(ignoringInputBefore: $0) },
+                                                                               inWindow: { await hands.isInPreCommandWindow },
+                                                                               waitForQuiet: { await hands.waitForUserQuiet() })),
                          settings: settings)
     }
 
@@ -189,42 +191,6 @@ func aLateAnswerDoesNotExcuseALaterTakeover() async throws {
     #expect(rig.agentKeyDowns == 1, "nothing after the takeover")
 }
 
-/// Finding from review: the answer used to disengage the arbiter, so input during the
-/// next model call (before the next command) was not a takeover.
-@Test(.timeLimit(.minutes(1)))
-func inputAfterAHUDAnswerAndBeforeTheNextCommandPauses() async throws {
-    let rig = AnswerRig(turns: [[.action("key a\n"), .action("ask \"Which file?\"\n")], [.action("key b\n", after: .milliseconds(500)), .action("done \"x\"\n")]],
-                        policy: AllowAllPolicy())
-    await rig.start()
-    async let outcome = rig.loop.run(task: "open the file")
-    #expect(await rig.waitFor(isQuestion))
-    rig.typeInTheHUD()
-    try await Task.sleep(for: .milliseconds(50))
-    await rig.loop.answerPending("foo", source: .userInterface)
-    try await Task.sleep(for: .milliseconds(150)) // the next turn is with the model
-    rig.user(.mouseDown, at: CGPoint(x: 300, y: 300)) // the user clicks into another app
-    rig.user(.mouseUp, at: CGPoint(x: 300, y: 300))
-    let result = await outcome
-    #expect(result == .paused(.userInterrupt(.mouse)))
-    #expect(rig.agentKeyDowns == 1, "the next turn's key never ran")
-}
-
-@Test(.timeLimit(.minutes(1)))
-func inputAfterAHUDDeclineAndBeforeTheNextCommandPauses() async throws {
-    let rig = AnswerRig(turns: [[.action("key a\n"), .action("click 100,100\n")], [.action("key b\n", after: .milliseconds(500)), .action("done \"x\"\n")]])
-    await rig.start()
-    async let outcome = rig.loop.run(task: "send it")
-    #expect(await rig.waitFor(isConfirmation))
-    rig.clickInTheHUD()
-    try await Task.sleep(for: .milliseconds(50))
-    await rig.loop.confirmPending(false, source: .userInterface)
-    try await Task.sleep(for: .milliseconds(150))
-    rig.user(.mouseMoved, at: CGPoint(x: 300, y: 300))
-    let result = await outcome
-    #expect(result == .paused(.userInterrupt(.mouse)))
-    #expect(rig.agentKeyDowns == 1)
-}
-
 /// Finding from review: only an answer given with the mouse or keyboard in the app's UI
 /// excuses input. A policy or code answering (CLI --on-confirm) does not.
 @Test(.timeLimit(.minutes(1)))
@@ -270,9 +236,10 @@ func mouseInputWhileTheUserSpeaksIsNotExcusedByAVoiceAnswer() async throws {
     #expect(rig.agentKeyDowns == 1)
 }
 
-/// A late event is excused only within a short grace after the answer.
+/// The click on Allow is input from before the answer: whenever its event arrives, it
+/// never counts against the answer. Input after the answer: see PreCommandWindowTests.
 @Test(.timeLimit(.minutes(1)))
-func aVeryLateEventAfterAHUDAnswerIsATakeover() async throws {
+func aLateEventForTheAnsweringClickNeverCountsAgainstIt() async throws {
     let rig = AnswerRig(turns: [[.action("key a\n"), .action("click 100,100\n"), .action("wait 1500\n"), .action("key b\n"), .action("done \"x\"\n")]],
                         wrap: { LateInterrupts(inner: $0, delay: .milliseconds(900)) })
     await rig.start()
@@ -281,25 +248,8 @@ func aVeryLateEventAfterAHUDAnswerIsATakeover() async throws {
     rig.clickInTheHUD()
     await rig.loop.confirmPending(true, source: .userInterface)
     let result = await outcome
-    #expect(result == .paused(.userInterrupt(.mouse)), "an event that arrives long after the answer is not put down to it")
-    #expect(rig.agentKeyDowns == 1)
-}
-
-@Test(.timeLimit(.minutes(1)))
-func takingOverDuringTheQuietPeriodAfterTheAnswerPauses() async throws {
-    let rig = AnswerRig(turns: [[.action("key a\n"), .action("click 100,100\n"), .action("done \"sent\"\n")]], clickQuietMs: 1500)
-    await rig.start()
-    async let outcome = rig.loop.run(task: "send it")
-    #expect(await rig.waitFor(isConfirmation))
-    rig.clickInTheHUD()
-    try await Task.sleep(for: .milliseconds(50))
-    await rig.loop.confirmPending(true, source: .userInterface)
-    // The approved click waits out the quiet period; the user grabs the mouse meanwhile.
-    try await Task.sleep(for: .milliseconds(300))
-    rig.user(.mouseMoved, at: CGPoint(x: 300, y: 300))
-    let result = await outcome
-    #expect(result == .paused(.userInterrupt(.mouse)))
-    #expect(rig.agentClicks == 0)
+    #expect(result == .done(summary: "x", verified: nil))
+    #expect(rig.agentKeyDowns == 2)
 }
 
 /// Delivers the executor's interrupt events `delay` late.

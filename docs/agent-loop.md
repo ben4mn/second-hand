@@ -81,19 +81,7 @@ model.events:
 executor.userInterrupts ─► executor.abortAll, model.interrupt() ─► paused
                            next turn carries TurnNote.userInterrupted(kind)
                            (between turns: the next turn does not run; a double Escape stops)
-                           waiting for the user: Hands keeps watching (InterruptLatch.watch,
-                           also before any command ran). How the answer was given decides:
-                             in the app's UI (HUD, terminal; AnswerSource.userInterface): that
-                             input gave the answer, so the latch is cleared without stopping
-                             the watch (InterruptLatch.clear, never abortAll) and the next
-                             command waits out the normal quiet period. An event for input
-                             from before the answer that arrives within answerInputGraceMs
-                             (500 ms) after it is put down to the answer.
-                             spoken or programmatic: mouse or keyboard input during the wait
-                             is a takeover: the confirmed command does not run, the next turn
-                             is not sent, the run pauses.
-                           Input after any answer is a takeover as usual, also before the next
-                           command starts (the watch never stops).
+                           waiting for the user: see "Answers and the user's input" below.
 stop() ─► executor shut off for good, every wait (role call, timed wait, question) left
           at once, models interrupted but not waited for beyond stopGraceMs (300 ms)
 
@@ -130,6 +118,41 @@ it with the prompt (`AgentUpdate.question(_:id:)`, `.confirmationNeeded(reason:i
   just before (`noteVoice`), and as answered in the HUD otherwise.
 - Voice answers a question only (`VoiceTarget.answer`). An answer, by voice or with the
   confirmation's own id, never approves a confirmation.
+
+## Answers and the user's input
+
+Safety goal: no command planned from an old screen runs after the user has used the Mac.
+
+1. **During the wait** for an answer Hands watches (`InterruptLatch.watch`, also before
+   any command ran): real input latches it.
+2. **Spoken or programmatic answer** (`AnswerSource.voice`, `.programmatic`): no input
+   gave it, so mouse or keyboard input during the wait is a takeover. The confirmed
+   command does not run, the next turn is not sent, the run pauses.
+3. **Answer in the app's own UI** (`AnswerSource.userInterface`: the HUD, the CLI's
+   terminal): the input during the wait gave the answer. Its latch is cleared and the
+   pre-command window opens (`InterruptLatch.openWindow`), from the answer until the next
+   command starts. In the window:
+   - All input is pre-command input, as before the first command of a run: nothing
+     latches. It delays the next command through the normal quiet periods (pointer
+     600 ms, click 1.2 s, keyboard 800 ms) and the normal give-up time (`maxQuietWait`,
+     3 s), after which the run pauses as before.
+   - Input stamped before the answer, or within `answerInputGraceMs` (500 ms) after it,
+     is the answering gesture and changes nothing else, whenever its event arrives.
+   - Pointer movement alone changes nothing else: once the user is quiet, the pending
+     approved command runs, subject to its stale check and Hands' gate.
+   - A click, key or modifier press, or scroll after the grace means the screen or focus
+     may have changed: nothing planned earlier may run. The pending approved command and
+     the turn in flight are dropped; their receipts say `failed: not run: the user
+     clicked, typed or scrolled after answering` (Hands refuses the command too, if it
+     got that far). Held input is released. The loop waits until the user is quiet and
+     the screen settles, then starts a new turn from a fresh frame with a note that the
+     user used the Mac after answering (and that held input was let go). The run
+     continues; no Resume click. The approval is not carried over (the model is not told
+     it was given): if the model asks for the risky action again, the user is asked
+     again. A new window opens at the fresh frame, with no grace.
+4. **When the next command starts** (after its quiet wait in Hands), the window closes:
+   any real input is a takeover and pauses the run, as everywhere else.
+5. **Double Escape** stops the run at any time, in every one of these phases.
 
 ## Held input
 

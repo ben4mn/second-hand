@@ -56,6 +56,8 @@ public actor InputExecutor: ActionExecutor {
     /// What Hands holds down right now.
     public private(set) var held = HeldState()
     private var pointer: CGPoint?
+    /// Input before this is the answering input (`openPreCommandWindow`).
+    private var windowStart: MonotonicInstant?
     /// When Hands last posted an event (its own input), on `clock`.
     public private(set) var lastPostedAt: MonotonicInstant?
     private var abortEpoch: UInt64 = 0
@@ -179,13 +181,39 @@ public actor InputExecutor: ActionExecutor {
         arbiter.engage()
     }
 
-    /// Clears a latch the user's answer left (their click or keys in the app's own UI)
-    /// and keeps watching, so any input after the answer is a takeover. Unlike
-    /// `abortAll` it releases nothing and never stops watching.
-    public func clearLatch() {
-        arbiter.resume()
-        arbiter.engage()
+    /// After the user answered in the app's own UI: clears the latch the answering input
+    /// left and opens the pre-command window (`InputArbiter.enterPreCommand`). Until the
+    /// next command starts, the user's input only delays it; a click, key press or scroll
+    /// after `ignoringInputBefore` is reported, and the next command is refused if one
+    /// came. Releases nothing.
+    public func openPreCommandWindow(ignoringInputBefore: MonotonicInstant) {
+        windowStart = ignoringInputBefore
+        arbiter.enterPreCommand()
     }
+
+    /// True between `openPreCommandWindow` and the next command starting.
+    public var isInPreCommandWindow: Bool { arbiter.isPreCommand }
+
+    /// Waits until the user has been quiet for the quiet periods. False if they were not
+    /// within `maxQuietWait`.
+    public func waitForUserQuiet() async -> Bool {
+        let start = clock.now()
+        while true {
+            switch arbiter.gate(at: clock.now()) {
+            case .ok: return true
+            case .latched: return false
+            case .quiet(let until):
+                if clock.now().seconds(since: start) >= configuration.maxQuietWait { return false }
+                await clock.sleep(seconds: min(max(until.seconds(since: clock.now()), 0.001), 0.05))
+            case .userHolding:
+                if clock.now().seconds(since: start) >= configuration.maxQuietWait { return false }
+                await clock.sleep(seconds: 0.05)
+            }
+        }
+    }
+
+    /// The receipt reason of a command refused in the pre-command window.
+    public static let usedTheMacReason = "not run: the user clicked, typed or scrolled after answering"
 
     /// Releases every key and button Hands holds. Always leaves `held` empty, even if
     /// posting fails, and never waits on arbitration (it must run during an interrupt).
@@ -276,7 +304,12 @@ public actor InputExecutor: ActionExecutor {
         }
 
         guard abortEpoch == epoch else { return .failed(reason: "aborted") }
-        arbiter.engage()
+        // In the pre-command window the user's input only delays the command: wait for
+        // quiet without watching, then refuse if they clicked, typed or scrolled (the screen
+        // or focus may have changed since the command was planned), else start watching.
+        // Otherwise watch first, so any input during the quiet period is a takeover.
+        let preCommand = arbiter.isPreCommand
+        if !preCommand { arbiter.engage() }
         let waitStart = clock.now()
         while true {
             guard abortEpoch == epoch else { return .failed(reason: "aborted") }
@@ -295,6 +328,11 @@ public actor InputExecutor: ActionExecutor {
                 continue
             }
             break
+        }
+        if preCommand {
+            if let since = windowStart, let acted = arbiter.lastActionInputAt, acted > since { return .failed(reason: Self.usedTheMacReason) }
+            arbiter.engage() // the command starts: from here any real input is a takeover
+            windowStart = nil
         }
 
         let generation = arbiter.generation

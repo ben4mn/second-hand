@@ -121,6 +121,8 @@ public final class InputArbiter: @unchecked Sendable {
     private var userButtons: [Int64: MonotonicInstant] = [:]
     private var userModifiers: MonotonicInstant?
     private var lastUser: MonotonicInstant?
+    private var lastAction: MonotonicInstant?
+    private var preCommand = false
     private var handler: (@Sendable (UserInterrupt) -> Void)?
 
     public init(configuration: ArbiterConfiguration = ArbiterConfiguration()) {
@@ -138,11 +140,23 @@ public final class InputArbiter: @unchecked Sendable {
     public var isEngaged: Bool { lock.withLock { engaged } }
     /// When the newest real user input arrived (any kind, ups included); nil before any.
     public var lastUserInputAt: MonotonicInstant? { lock.withLock { lastUser } }
+    /// When the user last clicked, pressed a key or modifier, or scrolled (anything but
+    /// moving the pointer).
+    public var lastActionInputAt: MonotonicInstant? { lock.withLock { lastAction } }
+    /// True in the pre-command window (`enterPreCommand`).
+    public var isPreCommand: Bool { lock.withLock { preCommand } }
 
     /// The agent is in control: user input now interrupts.
-    public func engage() { lock.withLock { engaged = true } }
+    public func engage() { lock.withLock { engaged = true; preCommand = false } }
     /// The agent is not in control: user input no longer interrupts (double-Esc still does).
-    public func disengage() { lock.withLock { engaged = false } }
+    public func disengage() { lock.withLock { engaged = false; preCommand = false } }
+
+    /// The pre-command window, after the user answered in the app's own UI and before the
+    /// next command starts: the latch is cleared and nothing latches. The user's input
+    /// delays the next command (the quiet periods). A click, key or modifier press or a
+    /// scroll is reported (emitted, `generation` unchanged) so the agent can drop what it
+    /// planned before; pointer movement is not. `engage` ends the window.
+    public func enterPreCommand() { lock.withLock { latched = false; engaged = false; preCommand = true } }
     /// The interrupt was handled; actions may run after the quiet period.
     public func resume() { lock.withLock { latched = false } }
 
@@ -190,6 +204,7 @@ public final class InputArbiter: @unchecked Sendable {
             if e.keyCode == Int64(KeyCodes.escape), !e.isAutorepeat {
                 if let last = lastEscape, e.at.seconds(since: last) <= configuration.doubleEscapeWindow {
                     lastUser = e.at
+                    lastAction = e.at
                     lastEscape = nil
                     gen &+= 1
                     if engaged { latched = true }
@@ -211,6 +226,12 @@ public final class InputArbiter: @unchecked Sendable {
             return (.ignored, nil)
         }
         lastUser = e.at
+        let isAction = e.kind != .mouseMoved && e.kind != .mouseDragged
+        if isAction { lastAction = e.at }
+        if preCommand, !engaged {
+            // Not a takeover: the next command has not started. Report actions only.
+            return (.user(kind), emits && isAction ? UserInterrupt(kind: kind, at: e.at) : nil)
+        }
         guard emits, engaged, !latched else { return (.user(kind), nil) }
         latched = true
         gen &+= 1

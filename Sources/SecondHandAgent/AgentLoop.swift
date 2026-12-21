@@ -167,18 +167,28 @@ public struct AgentDependencies: Sendable {
     }
 }
 
-/// Hands' interrupt latch while the loop waits for the user. `ActionExecutor.abortAll`
-/// would also stop Hands watching, so the user's input after an answer would not count
-/// as a takeover; these never do that.
+/// Hands' interrupt latch around a wait for the user (`InputExecutor` implements it).
+/// None of these releases anything.
 public struct InterruptLatch: Sendable {
     /// Real input from now on latches and is reported, even before the next command.
     public var watch: @Sendable () async -> Void
-    /// Clears the latch the answering input left and keeps watching. Releases nothing.
-    public var clear: @Sendable () async -> Void
+    /// After an answer in the app's UI: clears the latch and opens the pre-command window.
+    /// Until the next command starts, input only delays it; a click, key press or scroll
+    /// after the given instant is reported (not latched) and the next command is refused.
+    public var openWindow: @Sendable (_ ignoringInputBefore: MonotonicInstant) async -> Void
+    /// True while the pre-command window is open (the next command has not started).
+    public var inWindow: @Sendable () async -> Bool
+    /// Waits for the user's quiet periods to pass; false if they never did.
+    public var waitForQuiet: @Sendable () async -> Bool
 
-    public init(watch: @escaping @Sendable () async -> Void, clear: @escaping @Sendable () async -> Void) {
+    public init(watch: @escaping @Sendable () async -> Void,
+                openWindow: @escaping @Sendable (_ ignoringInputBefore: MonotonicInstant) async -> Void,
+                inWindow: @escaping @Sendable () async -> Bool,
+                waitForQuiet: @escaping @Sendable () async -> Bool) {
         self.watch = watch
-        self.clear = clear
+        self.openWindow = openWindow
+        self.inWindow = inWindow
+        self.waitForQuiet = waitForQuiet
     }
 }
 
@@ -279,8 +289,8 @@ public struct AgentSettings: Hashable, Sendable {
     /// After the user starts talking over the agent, the longest wait for the utterance
     /// to end. Then the task carries on as if only noise was heard.
     public var maxSpeechWaitMs: Int = 30_000
-    /// After an answer given in the app's UI, how long an interrupt for input from before
-    /// the answer may take to arrive and still be put down to the answer.
+    /// After an answer given in the app's UI, input for this long still belongs to the
+    /// answering gesture (the button's mouse up, the hand leaving the trackpad).
     public var answerInputGraceMs: Int = 500
     /// Identifies this run in the audit log.
     public var sessionID: String = UUID().uuidString
@@ -375,10 +385,16 @@ public actor AgentLoop {
     /// What the agent holds now (`hold` ran and nothing let go of it), with the command
     /// that pressed it, so it can be pressed again after a wait for the user.
     private var heldInput: [HeldInput] = []
-    /// The last answer given in the app's UI and when it was applied: an interrupt for
-    /// input from before it that arrives within `answerInputGraceMs` belongs to it. Cleared
-    /// once used (one latch gives one event).
+    /// When the last answer given in the app's UI was applied: input from before it gave
+    /// the answer, whenever its event arrives.
     private var lastUIAnswerAt: MonotonicInstant?
+    /// Input in the pre-command window after this counts (the answer plus its grace, or
+    /// the fresh frame after a restart).
+    private var windowCountsFrom: MonotonicInstant?
+    /// The user clicked, typed or scrolled in the pre-command window: what was planned
+    /// before is dropped and a new turn starts from a fresh frame.
+    private var userActedPending = false
+    private var heldWhenUserActed = false
     /// Interrupt events received so far.
     private var interruptCount = 0
     /// Commands waiting for the interrupt event that goes with an `.interrupted` receipt.
@@ -449,6 +465,8 @@ public actor AgentLoop {
         unhandledInterrupt = nil
         ignoredInterrupt = nil
         lastUIAnswerAt = nil
+        windowCountsFrom = nil
+        userActedPending = false
         self.task = task
         turnNumber = 0
         pendingUserText = task
@@ -797,11 +815,16 @@ public actor AgentLoop {
                 await planBeforeFirstTurn()
             }
             planned = true
+            if userActedPending, let paused = await restartAfterUserActed() { return paused } // between turns
 
             let result = await runTurnWithRetries()
             if stopRequested { return finishStopped() }
 
             switch result.end {
+            case .userActed:
+                handle(.turnDrained(done: false))
+                if let paused = await restartAfterUserActed() { return paused }
+                continue
             case .interrupted(.voice):
                 if await takeSpeech() == .stop { return finishStopped() }
                 continue
@@ -958,6 +981,7 @@ public actor AgentLoop {
             await abortTurn(.userInterrupt(kind))
         }
         if speech != nil { await abortTurn(.userInterrupt(.voice)) } // talked over while sending
+        if userActedPending { await abortTurn(.userActed) } // used the Mac while this turn was prepared
         if stopRequested { await abortTurn(.stopped) }
         let finishedFlag = state.modelFinished
         let pulse = StreamPulse()
@@ -1010,7 +1034,8 @@ public actor AgentLoop {
         let bad = issues.filter { $0.kind == .invalidArguments || $0.kind == .lineTooLong }
         if !bad.isEmpty { pendingNotes.append(.parseIssues(bad)) }
         if state.declined { pendingNotes.append(.confirmation(approved: false)) }
-        if state.approvedConfirmations > 0, !state.declined { pendingNotes.append(.confirmation(approved: true)) }
+        // A discarded approval is not carried over: the model is not told it was given.
+        if state.approvedConfirmations > 0, !state.declined, state.abort != .userActed { pendingNotes.append(.confirmation(approved: true)) }
 
         var result = TurnResult(end: .continue, error: state.error, inputExecuted: state.inputExecuted, inputOK: state.inputOK,
                                 startFrame: startFrame)
@@ -1022,6 +1047,8 @@ public actor AgentLoop {
         case .stalled?:
             // The request was cancelled: retried like any retryable error if nothing ran.
             result.end = .failed(state.error?.message ?? "The model stopped sending")
+        case .userActed?:
+            result.end = .userActed
         default:
             if let q = state.question {
                 result.end = .question(q)
@@ -1147,6 +1174,7 @@ public actor AgentLoop {
         if t.abort != nil {
             // Dropped after an interrupt, decline, stale target or stop.
             if cmd.isInput, t.abort == .stale { addReceipt(Receipt(seq: c.seq, outcome: .skippedStale, startedAt: clock.now(), finishedAt: clock.now()), t) }
+            if cmd.isInput, t.abort == .userActed { addReceipt(Receipt(seq: c.seq, outcome: Self.usedTheMac, startedAt: clock.now(), finishedAt: clock.now()), t) }
             return
         }
         if t.doneSummary != nil, cmd.isInput { return } // nothing runs after `done`
@@ -1244,7 +1272,11 @@ public actor AgentLoop {
         if t.abort != nil || stopRequested { return } // stopped or interrupted while drawing
         t.frameBeforeLastInput = dependencies.frames.latest()?.id ?? frameID
         if t.frameBeforeFirstInput == nil { t.frameBeforeFirstInput = t.frameBeforeLastInput }
-        let receipt = await execute(c, mapper: mapper)
+        var receipt = await execute(c, mapper: mapper)
+        if t.abort == .userActed, receipt.outcome != .ok {
+            // Dropped in the pre-command window (or refused by Hands there): say why.
+            receipt = Receipt(seq: c.seq, outcome: Self.usedTheMac, startedAt: receipt.startedAt, finishedAt: receipt.finishedAt)
+        }
         if receipt.outcome == .ok { noteHeld(c, mapper: mapper) }
         if !c.textAlreadyStreamed { await record(.commandToExecuted, from: parsedAt, to: receipt.finishedAt, seq: c.seq, turn: t.number) }
         addReceipt(receipt, t)
@@ -1262,6 +1294,9 @@ public actor AgentLoop {
             if ignoredInterrupt == nil { await waitForInterruptEvent(after: seen) }
         }
     }
+
+    /// The receipt of a command dropped because the user used the Mac after answering.
+    static let usedTheMac = ReceiptOutcome.failed(reason: "not run: the user clicked, typed or scrolled after answering")
 
     private func execute(_ c: ParsedCommand, mapper: CoordinateMapper) async -> Receipt {
         doneRejectedSinceInput = false
@@ -1388,6 +1423,7 @@ public actor AgentLoop {
             let r = await execute(h.command, mapper: h.mapper)
             await audit(h.command, verdict: nil, context: nil, receipt: r)
             guard r.outcome == .ok else {
+                if userActedPending || turn?.abort == .userActed { return false } // that restart's note says it
                 await releaseEverything(reason: "could not hold again")
                 pendingNotes.append(.text(Self.letGoNote(held, problem: "\(h.name) could not be pressed again (\(r.outcome.summary))")))
                 return false
@@ -1621,12 +1657,17 @@ public actor AgentLoop {
         lastInterruptKind = i.kind
         interruptCount += 1
         defer { wakeInterruptWaiters() }
-        if state.isActive, i.kind == .mouse || i.kind == .keyboard, let answeredAt = lastUIAnswerAt, i.at <= answeredAt,
-           clock.now().nanoseconds <= answeredAt.nanoseconds &+ UInt64(max(0, settings.answerInputGraceMs)) * 1_000_000 {
-            // The click or key that answered in the app's UI, delivered after the answer: its
-            // latch was cleared with the answer. Anything else is a takeover.
-            lastUIAnswerAt = nil
-            return
+        if i.kind == .mouse || i.kind == .keyboard, state.isActive {
+            if let answeredAt = lastUIAnswerAt, i.at <= answeredAt {
+                return // input from the wait, which an answer in the app's UI excused; its latch was cleared
+            }
+            if let from = windowCountsFrom, let latch = dependencies.latch, await latch.inWindow() {
+                // Before the next command started. Only a click, key press or scroll is
+                // reported here; past the answering gesture it means the screen or focus may
+                // have changed, so nothing planned before may run. Not a takeover.
+                if i.at > from { await userActedAfterAnswer() }
+                return
+            }
         }
         switch state {
         case .waitingForUser:
@@ -1665,6 +1706,8 @@ public actor AgentLoop {
         switch reason {
         case .userInterrupt, .stopped:
             await releaseEverything(reason: reason == .stopped ? "stopped" : "user input")
+        case .userActed:
+            await releaseEverything(reason: "user used the Mac")
         default:
             break
         }
@@ -1704,10 +1747,52 @@ public actor AgentLoop {
         ignoredInterrupt = nil
         guard source == .userInterface else {
             lastUIAnswerAt = nil
+            windowCountsFrom = nil
             return ignored
         }
-        lastUIAnswerAt = clock.now()
-        await dependencies.latch?.clear()
+        let now = clock.now()
+        lastUIAnswerAt = now
+        await openWindow(countingFrom: MonotonicInstant(nanoseconds: now.nanoseconds &+ UInt64(max(0, settings.answerInputGraceMs)) * 1_000_000))
+        return nil
+    }
+
+    /// Opens Hands' pre-command window: until the next command starts, input delays it, and
+    /// a click, key press or scroll after `from` drops what was planned before.
+    private func openWindow(countingFrom from: MonotonicInstant) async {
+        windowCountsFrom = from
+        await dependencies.latch?.openWindow(from)
+    }
+
+    /// The user clicked, typed or scrolled after answering, before the next command
+    /// started. The turn in flight and the pending command are dropped; the loop then waits
+    /// for quiet and starts a new turn from a fresh frame (`restartAfterUserActed`).
+    private func userActedAfterAnswer() async {
+        guard !userActedPending else { return }
+        userActedPending = true
+        heldWhenUserActed = !heldInput.isEmpty
+        if turn != nil { await abortTurn(.userActed) } else { await releaseEverything(reason: "user used the Mac") }
+    }
+
+    /// After `userActedAfterAnswer`: waits until the user is quiet and the screen settles,
+    /// then the next turn starts from a fresh frame with a note. Nil to go on; a pause if the
+    /// user never went quiet.
+    private func restartAfterUserActed() async -> RunOutcome? {
+        userActedPending = false
+        let quiet = await dependencies.latch?.waitForQuiet() ?? true
+        if stopRequested { return finishStopped() }
+        guard quiet else {
+            let kind = lastInterruptKind ?? .mouse
+            pendingNotes.append(.userInterrupted(kind))
+            handle(.userInterrupted(kind))
+            return .paused(.userInterrupt(kind))
+        }
+        _ = await settle(after: nil, timeoutMs: settings.turnSettleTimeoutMs)
+        var note = "The user clicked, typed or scrolled after answering, so nothing more from your last plan ran."
+        if heldWhenUserActed { note += " What you held was let go." }
+        pendingNotes.append(.text(note + " Look at the screen again before you continue."))
+        heldWhenUserActed = false
+        // The next plan comes from the fresh frame: input after it counts again.
+        await openWindow(countingFrom: clock.now())
         return nil
     }
 
@@ -1805,6 +1890,8 @@ private enum ConfirmAnswer {
         case .declined: .blocked(reason: "declined by the user")
         case .ended where t.abort == .holdReleased:
             .failed(reason: "not run: what you held was released while waiting for the user")
+        case .ended where t.abort == .userActed:
+            AgentLoop.usedTheMac
         case .ended: .interrupted
         }
     }
@@ -1833,6 +1920,8 @@ private final class TurnState {
         case stalled
         /// What the agent held was let go while it waited for the user; the model re-plans.
         case holdReleased
+        /// The user clicked, typed or scrolled after answering, before the next command ran.
+        case userActed
     }
 
     let number: Int
@@ -1932,6 +2021,8 @@ private struct TurnResult {
         case question(String)
         case interrupted(UserInterrupt.Kind)
         case failed(String)
+        /// The user used the Mac after answering; start again from a fresh frame.
+        case userActed
     }
 
     var end: End

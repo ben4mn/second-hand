@@ -35,8 +35,10 @@ targets:
       properties:
         CFBundleDisplayName: Second Hand
         CFBundleName: Second Hand
-        CFBundleShortVersionString: "0.2.0"
+        CFBundleShortVersionString: "0.3.0"
         CFBundleVersion: "1"
+        # Shown in the menu after the version ("0.3.0 (test build 1)"). Empty for a release.
+        SHBuildMarker: "test build 1"
         LSApplicationCategoryType: public.app-category.productivity
         LSUIElement: true
         NSMicrophoneUsageDescription: Second Hand listens to your voice so you can talk to the agent while it works.

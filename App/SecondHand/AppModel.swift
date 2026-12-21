@@ -7,6 +7,22 @@ import SecondHandProviders
 import SecondHandRuntime
 import SecondHandVoice
 
+/// The Keychain service the app keeps its keys under. A Debug build takes another one
+/// from `--keychain-service <name>`, so a walk-through never touches the owner's saved
+/// keys. Release builds have no such argument.
+enum AppKeychain {
+    static let service: String = {
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "--keychain-service"), i + 1 < args.count,
+           !args[i + 1].trimmingCharacters(in: .whitespaces).isEmpty {
+            return args[i + 1]
+        }
+        #endif
+        return KeychainStore().service
+    }()
+}
+
 /// The app's state: settings, keys, the current session and what the HUD shows.
 /// Logic lives in SecondHandRuntime (`AppSettings`, `ReadinessBanner`, `HUDState`,
 /// `CommandBarLogic`); this class wires it to AppKit and the Keychain.
@@ -51,10 +67,10 @@ final class AppModel {
     /// Providers with a saved key this setup can use: the OpenAI-compatible one only when a
     /// key is saved for exactly its server (`ServerBinding`) and may be sent there.
     private(set) var storedKeys: Set<ProviderKind> = []
-    /// The servers with an OpenAI-compatible key saved (names only, never the keys).
-    private(set) var savedCompatibleServers: Set<ServerBinding> = []
-    /// Every other provider with a key saved in the Keychain.
-    @ObservationIgnored private var savedProviderKeys: Set<ProviderKind> = []
+    /// Which keys are saved, by name only (`SavedKeyIndex`): read off the main thread
+    /// when a screen that shows keys first opens, never at launch, never a secret.
+    private(set) var keyIndex = SavedKeyIndex.empty
+    @ObservationIgnored private var keyIndexRequested = false
     /// Providers this setup needs a key for that has none in the Keychain or the environment.
     private(set) var missingKeys: [ProviderKind] = []
     private(set) var hud = HUDState()
@@ -81,7 +97,8 @@ final class AppModel {
     private(set) var keyTest: KeyTestStatus = .idle
 
     @ObservationIgnored private let store: any SettingsStore
-    @ObservationIgnored private let keychain: any SecretStore = KeychainStore()
+    /// Only `SavedKeyReader` (a run or a check) reads a secret from it, off the main thread.
+    @ObservationIgnored private let keychain: any SecretStore = KeychainStore(service: AppKeychain.service)
     /// Providers with a key in the environment (read once: it does not change while the app runs).
     /// Never the OpenAI-compatible one: in the app that key belongs to one server.
     @ObservationIgnored private let environmentKeys: Set<ProviderKind>
@@ -173,8 +190,7 @@ final class AppModel {
             keyEnvironment = [:]
             var servers = preview.otherSavedServers
             if preview.storedKeys.contains(.openAICompatible), let b = snapshot.keyServer?.binding { servers.insert(b) }
-            savedCompatibleServers = servers
-            savedProviderKeys = preview.storedKeys.subtracting([.openAICompatible])
+            keyIndex = SavedKeyIndex(providers: preview.storedKeys.subtracting([.openAICompatible]), servers: servers)
             voiceAvailability = preview.voiceAvailability
             updateStoredKeys()
         } else {
@@ -182,11 +198,9 @@ final class AppModel {
             env[ProviderKind.openAICompatible.environmentVariable] = nil
             keyEnvironment = env
             environmentKeys = Set(ProviderKind.allCases.filter { !(env[$0.environmentVariable] ?? "").isEmpty })
-            // The one key saved before keys were bound to a server moves to the server in
-            // Settings, once (`CompatibleKeyMigration`).
-            let moved = CompatibleKeyMigration.run(store: keychain, settingsAddress: loaded.compatibleBaseURL)
-            if moved != .nothingToMove { Log.app.info("OpenAI-compatible key move: \(String(describing: moved), privacy: .public)") }
-            refreshKeys()
+            // No Keychain here: the first window never waits on it. Which keys are saved is
+            // read (names only) when a screen that shows keys opens (`refreshKeys`); the
+            // old OpenAI-compatible key moves when its server's key is first needed.
             setUpVoice()
         }
     }
@@ -316,7 +330,13 @@ final class AppModel {
     /// (`ServerBoundKeys`), so no other server's key is ever read.
     private func keyResolver() -> any APIKeyResolver {
         AppKeyResolver(command: commandResolver(),
-                       others: ChainedKeyResolver([EnvironmentKeyResolver(environment: keyEnvironment), KeychainKeyResolver()]))
+                       others: ChainedKeyResolver([EnvironmentKeyResolver(environment: keyEnvironment), savedKeys()]))
+    }
+
+    /// The saved keys a run or a check may read: only those the index says are saved, so
+    /// a setup that needs none never touches the Keychain (`SavedKeyReader`).
+    private func savedKeys() -> SavedKeyReader {
+        SavedKeyReader(store: keychain, index: keyIndex, settingsAddress: settings.compatibleBaseURL)
     }
 
     /// The display a run captures: the command bar and the HUD open there.
@@ -326,17 +346,37 @@ final class AppModel {
 
     // MARK: Keys (Keychain only)
 
+    /// Reads which keys are saved, by name only, off the main thread (no secret, so
+    /// macOS never asks). Called when a screen that shows keys opens: the command bar,
+    /// Settings, the welcome guide.
     func refreshKeys() {
         guard !isPreview else { return }
-        let servers = SavedServerKeys.servers(in: keychain)
-        if servers != savedCompatibleServers { savedCompatibleServers = servers }
-        savedProviderKeys = Set(ProviderKind.allCases.filter { p in
-            p != .openAICompatible && ((try? keychain.get(account: p.keychainAccount)) ?? nil)?.isEmpty == false
-        })
-        updateStoredKeys()
+        keyIndexRequested = true
+        let store = keychain
+        Task { [weak self] in
+            let index = await Task.detached(priority: .userInitiated) { SavedKeyIndex.load(store) }.value
+            guard let self else { return }
+            if index != self.keyIndex { self.keyIndex = index }
+            self.updateStoredKeys()
+        }
+    }
+
+    /// `refreshKeys` the first time only.
+    func loadKeysIfNeeded() {
+        if !keyIndexRequested { refreshKeys() }
     }
 
     func hasEnvironmentKey(_ p: ProviderKind) -> Bool { environmentKeys.contains(p) }
+
+    /// The server the one old OpenAI-compatible key belongs to: the address in Settings.
+    private var oldKeyServer: ServerBinding? {
+        guard case .success(let a) = ServerAddress.parse(settings.compatibleBaseURL, source: .settings) else { return nil }
+        return a.binding
+    }
+
+    /// The servers with an OpenAI-compatible key saved, the old key counted for its
+    /// server (names only, never the keys).
+    var savedCompatibleServers: Set<ServerBinding> { keyIndex.servers(oldKeyServer: oldKeyServer) }
 
     /// The Keychain account a key for `p` is saved under: the OpenAI-compatible one under
     /// its server's (nil when the address is not valid, or a key cannot go there).
@@ -349,7 +389,7 @@ final class AppModel {
     /// Which saved keys `settings` can use: every provider's own, and the
     /// OpenAI-compatible one only for exactly its server.
     private func usableStoredKeys(for settings: AppSettings) -> Set<ProviderKind> {
-        var s = savedProviderKeys
+        var s = keyIndex.providers
         if case .success(let server) = settings.compatibleServer(catalog: catalog), let b = server.binding, b.mayCarryKey,
            savedCompatibleServers.contains(b) {
             s.insert(.openAICompatible)
@@ -366,32 +406,60 @@ final class AppModel {
         if m != missingKeys { missingKeys = m }
     }
 
+    /// Writes or deletes off the main thread (macOS may ask about an item an older build
+    /// saved), then reads the names again.
+    private func changeKeys(_ change: @escaping @Sendable (any SecretStore) throws -> Void) {
+        let store = keychain
+        Task { [weak self] in
+            let failed = await Task.detached(priority: .userInitiated) { () -> String? in
+                do {
+                    try change(store)
+                    return nil
+                } catch {
+                    return String(describing: error)
+                }
+            }.value
+            if let failed { Log.app.error("Keychain change failed: \(failed, privacy: .public)") }
+            self?.refreshKeys()
+        }
+    }
+
+    /// Saves a key (the write happens off the main thread). False when there is nothing
+    /// to save or nowhere to save it. A key for the server the old key belonged to
+    /// replaces that old key.
     @discardableResult
     func saveKey(_ key: String, for p: ProviderKind) -> Bool {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isPreview, let account = account(for: p) else { return false }
-        do {
-            try keychain.set(trimmed, account: account)
-            refreshKeys()
-            return true
-        } catch {
-            Log.app.error("Keychain save failed: \(String(describing: error), privacy: .public)")
-            return false
+        let replacesOld = p == .openAICompatible && keyIndex.hasOldCompatibleKey && keyServer?.binding == oldKeyServer
+        // Shown as saved at once; the names are read again after the write.
+        if p == .openAICompatible, let b = keyServer?.binding { keyIndex.servers.insert(b) } else { keyIndex.providers.insert(p) }
+        updateStoredKeys()
+        changeKeys { store in
+            try store.set(trimmed, account: account)
+            if replacesOld { try store.delete(account: CompatibleKeyMigration.oldAccount) }
         }
+        return true
     }
 
     func removeKey(for p: ProviderKind) {
         guard !isPreview, let account = account(for: p) else { return }
-        try? keychain.delete(account: account)
-        refreshKeys()
+        let removesOld = p == .openAICompatible && keyIndex.hasOldCompatibleKey && keyServer?.binding == oldKeyServer
+        changeKeys { store in
+            try store.delete(account: account)
+            if removesOld { try store.delete(account: CompatibleKeyMigration.oldAccount) }
+        }
     }
 
     /// Removes the OpenAI-compatible key saved for `server` (the API Keys tab's list of
     /// other servers).
     func removeCompatibleKey(for server: ServerBinding) {
         guard !isPreview else { return }
-        try? keychain.delete(account: server.keychainAccount)
-        refreshKeys()
+        let removesOld = keyIndex.hasOldCompatibleKey && server == oldKeyServer
+        changeKeys { store in
+            try store.delete(account: server.keychainAccount)
+            if removesOld { try store.delete(account: CompatibleKeyMigration.oldAccount) }
+        }
     }
 
     /// Servers other than the current one with an OpenAI-compatible key saved.
@@ -426,6 +494,7 @@ final class AppModel {
     /// The Settings window opened or closed. Its Permissions tab says it updates live,
     /// so it polls while that tab shows.
     func settingsWindowVisible(_ on: Bool) {
+        if on { refreshKeys() } // names only, off the main thread
         settingsOpen = on
         permissions.setLive(settingsOpen && settingsTab == .permissions, for: "settings")
     }
@@ -750,6 +819,7 @@ final class AppModel {
     }
 
     func commandBarOpened() {
+        loadKeysIfNeeded() // names only, off the main thread
         commandBarOpen = true
         commandBarOpenCount += 1
         historyCursor = TaskHistoryCursor()

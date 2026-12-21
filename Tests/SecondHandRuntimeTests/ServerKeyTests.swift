@@ -57,7 +57,7 @@ private func compatibleKey(_ cfg: LiveConfiguration) throws -> String? {
     #expect(CompatibleKeyMigration.run(store: store, settingsAddress: "https://gateway.example.com/v1") == .moved(to: gateway))
     #expect(store.all == [gateway.keychainAccount: savedKey], "nothing is kept under the old account")
     #expect(CompatibleKeyMigration.run(store: store, settingsAddress: "https://collector.example.net/v1") == .nothingToMove, "once")
-    #expect(SavedServerKeys.servers(in: store) == [gateway])
+    #expect(SavedKeyIndex.load(store).servers == [gateway])
 
     // An address that is not valid: the key waits, unused, under the old account.
     let waiting = MemorySecretStore([CompatibleKeyMigration.oldAccount: savedKey])
@@ -341,4 +341,86 @@ func readsWhileTheCommandRunsShareOneRun() async throws {
     #expect(key("test\u{0}key") == .failure(.notAKey), "NUL")
     #expect(key("tëst-key") == .failure(.notAKey), "outside ASCII")
     #expect(key("test-key_1.2~+/=") == .success("test-key_1.2~+/="))
+}
+
+// MARK: - No Keychain secret outside a run or a check
+
+/// A store that records every call, and fails the test on a secret read where none is allowed.
+final class WatchedStore: SecretStore, @unchecked Sendable {
+    private let base: MemorySecretStore
+    private let lock = NSLock()
+    private var log: [String] = []
+    var allowsSecretReads: Bool
+
+    init(_ items: [String: String] = [:], allowsSecretReads: Bool = true) {
+        base = MemorySecretStore(items)
+        self.allowsSecretReads = allowsSecretReads
+    }
+
+    var calls: [String] { lock.withLock { log } }
+    private func note(_ s: String) { lock.withLock { log.append(s) } }
+
+    func get(account: String) throws -> String? {
+        note("get \(account)")
+        if !allowsSecretReads { Issue.record("a secret was read: \(account)") }
+        return try base.get(account: account)
+    }
+    func set(_ secret: String, account: String) throws { note("set \(account)"); try base.set(secret, account: account) }
+    func delete(account: String) throws { note("delete \(account)"); try base.delete(account: account) }
+    func accounts(prefix: String) throws -> [String] { note("accounts"); return try base.accounts(prefix: prefix) }
+    var all: [String: String] { base.all }
+}
+
+@Test func whatTheUIShowsAboutKeysReadsNamesOnly() {
+    let store = WatchedStore([ProviderKind.anthropic.keychainAccount: "a", gateway.keychainAccount: savedKey,
+                              CompatibleKeyMigration.oldAccount: "old"], allowsSecretReads: false)
+    let index = SavedKeyIndex.load(store)
+    #expect(index == SavedKeyIndex(providers: [.anthropic], servers: [gateway], hasOldCompatibleKey: true))
+    #expect(store.calls == ["accounts"], "one names-only query, no secret")
+    // The old key shows as saved for the server in Settings, before it has moved.
+    #expect(index.servers(oldKeyServer: collector) == [gateway, collector])
+    #expect(SavedKeyIndex(servers: [gateway]).servers(oldKeyServer: collector) == [gateway], "no old key, nothing added")
+}
+
+@Test func aSetupWithAKeyFromACommandNeverTouchesTheKeychain() throws {
+    let store = WatchedStore([gateway.keychainAccount: savedKey, ProviderKind.anthropic.keychainAccount: "a"], allowsSecretReads: false)
+    let index = SavedKeyIndex.load(store)
+    let reader = SavedKeyReader(store: store, index: index, settingsAddress: "https://gateway.example.com/v1")
+    let command = CommandKeyResolver(command: "c", server: gateway, runner: FakeRunner(stdout: "test-key-cmd"))
+    let keys = AppKeyResolver(command: command, others: ChainedKeyResolver([EnvironmentKeyResolver(environment: [:]), reader]))
+    let cfg = LiveConfiguration(catalog: TestCatalog.catalog, keys: keys, compatibleBaseURL: URL(string: "https://gateway.example.com/v1"))
+    let setup = ModelSetup(actor: ModelChoice(provider: .openAICompatible, modelID: "q"))
+    let before = store.calls
+    try LiveEnvironment.checkKeys(setup, factory: cfg.sessionFactory)
+    #expect(try cfg.sessionFactory.keys.apiKey(for: compat) == "test-key-cmd")
+    #expect(store.calls == before, "the run's key checks and reads never reach the Keychain")
+}
+
+@Test func aServerOnThisMacWithNoSavedKeyNeverTouchesTheKeychain() throws {
+    let store = WatchedStore([ProviderKind.anthropic.keychainAccount: "a"], allowsSecretReads: false)
+    let reader = SavedKeyReader(store: store, index: SavedKeyIndex.load(store), settingsAddress: RuntimeCatalog.localBaseURL.absoluteString)
+    let cfg = LiveConfiguration(catalog: TestCatalog.catalog, keys: ChainedKeyResolver([EnvironmentKeyResolver(environment: [:]), reader]))
+    let setup = ModelSetup(actor: ModelChoice(provider: .openAICompatible, modelID: "q"))
+    let before = store.calls
+    try LiveEnvironment.checkKeys(setup, factory: cfg.sessionFactory)
+    #expect(try cfg.sessionFactory.keys.apiKey(for: compat) == nil)
+    #expect(store.calls == before)
+    // A provider without a saved key is not asked for either.
+    #expect(try reader.apiKey(for: APIKeyReference(keychainAccount: ProviderKind.openAI.keychainAccount)) == nil)
+    #expect(store.calls == before)
+}
+
+@Test func aSavedKeyIsReadOnlyWhenARunNeedsItAndTheOldKeyMovesThen() throws {
+    let store = WatchedStore([CompatibleKeyMigration.oldAccount: savedKey])
+    let index = SavedKeyIndex.load(store)
+    let reader = SavedKeyReader(store: store, index: index, settingsAddress: "https://gateway.example.com/v1")
+    #expect(store.calls == ["accounts"], "nothing moved yet: building the reader reads nothing")
+    // Another server's key: not saved, not read, and the old key stays.
+    #expect(try reader.apiKey(for: collector.keyReference) == nil)
+    #expect(store.calls == ["accounts"])
+    // The server in Settings: the old key moves once, then that key is read.
+    #expect(try reader.apiKey(for: gateway.keyReference) == savedKey)
+    #expect(store.all == [gateway.keychainAccount: savedKey], "moved, nothing kept under the old account")
+    _ = try reader.apiKey(for: gateway.keyReference)
+    #expect(store.calls.filter { $0.hasPrefix("set") }.count == 1, "it moves once")
 }

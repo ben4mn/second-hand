@@ -313,10 +313,13 @@ server's key, and a preset in an override file (even one that replaces a bundled
 of the same id) gets no key unless one was saved for its own server. The API Keys tab
 lists keys saved for other servers ("Also saved: a key for ...") with Remove.
 
-Before this rule there was one saved key for every server. It moves once, at the first
-launch of this version, to the server in the global address setting, and nothing is kept
-under the old account. If that address is not valid then, the old key stays where it is,
-unused (nothing reads the old account), and moves once the address is valid.
+Before this rule there was one saved key for every server. It belongs to the server in
+the global address setting, and shows as saved for that server. It moves there once, the
+first time a run or a check needs that server's key (reading it may make macOS ask once,
+since an older build saved it), and nothing is kept under the old account. Saving or
+removing that server's key in Settings replaces the old one without reading it. Nothing
+happens at launch. If the address is not valid, the old key stays where it is, unused
+(nothing reads the old account).
 
 ### No key over plain http
 

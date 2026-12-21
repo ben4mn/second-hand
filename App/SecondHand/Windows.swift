@@ -317,6 +317,7 @@ final class WindowManager {
     /// Onboarding at `step` (a restart comes back to the step it left).
     func showOnboarding(model: AppModel, step: Int = 0, onTestRun: @escaping (String) -> Void) {
         let permissions = model.permissions
+        model.refreshKeys() // names only, off the main thread: the window does not wait on it
         show("onboarding", title: "Set up Second Hand", fresh: true, resumes: true,
              visible: { permissions.setLive($0, for: "onboarding") }) {
             OnboardingView(model: model, onFinish: { [weak self] in self?.close("onboarding") },

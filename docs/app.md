@@ -297,6 +297,32 @@ only: a user setup "My Gateway Fast" on `https://gateway.example.com/v1`.
 `--ui-snapshot <dir>` opens the real command bar and Settings, writes PNGs and quits (for
 docs; never starts a task).
 
+`--keychain-service <name>` (Debug builds only; a Release build has no such argument)
+keeps the app's keys under that Keychain service instead of
+`com.ben4mn.secondhand.apikeys`, so a live walk-through never reads or changes the
+owner's saved keys. With an isolated home (`CFFIXED_USER_HOME`) for the files:
+
+```sh
+CFFIXED_USER_HOME="$(mktemp -d)" ".derived/Build/Products/Debug/Second Hand.app/Contents/MacOS/Second Hand" \
+  --keychain-service com.ben4mn.secondhand.qa-apikeys
+```
+
+### Version
+
+`project.yml` sets the version (`CFBundleShortVersionString`, read by
+`scripts/release.sh`) and `SHBuildMarker`, which the menu shows after it: "Second Hand
+0.3.0 (test build 1)". The marker is empty for a release.
+
+### The Keychain at launch
+
+Nothing on the launch path touches the Keychain, so the first window never waits on it
+and macOS asks nothing before the user does something. Which keys are saved (the API Keys
+tab, the welcome guide, the missing-key check) is read by name only, without the
+secrets, off the main thread, when a screen that shows keys opens. A secret is read only
+when a run or a check is about to send it (`SavedKeyReader`), and only for a key that is
+saved: a setup that takes its key from a command, or a server on this Mac with no saved
+key, never touches the Keychain. Saving and removing a key happen off the main thread.
+
 ## CLI
 
 ```sh

@@ -95,6 +95,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func showPermissions() { WindowManager.shared.showPermissions(model: model) }
 }
 
+/// "Second Hand 0.3.0 (test build 1)": the version and the build marker from Info.plist.
+enum AppVersion {
+    static var line: String {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let version = info["CFBundleShortVersionString"] as? String ?? "?"
+        let marker = (info["SHBuildMarker"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+        return "Second Hand \(version)" + (marker.isEmpty ? "" : " (\(marker))")
+    }
+}
+
 struct MenuContent: View {
     let model: AppModel
     let delegate: AppDelegate
@@ -136,6 +146,7 @@ struct MenuContent: View {
             NSWorkspace.shared.activateFileViewerSelecting([url])
         }
         Divider()
+        Text(AppVersion.line) // a test build cannot pass for a release
         Button("Quit Second Hand") {
             model.stop()
             ResumeStore().clear() // a quit by hand reopens nothing next time

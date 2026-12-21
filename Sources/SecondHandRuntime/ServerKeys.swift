@@ -215,17 +215,25 @@ extension ProviderKind {
 
 // MARK: - Where saved keys live
 
-/// Saved secrets by account. The app uses the Keychain; tests use `MemorySecretStore`.
+/// Saved secrets by account. The app uses the Keychain; tests use fakes.
+///
+/// Only `get` returns a secret. macOS asks the owner before it hands an item's data to
+/// a build with another signature than the one that saved it, so what the UI shows
+/// ("is a key saved?") reads names only (`accounts`), and `get` runs only when a run or
+/// a check is about to send that key, never on the main thread.
 public protocol SecretStore: Sendable {
+    /// The secret. The only call that reads secret data.
     func get(account: String) throws -> String?
     func set(_ secret: String, account: String) throws
     func delete(account: String) throws
-    /// The accounts with a secret whose name starts with `prefix` (names only).
+    /// The accounts with a secret whose name starts with `prefix`: attributes only, no
+    /// secret data, so macOS never asks.
     func accounts(prefix: String) throws -> [String]
 }
 
 extension KeychainStore: SecretStore {
     public func accounts(prefix: String) throws -> [String] {
+        // kSecReturnAttributes without kSecReturnData: names only, no secret, no prompt.
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -252,13 +260,92 @@ public final class MemorySecretStore: SecretStore {
     public var all: [String: String] { items.withLock { $0 } }
 }
 
-/// The servers with an OpenAI-compatible key saved in `store`.
-public enum SavedServerKeys {
-    public static func servers(in store: any SecretStore) -> Set<ServerBinding> {
-        let accounts = (try? store.accounts(prefix: ServerBinding.accountPrefix)) ?? []
-        return Set(accounts.compactMap { a in
-            ((try? store.get(account: a)) ?? nil)?.isEmpty == false ? ServerBinding(keychainAccount: a) : nil
-        })
+/// Which keys are saved, by name only (`SecretStore.accounts`): what the API Keys tab,
+/// the welcome guide and the missing-key check show. Building it never reads a secret.
+public struct SavedKeyIndex: Hashable, Sendable {
+    /// Providers other than the OpenAI-compatible one with a key saved.
+    public var providers: Set<ProviderKind>
+    /// Servers with an OpenAI-compatible key saved under their own account.
+    public var servers: Set<ServerBinding>
+    /// The one OpenAI-compatible key saved before keys were bound to a server, not moved
+    /// yet (`CompatibleKeyMigration`).
+    public var hasOldCompatibleKey: Bool
+
+    public init(providers: Set<ProviderKind> = [], servers: Set<ServerBinding> = [], hasOldCompatibleKey: Bool = false) {
+        self.providers = providers
+        self.servers = servers
+        self.hasOldCompatibleKey = hasOldCompatibleKey
+    }
+
+    public static let empty = SavedKeyIndex()
+
+    /// One names-only query. A store that cannot be read gives an empty index.
+    public static func load(_ store: any SecretStore) -> SavedKeyIndex {
+        let accounts = (try? store.accounts(prefix: "apikey.")) ?? []
+        var out = SavedKeyIndex()
+        for a in accounts {
+            if a == CompatibleKeyMigration.oldAccount {
+                out.hasOldCompatibleKey = true
+            } else if let b = ServerBinding(keychainAccount: a) {
+                out.servers.insert(b)
+            } else if let p = ProviderKind.owning(account: a), p != .openAICompatible {
+                out.providers.insert(p)
+            }
+        }
+        return out
+    }
+
+    /// The servers a key is saved for, the old key counted for the server in Settings
+    /// (`oldKeyServer`): it moves there when it is first needed.
+    public func servers(oldKeyServer: ServerBinding?) -> Set<ServerBinding> {
+        guard hasOldCompatibleKey, let b = oldKeyServer else { return servers }
+        return servers.union([b])
+    }
+}
+
+/// The saved keys a run or a check reads. It asks the store only for a key the index
+/// says is saved, so a setup with no saved key for its server (on this Mac, say) or one
+/// that takes its key from a command never touches it. The old OpenAI-compatible key
+/// moves to its server here, once, the first time that server's key is needed. Reads
+/// happen where the sessions start, off the main thread.
+public final class SavedKeyReader: APIKeyResolver, Sendable {
+    public let store: any SecretStore
+    public let index: SavedKeyIndex
+    /// The address in Settings now: the old key belongs to its server.
+    public let settingsAddress: String
+    private let moved = Mutex(false)
+
+    public init(store: any SecretStore, index: SavedKeyIndex, settingsAddress: String) {
+        self.store = store
+        self.index = index
+        self.settingsAddress = settingsAddress
+    }
+
+    /// The server the old key moves to.
+    public var oldKeyServer: ServerBinding? {
+        guard case .success(let a) = ServerAddress.parse(settingsAddress, source: .settings) else { return nil }
+        return a.binding
+    }
+
+    public func apiKey(for reference: APIKeyReference) throws -> String? {
+        let account = reference.keychainAccount
+        if let server = ServerBinding(keychainAccount: account) {
+            if !index.servers.contains(server) {
+                guard index.hasOldCompatibleKey, server == oldKeyServer else { return nil }
+                moveOldKeyOnce()
+            }
+            return try store.get(account: account)
+        }
+        guard let p = ProviderKind.owning(account: account), p != .openAICompatible, index.providers.contains(p) else { return nil }
+        return try store.get(account: account)
+    }
+
+    private func moveOldKeyOnce() {
+        let first = moved.withLock { done -> Bool in
+            defer { done = true }
+            return !done
+        }
+        if first { _ = CompatibleKeyMigration.run(store: store, settingsAddress: settingsAddress) }
     }
 }
 
@@ -267,8 +354,10 @@ public enum SavedServerKeys {
 /// Before keys were bound to a server, one OpenAI-compatible key was saved under
 /// `apikey.openai-compatible` and sent to whatever server a setup named. It belongs to
 /// the server in the global address setting at the moment of the move: it moves there
-/// once, and nothing is kept under the old account. While that address is not valid
-/// the old key stays where it is, unused (nothing reads the old account), until it is.
+/// once, and nothing is kept under the old account. The move reads the old secret, so it
+/// never runs at launch: only when that server's key is first needed for a run or a
+/// check (`SavedKeyReader`), off the main thread. While the address is not valid the old
+/// key stays where it is, unused (nothing reads the old account), until it is.
 public enum CompatibleKeyMigration {
     public enum Outcome: Hashable, Sendable {
         case nothingToMove

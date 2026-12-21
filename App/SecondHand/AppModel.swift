@@ -24,7 +24,13 @@ final class AppModel {
     let catalog: ModelCatalog
     /// Set when the user's catalog override file is malformed (the bundled one is used).
     let catalogError: String?
+    /// The setup graded once per change to it, not on every view read.
+    private(set) var snapshot: SetupSnapshot
+    /// The preset picker's rows (they depend on the catalog only).
+    let presetOptions: [PresetOption]
     private(set) var storedKeys: Set<ProviderKind> = []
+    /// Providers this setup needs a key for that has none in the Keychain or the environment.
+    private(set) var missingKeys: [ProviderKind] = []
     private(set) var hud = HUDState()
     private(set) var check: CheckStatus = .idle
     /// "Run anyway" for a grade F setup; reset after each run.
@@ -40,9 +46,14 @@ final class AppModel {
     private(set) var recent = RecentRuns()
     /// False when the system refused the shortcut (another app or macOS owns it).
     private(set) var hotkeyAvailable = true
+    /// Bumped each time the command bar opens: the bar's view is built once, and resets
+    /// its focus and popovers on this.
+    private(set) var commandBarOpenCount = 0
 
     @ObservationIgnored private let store: any SettingsStore
     @ObservationIgnored private let keychain = KeychainStore()
+    /// Providers with a key in the environment (read once: it does not change while the app runs).
+    @ObservationIgnored private let environmentKeys: Set<ProviderKind>
     @ObservationIgnored private var session: Session?
     /// A session built ahead while the user talks, so a plan can start early.
     @ObservationIgnored private var warmSession: Session?
@@ -66,15 +77,22 @@ final class AppModel {
 
     init(store: any SettingsStore = UserDefaultsSettingsStore()) {
         self.store = store
-        settings = store.load()
+        let loaded = store.load()
+        settings = loaded
         var loadError: String?
+        let catalog: ModelCatalog
         do {
             catalog = try RuntimeCatalog.load()
         } catch {
             loadError = "Your model catalog file could not be read (\(error.localizedDescription)); using the built-in catalog."
             catalog = RuntimeCatalog.withExtras((try? ModelCatalog.bundled()) ?? ModelCatalog())
         }
+        self.catalog = catalog
         catalogError = loadError
+        snapshot = SetupSnapshot(settings: loaded, catalog: catalog)
+        presetOptions = SetupPicker.presets(catalog)
+        let env = ProcessInfo.processInfo.environment
+        environmentKeys = Set(ProviderKind.allCases.filter { !(env[$0.environmentVariable] ?? "").isEmpty })
         refreshKeys()
         setUpVoice()
     }
@@ -85,11 +103,16 @@ final class AppModel {
         var s = settings
         change(&s)
         guard s != settings else { return }
+        let previous = settings
         let hotkeyChanged = s.hotkey != settings.hotkey
         let voiceChanged = s.voice != settings.voice
         var old = settings
         old.voice = s.voice
         settings = s
+        if SetupSnapshot.isAffected(from: previous, to: s) {
+            snapshot = SetupSnapshot(settings: s, catalog: catalog)
+            updateMissingKeys()
+        }
         if s != old { discardWarmSession() } // it was built with the old model, keys or blocked apps
         store.save(s)
         if hotkeyChanged { onHotkeyChange?(s.hotkey) }
@@ -105,28 +128,19 @@ final class AppModel {
     /// Registers the shortcut again (the recorder releases it while it listens).
     func reregisterHotkey() { onHotkeyChange?(settings.hotkey) }
 
-    var setup: ModelSetup { settings.setup(catalog: catalog) }
-    var preset: CatalogPreset? { settings.preset(catalog: catalog) }
-    var readiness: SetupReadiness { settings.readiness(catalog: catalog) }
-    var banner: ReadinessBanner {
-        let s = setup
-        return ReadinessBanner(readiness, catalog: catalog, measuredAt: settings.measured(for: s)?.measuredAt)
-    }
-    var missingKeys: [ProviderKind] {
-        settings.providersNeedingKeys(catalog: catalog).filter { !storedKeys.contains($0) && !hasEnvironmentKey($0) }
-    }
-    var usesCompatibleProvider: Bool { setup.distinctChoices.contains { $0.provider == .openAICompatible } }
+    var setup: ModelSetup { snapshot.setup }
+    var preset: CatalogPreset? { snapshot.preset }
+    var readiness: SetupReadiness { snapshot.readiness }
+    var banner: ReadinessBanner { snapshot.banner }
+    var providersNeedingKeys: [ProviderKind] { snapshot.providersNeedingKeys }
+    var usesCompatibleProvider: Bool { snapshot.usesCompatibleProvider }
+    var setupName: String { snapshot.name }
+    /// "Screen is sent to Anthropic while a task runs" or "Screen stays on this Mac".
+    var screenLine: String { snapshot.screenLine }
+
     /// The display a run captures: the command bar and the HUD open there.
     var capturedDisplayID: CGDirectDisplayID {
         CapturedDisplay.id(for: settings.liveConfiguration(catalog: catalog))
-    }
-
-    /// "Screen is sent to Anthropic while a task runs" or "Screen stays on this Mac".
-    var screenLine: String { ScreenDestination.line(for: setup, compatibleBaseURL: settings.compatibleBaseURL) }
-
-    var setupName: String {
-        let name = preset?.name ?? "Custom"
-        return settings.roleOverrides.isEmpty ? name : "\(name) (custom)"
     }
 
     // MARK: Keys (Keychain only)
@@ -136,11 +150,15 @@ final class AppModel {
         for p in ProviderKind.allCases where ((try? keychain.get(account: p.keychainAccount)) ?? nil)?.isEmpty == false {
             s.insert(p)
         }
-        storedKeys = s
+        if s != storedKeys { storedKeys = s }
+        updateMissingKeys()
     }
 
-    func hasEnvironmentKey(_ p: ProviderKind) -> Bool {
-        !(ProcessInfo.processInfo.environment[p.environmentVariable] ?? "").isEmpty
+    func hasEnvironmentKey(_ p: ProviderKind) -> Bool { environmentKeys.contains(p) }
+
+    private func updateMissingKeys() {
+        let m = snapshot.providersNeedingKeys.filter { !storedKeys.contains($0) && !environmentKeys.contains($0) }
+        if m != missingKeys { missingKeys = m }
     }
 
     @discardableResult
@@ -204,11 +222,9 @@ final class AppModel {
         commandText = ""
         let anyway = runAnyway
         runAnyway = false
-        Task { [weak self] in
-            for await e in s.events {
-                self?.apply(e)
-            }
-        }
+        // Off the main actor: ignored events (per-token thoughts) are dropped there, and
+        // the rest arrive in batches, about 30 a second at most.
+        SessionEventPump.start(s.events) { [weak self] batch in self?.apply(batch) }
         // Voice stays on during the run if it was on: the user can talk over the agent.
         Task { [voiceController] in
             await voiceController?.attach(s)
@@ -224,20 +240,29 @@ final class AppModel {
                        options: SessionOptions(measured: settings.measured(for: setup)))
     }
 
-    private func apply(_ e: SessionEvent) {
-        hud.apply(e)
-        if case .finished(let outcome) = e {
-            session = nil
-            if let result = hud.result {
-                recent.record(task: hud.task, result: result, duration: hud.elapsed(), finishedAt: hud.finishedAt ?? Date())
-            }
-            Task { [voiceController] in await voiceController?.attach(nil) }
-            if !commandBarOpen { stopListening() } // speech after a run never starts another one
-            // The kind only: a summary can describe what was on screen, and the log is kept on disk.
-            let headline = hud.result?.headline ?? ""
-            Log.app.info("Run finished: \(headline, privacy: .public) (exit code \(outcome.exitCode))")
-            scheduleHide()
+    /// Folds a batch of events into the HUD with one change, so it redraws once.
+    private func apply(_ batch: [SessionEvent]) {
+        var h = hud
+        var outcome: SessionOutcome?
+        for e in batch {
+            h.apply(e)
+            if case .finished(let o) = e { outcome = o }
         }
+        hud = h
+        if let outcome { finished(outcome) }
+    }
+
+    private func finished(_ outcome: SessionOutcome) {
+        session = nil
+        if let result = hud.result {
+            recent.record(task: hud.task, result: result, duration: hud.elapsed(), finishedAt: hud.finishedAt ?? Date())
+        }
+        Task { [voiceController] in await voiceController?.attach(nil) }
+        if !commandBarOpen { stopListening() } // speech after a run never starts another one
+        // The kind only: a summary can describe what was on screen, and the log is kept on disk.
+        let headline = hud.result?.headline ?? ""
+        Log.app.info("Run finished: \(headline, privacy: .public) (exit code \(outcome.exitCode))")
+        scheduleHide()
     }
 
     /// A finished result hides after `RunResult.hideAfterSeconds`, counted only while the
@@ -359,6 +384,7 @@ final class AppModel {
 
     func commandBarOpened() {
         commandBarOpen = true
+        commandBarOpenCount += 1
         historyCursor = TaskHistoryCursor()
         permissions.refresh() // the bar names a missing permission before Run is pressed
         refreshVoiceAvailability()

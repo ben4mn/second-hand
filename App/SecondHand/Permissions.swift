@@ -74,19 +74,39 @@ enum PermissionState: Equatable {
     }
 }
 
+/// Permission state. It is polled once a second only while a window that shows it live
+/// is open (onboarding, the Permissions window). Otherwise it is checked when the app
+/// becomes active, when the command bar opens and just before a run.
 @MainActor
 @Observable
 final class PermissionsModel {
     private(set) var states: [PermissionKind: PermissionState] = [:]
     @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var liveViewers: Set<String> = []
+    @ObservationIgnored private var activeObserver: NSObjectProtocol?
 
     init() {
         refresh()
-        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+        activeObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification,
+                                                                object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.refresh() }
         }
-        RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
+    }
+
+    /// A window that shows permission state live opened (`on`) or closed.
+    func setLive(_ on: Bool, for viewer: String) {
+        if on { liveViewers.insert(viewer) } else { liveViewers.remove(viewer) }
+        if liveViewers.isEmpty {
+            timer?.invalidate()
+            timer = nil
+        } else if timer == nil {
+            refresh()
+            let t = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refresh() }
+            }
+            RunLoop.main.add(t, forMode: .common)
+            timer = t
+        }
     }
 
     var allGranted: Bool {

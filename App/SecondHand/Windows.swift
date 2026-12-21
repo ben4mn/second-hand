@@ -49,29 +49,15 @@ final class CommandBarController {
 
     func toggle() { isVisible ? hide() : show() }
 
+    /// The bar's view is built once, with the panel; each open only places and fronts it
+    /// (the view resets its focus and popovers on `AppModel.commandBarOpenCount`).
     func show(prefill: String = "") {
         let panel = self.panel ?? makePanel()
         self.panel = panel
         if !prefill.isEmpty { model.commandText = prefill }
         model.commandBarOpened()
-        let view = CommandBarView(model: model, onRun: { [weak self] task in self?.run(task) },
-                                  onClose: { [weak self] in self?.hide() },
-                                  onOpenSettings: { [weak self] in
-                                      guard let self else { return }
-                                      self.hide()
-                                      WindowManager.shared.showSettings(model: self.model)
-                                  },
-                                  onOpenPermissions: { [weak self] in
-                                      guard let self else { return }
-                                      self.hide()
-                                      WindowManager.shared.showPermissions(model: self.model)
-                                  })
-        let host = NSHostingView(rootView: view)
-        host.sizingOptions = [.intrinsicContentSize]
-        pinnedTop = nil
-        panel.contentView = host
-        panel.setContentSize(host.fittingSize)
         if let screen = NSScreen.captured(model.capturedDisplayID) {
+            pinnedTop = nil
             panel.setFrameOrigin(PanelPlacement.commandBar(in: screen.visibleFrame, size: panel.frame.size))
         }
         pinnedTop = panel.frame.maxY
@@ -93,6 +79,22 @@ final class CommandBarController {
     private func makePanel() -> FloatingPanel {
         let p = FloatingPanel(focusable: true)
         p.onCancel = { [weak self] in self?.hide() }
+        let view = CommandBarView(model: model, onRun: { [weak self] task in self?.run(task) },
+                                  onClose: { [weak self] in self?.hide() },
+                                  onOpenSettings: { [weak self] in
+                                      guard let self else { return }
+                                      self.hide()
+                                      WindowManager.shared.showSettings(model: self.model)
+                                  },
+                                  onOpenPermissions: { [weak self] in
+                                      guard let self else { return }
+                                      self.hide()
+                                      WindowManager.shared.showPermissions(model: self.model)
+                                  })
+        let host = NSHostingView(rootView: view)
+        host.sizingOptions = [.intrinsicContentSize] // the panel follows the view's size from here on
+        p.contentView = host
+        p.setContentSize(host.fittingSize) // measured once, when the panel is made
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: NSWindow.didResizeNotification, object: p, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.keepTop() }
@@ -208,13 +210,16 @@ extension NSScreen {
 final class WindowManager {
     static let shared = WindowManager()
     private var windows: [String: NSWindow] = [:]
+    private var closeObservers: [String: NSObjectProtocol] = [:]
 
     func showSettings(model: AppModel) {
         show("settings", title: "Second Hand Settings") { SettingsView(model: model) }
+        model.permissions.refresh() // its Permissions tab; the app becoming active checks again
     }
 
     func showOnboarding(model: AppModel, onTestRun: @escaping (String) -> Void) {
-        show("onboarding", title: "Welcome to Second Hand") {
+        let permissions = model.permissions
+        show("onboarding", title: "Welcome to Second Hand", visible: { permissions.setLive($0, for: "onboarding") }) {
             OnboardingView(model: model, onFinish: { [weak self] in self?.close("onboarding") },
                            onTestRun: { [weak self] task in
                                self?.close("onboarding")
@@ -224,14 +229,20 @@ final class WindowManager {
     }
 
     func showPermissions(model: AppModel) {
-        show("permissions", title: "Permissions") { PermissionsView(model: model.permissions) }
+        let permissions = model.permissions
+        show("permissions", title: "Permissions", visible: { permissions.setLive($0, for: "permissions") }) {
+            PermissionsView(model: permissions)
+        }
     }
 
     func window(_ id: String) -> NSWindow? { windows[id] }
 
     func close(_ id: String) { windows[id]?.close() }
 
-    private func show<V: View>(_ id: String, title: String, @ViewBuilder content: () -> V) {
+    /// `visible` hears true each time the window is shown and false when it closes.
+    private func show<V: View>(_ id: String, title: String, visible: (@MainActor @Sendable (Bool) -> Void)? = nil,
+                               @ViewBuilder content: () -> V) {
+        visible?(true)
         if let w = windows[id] {
             w.makeKeyAndOrderFront(nil)
             NSApp.activate()
@@ -246,6 +257,11 @@ final class WindowManager {
         w.isReleasedWhenClosed = false
         w.center()
         windows[id] = w
+        if let visible {
+            closeObservers[id] = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { _ in
+                MainActor.assumeIsolated { visible(false) }
+            }
+        }
         w.makeKeyAndOrderFront(nil)
         NSApp.activate()
     }

@@ -42,7 +42,7 @@ struct SetupPane: View {
     var body: some View {
         Form {
             Section {
-                ForEach(SetupPicker.presets(model.catalog)) { p in
+                ForEach(model.presetOptions) { p in
                     PresetRow(option: p, selected: p.id == model.settings.presetID) {
                         model.update { $0.selectPreset(p.id) }
                     }
@@ -226,7 +226,7 @@ private struct KeyRow: View {
     @State private var saved = false
 
     private var stored: Bool { model.storedKeys.contains(provider) }
-    private var needed: Bool { model.settings.providersNeedingKeys(catalog: model.catalog).contains(provider) }
+    private var needed: Bool { model.providersNeedingKeys.contains(provider) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {

@@ -74,7 +74,7 @@ struct OnboardingView: View {
 
     private var presetStep: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(SetupPicker.presets(model.catalog).filter(\.runnable)) { p in
+            ForEach(model.presetOptions.filter(\.runnable)) { p in
                 Button {
                     model.update { $0.selectPreset(p.id) }
                 } label: {
@@ -99,7 +99,7 @@ struct OnboardingView: View {
     }
 
     @ViewBuilder private var keyStep: some View {
-        let needed = model.settings.providersNeedingKeys(catalog: model.catalog)
+        let needed = model.providersNeedingKeys
         if needed.isEmpty {
             Label("This setup runs on a local server and needs no key.", systemImage: "checkmark.circle")
         } else {

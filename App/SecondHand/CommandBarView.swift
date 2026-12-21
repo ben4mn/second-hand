@@ -102,7 +102,7 @@ struct CommandBarView: View {
                 .help("Change the model setup. \(model.screenLine).")
                 .popover(isPresented: $showPresets, arrowEdge: .bottom) {
                     VStack(alignment: .leading, spacing: 2) {
-                        ForEach(SetupPicker.presets(model.catalog).filter(\.runnable)) { p in
+                        ForEach(model.presetOptions.filter(\.runnable)) { p in
                             Button {
                                 model.update { $0.selectPreset(p.id) }
                                 showPresets = false
@@ -164,6 +164,12 @@ struct CommandBarView: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(.white.opacity(0.12)))
         .onAppear { focused = true }
+        .onChange(of: model.commandBarOpenCount) {
+            // The view is built once and reused: each open starts fresh.
+            showPresets = false
+            explainVoice = false
+            focused = true
+        }
         .onExitCommand(perform: onClose)
     }
 

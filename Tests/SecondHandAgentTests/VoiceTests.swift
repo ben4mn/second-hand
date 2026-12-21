@@ -216,7 +216,7 @@ struct BargeInTests {
         _ = await waitForState(loop) { if case .waitingForUser(.question) = $0 { true } else { nil } }
         await loop.userStartedSpeaking()
         #expect(await loop.state == .waitingForUser(.question("Which folder?")))
-        await loop.answer("Desktop")
+        await loop.answerPending("Desktop")
         #expect(await outcome == .done(summary: "ok", verified: nil))
     }
 }

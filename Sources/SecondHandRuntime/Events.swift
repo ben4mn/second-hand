@@ -8,6 +8,25 @@ public enum SessionPrompt: Hashable, Sendable {
     case confirm(String)
     /// An `ask` command: the user types an answer.
     case question(String)
+
+    /// The reason or the question.
+    public var text: String {
+        switch self {
+        case .confirm(let t), .question(let t): t
+        }
+    }
+}
+
+/// A prompt and the id that answers it: `Session.confirm(id:approved:)` for `.confirm`,
+/// `Session.answer(id:text:)` for `.question`. An answer with any other id is ignored.
+public struct PromptRequest: Hashable, Sendable {
+    public var id: PromptID
+    public var prompt: SessionPrompt
+
+    public init(id: PromptID, prompt: SessionPrompt) {
+        self.id = id
+        self.prompt = prompt
+    }
 }
 
 /// Why a session paused.
@@ -85,8 +104,12 @@ public enum SessionEvent: Hashable, Sendable {
     /// An input or overlay command is about to run.
     case command(ParsedCommand)
     case receipt(Receipt)
-    /// The agent waits for the user (confirmation or question).
+    /// The agent waits for the user (confirmation or question). Comes right after the
+    /// matching `.promptRequest`, which carries the id to answer with.
     case prompt(SessionPrompt)
+    /// The prompt with its id. Answer with the id, so an answer meant for this prompt
+    /// can never approve one that replaced it.
+    case promptRequest(PromptRequest)
     case paused(PauseInfo)
     case resumed
     case warning(String)
@@ -117,6 +140,7 @@ extension SessionEvent {
         case .command: "command"
         case .receipt: "receipt"
         case .prompt: "prompt"
+        case .promptRequest: "promptRequest"
         case .paused: "paused"
         case .resumed: "resumed"
         case .warning: "warning"

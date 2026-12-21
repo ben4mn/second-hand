@@ -94,7 +94,7 @@ func clickingAllowInTheHUDDoesNotPauseTheRun() async throws {
     rig.clickInTheHUD()
     #expect(rig.arbiter.isLatched, "the tap counts the click on Allow as user input")
     try await Task.sleep(for: .milliseconds(50)) // the interrupt reaches the loop, as the mouse moves long before the click lands
-    await rig.loop.confirm(true)
+    await rig.loop.confirmPending(true)
     let result = await outcome
     #expect(result == .done(summary: "sent", verified: nil))
     #expect(rig.agentClicks == 1, "the approved click ran")
@@ -110,7 +110,7 @@ func theApprovedCommandWaitsOutTheQuietPeriod() async throws {
     rig.clickInTheHUD()
     let clickedAt = clock.now()
     try await Task.sleep(for: .milliseconds(30))
-    await rig.loop.confirm(true)
+    await rig.loop.confirmPending(true)
     let result = await outcome
     #expect(result == .done(summary: "sent", verified: nil))
     #expect(rig.agentClicks == 1)
@@ -125,7 +125,7 @@ func denyingInTheHUDDoesNotPauseTheNextTurn() async throws {
     #expect(await rig.waitFor(isConfirmation))
     rig.clickInTheHUD()
     try await Task.sleep(for: .milliseconds(50))
-    await rig.loop.confirm(false)
+    await rig.loop.confirmPending(false)
     let result = await outcome
     #expect(result == .done(summary: "skipped", verified: nil))
     #expect(rig.agentClicks == 0)
@@ -142,7 +142,7 @@ func typingTheAnswerToAQuestionDoesNotPauseTheRun() async throws {
     rig.typeInTheHUD()
     #expect(rig.arbiter.isLatched)
     try await Task.sleep(for: .milliseconds(50))
-    await rig.loop.answer("foo")
+    await rig.loop.answerPending("foo")
     let result = await outcome
     #expect(result == .done(summary: "opened", verified: nil))
     #expect(rig.agentKeyDowns == 2)
@@ -158,7 +158,7 @@ func anAnswerWhoseInterruptArrivesLateDoesNotPauseTheRun() async throws {
     async let outcome = rig.loop.run(task: "send it")
     #expect(await rig.waitFor(isConfirmation))
     rig.clickInTheHUD()
-    await rig.loop.confirm(true) // before the interrupt event is delivered
+    await rig.loop.confirmPending(true) // before the interrupt event is delivered
     let result = await outcome
     #expect(result == .done(summary: "sent", verified: nil))
     #expect(rig.agentClicks == 1)
@@ -179,7 +179,7 @@ func aLateAnswerDoesNotExcuseALaterTakeover() async throws {
     async let outcome = rig.loop.run(task: "send it")
     #expect(await rig.waitFor(isConfirmation))
     rig.clickInTheHUD()
-    await rig.loop.confirm(true) // before the answer's event is delivered
+    await rig.loop.confirmPending(true) // before the answer's event is delivered
     let result = await outcome
     #expect(result == .paused(.userInterrupt(.mouse)))
     #expect(rig.agentClicks == 1, "the approved click ran")
@@ -194,7 +194,7 @@ func takingOverAfterTheAnswerStillPauses() async throws {
     #expect(await rig.waitFor(isConfirmation))
     rig.clickInTheHUD()
     try await Task.sleep(for: .milliseconds(50))
-    await rig.loop.confirm(true)
+    await rig.loop.confirmPending(true)
     // The approved click waits out the quiet period; the user grabs the mouse meanwhile.
     try await Task.sleep(for: .milliseconds(300))
     rig.user(.mouseMoved, at: CGPoint(x: 300, y: 300))

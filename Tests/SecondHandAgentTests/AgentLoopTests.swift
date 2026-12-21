@@ -540,7 +540,7 @@ struct AgentLoopTests {
             #expect(reason?.contains("send something") == true)
             #expect(reason?.contains("sends an email") == true)
             #expect(await rig.hands.records.isEmpty, "nothing runs before the user approves")
-            await loop.confirm(true)
+            await loop.confirmPending(true)
         }
         #expect(outcome == .done(summary: "sent", verified: nil))
         #expect(await rig.hands.records.count == 1)
@@ -556,7 +556,7 @@ struct AgentLoopTests {
         let outcome = await whileRunning(rig) { loop in
             _ = await waitForConfirmation(loop)
             #expect(lookups.value == 1)
-            await loop.confirm(true)
+            await loop.confirmPending(true)
         }
         #expect(outcome == .done(summary: "sent", verified: nil))
         #expect(lookups.value == 2, "Hands' last check must not get a lookup from before the wait")
@@ -577,7 +577,7 @@ struct AgentLoopTests {
                       roles: [.safety: [VM.reply("CONFIRM")]], context: sendButton)
         let outcome = await whileRunning(rig) { loop in
             _ = await waitForConfirmation(loop)
-            await loop.confirm(false)
+            await loop.confirmPending(false)
         }
         #expect(outcome == .done(summary: "gave up", verified: nil))
         #expect(await rig.hands.records.isEmpty)
@@ -621,7 +621,7 @@ struct AgentLoopTests {
         let rig = Rig(turns: [VM.turn(["confirm \"Delete 3 files?\"", "key cmd+delete", "done \"deleted\""])], safety: AllowAll())
         let outcome = await whileRunning(rig) { loop in
             #expect(await waitForConfirmation(loop) == "Delete 3 files?")
-            await loop.confirm(true)
+            await loop.confirmPending(true)
         }
         #expect(outcome == .done(summary: "deleted", verified: nil))
         #expect(await rig.hands.records.count == 1)
@@ -643,11 +643,92 @@ struct AgentLoopTests {
         let rig = Rig(turns: [VM.turn(["type \"token: abc123\"", "done \"typed\""])], roles: [.safety: [VM.reply("CONFIRM")]])
         let outcome = await whileRunning(rig) { loop in
             #expect(await waitForConfirmation(loop) == "The text looks like a password or key")
-            await loop.confirm(true)
+            await loop.confirmPending(true)
         }
         #expect(outcome == .done(summary: "typed", verified: nil))
         let typed = await rig.hands.records.compactMap { r -> String? in if case .typeDelta(let t) = r.command.command { t } else { nil } }
         #expect(typed.joined() == "token: abc123")
+    }
+
+    // MARK: - Prompt ids
+
+    /// A double click on Allow: the second click, meant for the first prompt, must not
+    /// approve the next one, which the user has not read yet.
+    @Test(.timeLimit(.minutes(1)))
+    func anAnswerWithAStaleIDIsIgnoredAndThePromptStaysPending() async throws {
+        let rig = Rig(turns: [VM.turn(["click 100,100", "click 200,200", "done \"sent\""])],
+                      roles: [.safety: [VM.reply("CONFIRM\nsends"), VM.reply("CONFIRM\nsends again")]], context: sendButton)
+        let loop = rig.loop
+        async let outcome = loop.run(task: "send both")
+        _ = await waitForConfirmation(loop)
+        let first = try #require(await loop.pendingPromptID)
+        await loop.confirm(id: first, approved: true)
+        _ = await waitForConfirmation(loop)
+        let second = try #require(await loop.pendingPromptID)
+        #expect(second != first)
+        await loop.confirm(id: first, approved: true) // late, for the prompt already answered
+        try await Task.sleep(nanoseconds: 100_000_000) // time for a wrong approval to run the click
+        #expect(await loop.pendingPromptID == second, "the second prompt is still pending")
+        #expect(await { if case .waitingForUser(.confirmation) = await loop.state { true } else { false } }())
+        #expect(await rig.hands.records.count == 1, "only the first click ran")
+        await loop.confirm(id: second, approved: true)
+        #expect(await outcome == .done(summary: "sent", verified: nil))
+        #expect(await rig.hands.records.count == 2)
+        #expect(await loop.pendingPromptID == nil)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aQuestionTakesTheAnswerWithItsOwnID() async throws {
+        let rig = Rig(turns: [VM.turn(["ask \"Which folder?\""]), VM.turn(["done \"ok\""])])
+        let loop = rig.loop
+        async let outcome = loop.run(task: "x")
+        _ = await waitForState(loop) { if case .waitingForUser(.question) = $0 { true } else { nil } }
+        let id = try #require(await loop.pendingPromptID)
+        await loop.answer(id: PromptID(), text: "Downloads") // some other prompt's id
+        try await Task.sleep(nanoseconds: 100_000_000) // time for a wrong answer to land
+        #expect(await loop.pendingPromptID == id)
+        #expect(await rig.actor.sent.count == 1, "no turn went out with the wrong answer")
+        await loop.answer(id: id, text: "Desktop")
+        #expect(await outcome == .done(summary: "ok", verified: nil))
+        #expect(await rig.actor.sent.dropFirst().first?.notes.contains(.userAnswered("Desktop")) == true)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func promptUpdatesCarryTheID() async throws {
+        let rig = Rig(turns: [VM.turn(["click 100,100", "done"])], roles: [.safety: [VM.reply("CONFIRM\nsends")]], context: sendButton)
+        let updates = rig.loop.updates
+        let asked = Task { () -> PromptID? in
+            for await u in updates { if case .confirmationNeeded(_, let id) = u { return id } }
+            return nil
+        }
+        let loop = rig.loop
+        async let outcome = loop.run(task: "x")
+        let id = try #require(await asked.value)
+        _ = await waitForConfirmation(loop)
+        #expect(await loop.pendingPromptID == id)
+        await loop.confirm(id: id, approved: true)
+        #expect(await outcome == .done(summary: "", verified: nil))
+    }
+
+    /// Voice answers questions only. Nothing said, and no answer to a question, approves.
+    @Test(.timeLimit(.minutes(1)))
+    func aConfirmationIsNeverApprovedByAnAnswerOrBySpeech() async throws {
+        let rig = Rig(turns: [VM.turn(["click 100,100", "done"]), VM.turn(["done \"left it\""])], roles: [.safety: [VM.reply("CONFIRM\nsends")]],
+                      context: sendButton)
+        let loop = rig.loop
+        async let outcome = loop.run(task: "x")
+        _ = await waitForConfirmation(loop)
+        let id = try #require(await loop.pendingPromptID)
+        await loop.answer(id: id, text: "yes") // the right id, but an answer is not an approval
+        await loop.userStartedSpeaking()
+        await loop.userFinishedSpeaking(Utterance(text: "yes, allow it"))
+        try await Task.sleep(nanoseconds: 100_000_000) // time for a wrong approval to run the click
+        #expect(await loop.pendingPromptID == id)
+        #expect(await { if case .waitingForUser(.confirmation) = await loop.state { true } else { false } }())
+        #expect(await rig.hands.records.isEmpty)
+        await loop.confirm(id: id, approved: false)
+        #expect(await outcome == .done(summary: "left it", verified: nil))
+        #expect(await rig.hands.records.isEmpty)
     }
 
     // MARK: - Ask
@@ -657,7 +738,7 @@ struct AgentLoopTests {
         let rig = Rig(turns: [VM.turn(["ask \"Which folder?\"", "click 1,1"]), VM.turn(["done \"ok\""])])
         let outcome = await whileRunning(rig) { loop in
             #expect(await waitForState(loop) { if case .waitingForUser(.question(let q)) = $0 { q } else { nil } } == "Which folder?")
-            await loop.answer("Desktop")
+            await loop.answerPending("Desktop")
         }
         #expect(outcome == .done(summary: "ok", verified: nil))
         #expect(await rig.hands.records.isEmpty, "commands after ask are dropped")

@@ -358,12 +358,28 @@ public actor Session {
         w.resume(returning: .resume(note))
     }
 
-    /// Answers a pending confirmation.
+    /// Approves or declines the confirmation `id` (from `.promptRequest`). Ignored unless
+    /// that confirmation is the one pending.
+    public func confirm(id: PromptID, approved: Bool) async {
+        await loop?.confirm(id: id, approved: approved)
+    }
+
+    /// Answers the question `id` (from `.promptRequest`). Ignored unless that question is
+    /// the one pending.
+    public func answer(id: PromptID, text: String) async {
+        await loop?.answer(id: id, text: text)
+    }
+
+    /// Approves or declines whatever confirmation is pending, even one that replaced the
+    /// prompt the user saw.
+    @available(*, deprecated, message: "Pass the id from .promptRequest: confirm(id:approved:)")
     public func confirm(_ approved: Bool) async {
         await loop?.confirm(approved)
     }
 
-    /// Answers a pending `ask`.
+    /// Answers whatever question is pending. Voice answers questions this way
+    /// (`VoiceTarget`); it never confirms.
+    @available(*, deprecated, message: "Pass the id from .promptRequest: answer(id:text:)")
     public func answer(_ text: String) async {
         await loop?.answer(text)
     }
@@ -448,8 +464,12 @@ public actor Session {
                 case .turnStarted(let n): emit(.turnStarted(n))
                 case .thought(let t): emit(.thought(t))
                 case .say(let s): emit(.say(s))
-                case .question(let q): emit(.prompt(.question(q)))
-                case .confirmationNeeded(let r): emit(.prompt(.confirm(r)))
+                case .question(let q, let id):
+                    emit(.promptRequest(PromptRequest(id: id, prompt: .question(q))))
+                    emit(.prompt(.question(q)))
+                case .confirmationNeeded(let r, let id):
+                    emit(.promptRequest(PromptRequest(id: id, prompt: .confirm(r))))
+                    emit(.prompt(.confirm(r)))
                 case .receipt(let r): emit(.receipt(r))
                 case .warning(let w): emit(.warning(w))
                 case .plan(let p): emit(.plan(p))

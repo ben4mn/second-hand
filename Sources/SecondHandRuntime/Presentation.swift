@@ -225,7 +225,7 @@ public struct HUDState: Hashable, Sendable {
             finishedAt = now
         case .voice(let e):
             voice.apply(e)
-        case .thought, .receipt, .plan, .watcher, .latency, .teardown, .activity:
+        case .thought, .receipt, .plan, .watcher, .latency, .teardown, .activity, .promptRequest:
             break
         }
     }

@@ -18,6 +18,15 @@ public enum UserWait: Hashable, Sendable {
     case speech
 }
 
+/// Names one question or confirmation the loop waits on. An answer counts only for the
+/// prompt it names (`answer(id:text:)`, `confirm(id:approved:)`), so an answer meant for
+/// one prompt can never approve the next. Unique across sessions.
+public struct PromptID: Hashable, Sendable, CustomStringConvertible {
+    public let rawValue: UUID
+    public init() { rawValue = UUID() }
+    public var description: String { rawValue.uuidString }
+}
+
 /// Why the agent is paused.
 public enum PauseReason: Hashable, Sendable {
     case userInterrupt(UserInterrupt.Kind)
@@ -267,8 +276,10 @@ public enum AgentUpdate: Hashable, Sendable {
     case turnStarted(Int)
     case thought(String)
     case say(String)
-    case question(String)
-    case confirmationNeeded(reason: String)
+    /// An `ask`: answer with `answer(id:text:)`.
+    case question(String, id: PromptID)
+    /// A confirmation: answer with `confirm(id:approved:)`.
+    case confirmationNeeded(reason: String, id: PromptID)
     case receipt(Receipt)
     case warning(String)
     case plan(String)
@@ -284,6 +295,8 @@ public actor AgentLoop {
     public nonisolated let dependencies: AgentDependencies
     public nonisolated let settings: AgentSettings
     public private(set) var state: AgentState = .idle
+    /// The question or confirmation the loop waits on now; nil when it waits on none.
+    public private(set) var pendingPromptID: PromptID?
     /// Every state change, in order. Single consumer.
     public nonisolated let stateChanges: AsyncStream<AgentState>
     private let stateContinuation: AsyncStream<AgentState>.Continuation
@@ -422,13 +435,29 @@ public actor AgentLoop {
         return await drive()
     }
 
-    /// Answers a pending `ask`.
+    /// Answers the question `id`. Ignored unless that question is the one pending.
+    public func answer(id: PromptID, text: String) {
+        guard case .waitingForUser(.question) = state, pendingPromptID == id else { return }
+        resolveWait(.answer(text))
+    }
+
+    /// Approves or declines the confirmation `id`. Ignored unless that confirmation is the
+    /// one pending: an answer meant for an earlier prompt never approves a later one.
+    public func confirm(id: PromptID, approved: Bool) {
+        guard case .waitingForUser(.confirmation) = state, pendingPromptID == id else { return }
+        resolveWait(.confirmed(approved))
+    }
+
+    /// Answers whatever question is pending.
+    @available(*, deprecated, message: "Pass the prompt's id: answer(id:text:)")
     public func answer(_ text: String) {
         guard case .waitingForUser(.question) = state else { return }
         resolveWait(.answer(text))
     }
 
-    /// Approves or declines a pending confirmation.
+    /// Approves or declines whatever confirmation is pending, even one that replaced the
+    /// prompt the user saw.
+    @available(*, deprecated, message: "Pass the prompt's id: confirm(id:approved:)")
     public func confirm(_ approved: Bool) {
         guard case .waitingForUser(.confirmation) = state else { return }
         resolveWait(.confirmed(approved))
@@ -716,7 +745,9 @@ public actor AgentLoop {
                 handle(.failed(message))
                 return .paused(.error(message))
             case .question(let q):
-                updateContinuation.yield(.question(q))
+                let id = PromptID()
+                pendingPromptID = id
+                updateContinuation.yield(.question(q, id: id))
                 handle(.needsUser(.question(q)))
                 switch await waitForUser() {
                 case .answer(let a):
@@ -1219,7 +1250,9 @@ public actor AgentLoop {
 
     /// Blocks on the user's approval. A decline drops the rest of the turn.
     private func askUserToConfirm(_ reason: String, turn t: TurnState) async -> Bool {
-        updateContinuation.yield(.confirmationNeeded(reason: reason))
+        let id = PromptID()
+        pendingPromptID = id
+        updateContinuation.yield(.confirmationNeeded(reason: reason, id: id))
         handle(.needsUser(.confirmation(reason)))
         switch await waitForUser() {
         case .confirmed(true):
@@ -1485,8 +1518,10 @@ public actor AgentLoop {
     }
 
     private func waitForUser() async -> UserReply {
-        if stopRequested || Task.isCancelled { return .stop }
-        if unhandledInterrupt == .doubleEscape { return .stop }
+        if stopRequested || Task.isCancelled || unhandledInterrupt == .doubleEscape {
+            pendingPromptID = nil
+            return .stop
+        }
         unhandledInterrupt = nil // the loop is already waiting for the user
         // A cancelled run (the caller went away) stops instead of waiting forever.
         let reply = await withTaskCancellationHandler {
@@ -1494,6 +1529,7 @@ public actor AgentLoop {
         } onCancel: {
             Task { await self.resolveWait(.stop) }
         }
+        pendingPromptID = nil // answered or stopped: no id answers anything now
         if case .stop = reply { return reply }
         await userAnswered()
         return reply

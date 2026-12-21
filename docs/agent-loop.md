@@ -97,11 +97,30 @@ userFinishedSpeaking(utterance)
          (no end within maxSpeechWaitMs: treated as nothing)
 ```
 
+## Prompts
+
+Every wait for the user's answer, a question (`ask`) or a confirmation (`confirm`, or a
+policy `.confirm`), gets a fresh `PromptID` (unique across sessions). The loop publishes
+it with the prompt (`AgentUpdate.question(_:id:)`, `.confirmationNeeded(reason:id:)`;
+`pendingPromptID` while it waits), and the runtime sends it as
+`SessionEvent.promptRequest(PromptRequest{id, prompt})` right before `.prompt(prompt)`.
+
+- `answer(id:text:)` answers only the question `id`, `confirm(id:approved:)` only the
+  confirmation `id`, and only while that prompt is the one pending. Any other answer is
+  ignored and the pending prompt stays pending, so an answer meant for one prompt (a
+  double click on Allow) can never approve the next one, which the user has not read.
+- The id is cleared when the wait ends (answered or stopped); a late answer for it does
+  nothing.
+- `answer(_:)` and `confirm(_:)` without an id still answer whatever is pending, as they
+  always did. They are deprecated (on `AgentLoop` and `Session`).
+- Voice answers a question only (`VoiceTarget.answer`). An answer, by voice or with the
+  confirmation's own id, never approves a confirmation.
+
 ## Voice (docs/ears.md)
 
 - **Barge-in.** `userStartedSpeaking()` works only while thinking or acting; a question
   is answered with `answer` (the runtime passes the utterance there) and a confirmation
-  is never given by voice. Speech that starts before the first turn is sent keeps the
+  is never given by voice (see Prompts). Speech that starts before the first turn is sent keeps the
   task: the next turn's user text is the task, a newline, then the transcript. Speech
   during the check of `done` continues the task with the transcript. An utterance that
   ends without a start (the start was missed) barges in at once.

@@ -42,7 +42,7 @@ private func run(_ turn: [ScriptStep], policy: any SafetyPolicy, answer: Bool? =
                          settings: testAgentSettings())
     if let answer {
         Task {
-            for await s in loop.stateChanges { if case .waitingForUser(.confirmation) = s { await loop.confirm(answer); return } }
+            for await s in loop.stateChanges { if case .waitingForUser(.confirmation) = s { await loop.confirmPending(answer); return } }
         }
     }
     let outcome = await loop.run(task: "x")

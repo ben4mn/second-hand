@@ -7,6 +7,7 @@ import SecondHandProviders
 import SecondHandSafety
 import SecondHandSafety
 import SecondHandTesting
+import Testing
 @testable import SecondHandRuntime
 
 /// Records lifecycle hook calls, in order.
@@ -335,4 +336,23 @@ extension SessionEvent {
     var isFinished: Bool { if case .finished = self { true } else { false } }
     var isPaused: Bool { if case .paused = self { true } else { false } }
     var isPrompt: Bool { if case .prompt = self { true } else { false } }
+}
+
+extension AgentLoop {
+    /// Approves or declines the confirmation pending now, by its id.
+    func confirmPending(_ approved: Bool) async {
+        guard let id = pendingPromptID else { Issue.record("no prompt is pending"); return }
+        confirm(id: id, approved: approved)
+    }
+
+    /// Answers the question pending now, by its id.
+    func answerPending(_ text: String) async {
+        guard let id = pendingPromptID else { Issue.record("no prompt is pending"); return }
+        answer(id: id, text: text)
+    }
+}
+
+extension SessionEvent {
+    /// The prompt request (prompt and id) of this event, if it is one.
+    var promptRequest: PromptRequest? { if case .promptRequest(let r) = self { r } else { nil } }
 }

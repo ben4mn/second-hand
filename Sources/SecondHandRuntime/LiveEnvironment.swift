@@ -66,7 +66,9 @@ public struct LiveEnvironment: SessionEnvironment {
 
         let policy = cfg.safetyPolicy
         let gate = ExecutionGate(policy: policy)
-        let context = AXContextProvider()
+        // The agent's lookup for a command doubles as Hands' last check when it is fresh.
+        let lookups = ContextHandoff(provider: AXContextProvider())
+        let context = lookups.agentProvider
         var inputConfig = InputExecutor.Configuration()
         inputConfig.defaultSpeed = cfg.cursorSpeed
         let executor: InputExecutor
@@ -74,7 +76,7 @@ public struct LiveEnvironment: SessionEnvironment {
             executor = try await InputExecutor.live(gate: { command, ctx in
                 if case .block(let reason) = gate.check(command, context: ctx) { return .block(reason: reason) }
                 return .allow
-            }, contextProvider: context, configuration: inputConfig)
+            }, contextProvider: lookups.provider, contextHandoff: lookups, configuration: inputConfig)
         } catch {
             throw RuntimeError("Input is not available: \(error.description)")
         }

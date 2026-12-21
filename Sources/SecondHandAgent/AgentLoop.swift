@@ -1067,8 +1067,10 @@ public actor AgentLoop {
             reviewed = ParsedCommand(seq: c.seq, frame: c.frame, sourceLine: c.sourceLine, command: .typeDelta(t.typedSoFar[c.seq] ?? fragment))
         }
         var verdict = dependencies.safety.review(reviewed, context: context)
+        var waited = false
         if case .confirm(let reason) = verdict, !(t.approvedSeqs.contains(c.seq)) {
             verdict = await reviewWithSafetyModel(reviewed, context: context, reason: reason, turn: t)
+            waited = true
         } else if case .confirm = verdict {
             verdict = .allow // this line was approved already (a later fragment of the same `type`)
         }
@@ -1091,6 +1093,13 @@ public actor AgentLoop {
             break
         }
         if t.abort != nil { return }
+        if waited, let provider = dependencies.context {
+            // The lookup above is from before a safety-model call or the user's answer. Look
+            // again right before the command runs: Hands' last check may reuse the newest
+            // lookup (one per command where safe) and must see the screen as it is now.
+            _ = await untilStopped { await provider.context(at: point) }
+            if t.abort != nil { return }
+        }
 
         // Execute.
         await dependencies.overlay.showIntent(c, mapper: mapper)

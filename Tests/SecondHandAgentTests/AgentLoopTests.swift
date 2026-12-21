@@ -3,6 +3,7 @@ import Foundation
 import SecondHandCore
 import SecondHandProtocol
 import SecondHandSafety
+import Synchronization
 import Testing
 @testable import SecondHandAgent
 
@@ -548,6 +549,29 @@ struct AgentLoopTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
+    func afterAConfirmationTheTargetIsLookedUpAgainBeforeTheCommandRuns() async throws {
+        let lookups = Count()
+        let rig = Rig(turns: [VM.turn(["click 100,100", "done \"sent\""])], roles: [.safety: [VM.reply("CONFIRM\nsends an email")]],
+                      context: sendButton, contextAt: { _ in lookups.bump(); return nil })
+        let outcome = await whileRunning(rig) { loop in
+            _ = await waitForConfirmation(loop)
+            #expect(lookups.value == 1)
+            await loop.confirm(true)
+        }
+        #expect(outcome == .done(summary: "sent", verified: nil))
+        #expect(lookups.value == 2, "Hands' last check must not get a lookup from before the wait")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func withoutAWaitTheTargetIsLookedUpOnce() async throws {
+        let lookups = Count()
+        let rig = Rig(turns: [VM.turn(["click 100,100", "done"])], context: ActionContext(frontmostBundleID: "com.apple.TextEdit"),
+                      contextAt: { _ in lookups.bump(); return nil })
+        _ = await rig.loop.run(task: "x")
+        #expect(lookups.value == 1)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
     func declinedConfirmationDropsTheRestOfTheTurn() async throws {
         let rig = Rig(turns: [VM.turn(["click 100,100", "key return", "done \"sent\""]), VM.turn(["done \"gave up\""])],
                       roles: [.safety: [VM.reply("CONFIRM")]], context: sendButton)
@@ -833,6 +857,13 @@ struct AgentLoopTests {
 }
 
 // MARK: - Helpers
+
+/// A thread-safe counter.
+final class Count: Sendable {
+    private let n = Mutex(0)
+    func bump() { n.withLock { $0 += 1 } }
+    var value: Int { n.withLock { $0 } }
+}
 
 struct AllowAll: SafetyPolicy {
     func review(_ command: ParsedCommand, context: ActionContext) -> SafetyVerdict { .allow }

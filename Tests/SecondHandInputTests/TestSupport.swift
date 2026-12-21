@@ -69,13 +69,18 @@ struct Rig {
 
     init(config: InputExecutor.Configuration = .instant, arbiter: ArbiterConfiguration = ArbiterConfiguration(),
          pointer: CGPoint = .zero, gate: InputGate? = nil, context: (any ActionContextProvider)? = nil,
-         layout: any KeyboardLayout = USKeyboardLayout()) {
+         handoff: (VirtualClock) -> ContextHandoff? = { _ in nil }, layout: any KeyboardLayout = USKeyboardLayout()) {
         clock = VirtualClock()
         sink = RecordingEventSink(clock: clock)
         self.arbiter = InputArbiter(configuration: arbiter)
+        self.handoff = handoff(clock)
         executor = InputExecutor(sink: sink, arbiter: self.arbiter, clock: clock, layouts: FixedKeyboardLayoutProvider(layout),
-                                 pointer: FixedPointerLocator(pointer), gate: gate, contextProvider: context, configuration: config)
+                                 pointer: FixedPointerLocator(pointer), gate: gate, contextProvider: context,
+                                 contextHandoff: self.handoff, configuration: config)
     }
+
+    /// The handoff the executor's gate may reuse the agent's lookups from.
+    let handoff: ContextHandoff?
 
     @discardableResult
     func run(_ c: Command, mapper: CoordinateMapper = plainMapper, seq: Int = 1) async -> Receipt {

@@ -177,13 +177,23 @@ confirmations were already answered. The app wires it:
 
 ```swift
 let gate = ExecutionGate(policy: DefaultSafetyPolicy())
+let lookups = ContextHandoff(provider: AXContextProvider())
 InputExecutor(..., gate: { command, context in
     switch gate.check(command, context: context) {
     case .block(let reason): .block(reason: reason)
     default: .allow
     }
-})
+}, contextProvider: lookups.provider, contextHandoff: lookups)
+// the loop gets lookups.agentProvider as its ActionContextProvider
 ```
+
+**One lookup per command where safe.** The loop looks up the element under each
+input command for its review; through `ContextHandoff` the gate reuses that lookup
+instead of a second one, but only for the same point, when it started at most 50 ms ago,
+no real user input arrived since (`InputArbiter.lastUserInputAt`), and no other check
+used it. After a safety-model call or a confirmation the loop looks up again right
+before the command runs, so the gate never gets a lookup from before a wait. An executor
+without a handoff (the script runner) always looks up itself.
 
 **Audit log.** `AuditLog` appends one JSON line per input command (command, frame,
 policy verdict, target app/title/role, receipt, duration) to

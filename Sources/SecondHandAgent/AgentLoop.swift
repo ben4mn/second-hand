@@ -202,6 +202,10 @@ public struct AgentSettings: Hashable, Sendable {
     /// Failed turns in a row before the planner is asked for a new plan.
     public var failedTurnsBeforePlanning: Int = 2
     public var planning: PlanningMode = .auto
+    /// Ask the planner before the first turn and wait for its plan. Off by default: the
+    /// actor starts at once, and a plan made ahead (voice) is used only if it is already
+    /// complete. Recovery planning after failed turns runs either way.
+    public var planFirst: Bool = false
     /// Ask the watcher to confirm `done` from a fresh frame.
     public var verifyDone: Bool = true
     /// Times the watcher may reject `done` before the loop accepts it unverified.
@@ -237,6 +241,16 @@ public enum RunOutcome: Hashable, Sendable {
     case blockedByReadiness(String)
 }
 
+/// A wait the loop is in between turns, so the UI can say what it is for.
+public enum AgentActivity: String, Hashable, Sendable {
+    /// The planner writes the plan before the first turn (`planFirst`).
+    case planning
+    /// The watcher checks a `done` against the screen.
+    case checkingResult
+    /// The watcher classifies a stall, or the planner writes a new plan after failed turns.
+    case recovering
+}
+
 /// Things the UI shows while the agent works.
 public enum AgentUpdate: Hashable, Sendable {
     case turnStarted(Int)
@@ -249,6 +263,8 @@ public enum AgentUpdate: Hashable, Sendable {
     case plan(String)
     case watcher(String)
     case turnFinished(Int, TokenUsage)
+    /// A wait started (non-nil) or ended (nil).
+    case activity(AgentActivity?)
 }
 
 /// The coordinator. Drives turns on the actor session and executes each command as
@@ -319,6 +335,8 @@ public actor AgentLoop {
     private var speculationGeneration = 0
     /// The generation whose planner call is on the wire.
     private var speculativeCall: Int?
+    /// The newest speculation that has finished, and its plan (nil: it produced none).
+    private var finishedSpeculation: (generation: Int, plan: String?)?
 
     public init(dependencies: AgentDependencies, settings: AgentSettings = AgentSettings()) {
         self.dependencies = dependencies
@@ -519,8 +537,10 @@ public actor AgentLoop {
                                    stoppable: false)
         if speculativeCall == generation { speculativeCall = nil }
         guard generation == speculationGeneration else { return nil }
-        let plan = reply?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return plan.isEmpty ? nil : plan
+        let trimmed = reply?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let plan = trimmed.isEmpty ? nil : trimmed
+        finishedSpeculation = (generation, plan)
+        return plan
     }
 
     /// Drops the speculative plan; interrupts its planner call if one is on the wire.
@@ -546,13 +566,48 @@ public actor AgentLoop {
         }
     }
 
-    /// Uses the plan made ahead for this task (waiting for it if still in flight).
-    private func adoptSpeculation() async -> Bool {
+    /// Uses the plan made ahead for this task. With `wait`, a plan still in flight is
+    /// waited for; without, only a finished plan is used and an unfinished call is dropped.
+    private func adoptSpeculation(wait: Bool) async -> Bool {
         guard let s = adoptedSpeculation else { return false }
         adoptedSpeculation = nil
+        if !wait {
+            if let done = finishedSpeculation, done.generation == s.generation {
+                finishedSpeculation = nil
+                guard let plan = done.plan else { return false }
+                usePlan(plan)
+                return true
+            }
+            // Still on the wire: drop it, so the planner is free and a late plan never lands.
+            speculationGeneration += 1
+            if speculativeCall == s.generation {
+                speculativeCall = nil
+                await dependencies.session(for: .planner).interrupt()
+            }
+            return false
+        }
         guard let reply = await untilStopped({ await s.plan.value }), let plan = reply else { return false }
         usePlan(plan)
         return true
+    }
+
+    /// The planning step before the first turn: the plan made ahead (voice), and with
+    /// `planFirst` a planner call the first turn waits for.
+    private func planBeforeFirstTurn() async {
+        guard settings.planFirst else {
+            _ = await adoptSpeculation(wait: false)
+            return
+        }
+        await during(.planning) {
+            if await !adoptSpeculation(wait: true) { await plan(reason: nil) }
+        }
+    }
+
+    /// Reports `activity` to the UI while `body` runs.
+    private func during(_ activity: AgentActivity, _ body: () async -> Void) async {
+        updateContinuation.yield(.activity(activity))
+        await body()
+        updateContinuation.yield(.activity(nil))
     }
 
     private func requestStop() {
@@ -610,7 +665,7 @@ public actor AgentLoop {
             }
             if !planned, planningEnabled {
                 planned = true
-                if await !adoptSpeculation() { await plan(reason: nil) }
+                await planBeforeFirstTurn()
             }
             planned = true
 
@@ -1109,9 +1164,10 @@ public actor AgentLoop {
 
     /// Asks the watcher whether `done` is real, from a fresh frame.
     private func verifyDone(summary: String) async -> (accepted: Bool, verified: Bool?, reason: String) {
-        guard settings.verifyDone, doneRejections < settings.maxDoneRejections, let frame = await encodeLatest(maxLongSide: caps(.watcher).maxImageLongSide) else {
-            return (true, nil, "")
-        }
+        guard settings.verifyDone, doneRejections < settings.maxDoneRejections else { return (true, nil, "") }
+        updateContinuation.yield(.activity(.checkingResult))
+        defer { updateContinuation.yield(.activity(nil)) }
+        guard let frame = await encodeLatest(maxLongSide: caps(.watcher).maxImageLongSide) else { return (true, nil, "") }
         let q = """
         Task: \(task)
         The assistant says the task is done: \(summary.isEmpty ? "(no summary)" : summary)
@@ -1139,24 +1195,28 @@ public actor AgentLoop {
         failedTurns = failed ? failedTurns + 1 : 0
         if failedTurns >= settings.failedTurnsBeforePlanning, planningEnabled {
             failedTurns = 0
-            await plan(reason: "The last \(settings.failedTurnsBeforePlanning) turns did not work.")
+            await during(.recovering) { await plan(reason: "The last \(settings.failedTurnsBeforePlanning) turns did not work.") }
         }
     }
 
     private func classifyStall() async {
-        guard let frame = await encodeLatest(maxLongSide: caps(.watcher).maxImageLongSide) else { return }
-        let q = """
-        Task: \(task)
-        The screen has not changed for \(settings.stallTurns) turns. Recent receipts: \(pendingReceipts.map(\.description).joined(separator: ", "))
-        Is the assistant making progress? Reply PROGRESSING, STUCK or BLOCKED on the first line, then one short reason.
-        """
-        guard let text = await callRole(.watcher, TurnInput(userText: q, frames: [frame.frame])),
-              let r = RoleReply.parse(text, allowed: ["PROGRESSING", "STUCK", "BLOCKED"]) else { return }
+        var reply: RoleReply?
+        await during(.recovering) {
+            guard let frame = await encodeLatest(maxLongSide: caps(.watcher).maxImageLongSide) else { return }
+            let q = """
+            Task: \(task)
+            The screen has not changed for \(settings.stallTurns) turns. Recent receipts: \(pendingReceipts.map(\.description).joined(separator: ", "))
+            Is the assistant making progress? Reply PROGRESSING, STUCK or BLOCKED on the first line, then one short reason.
+            """
+            reply = await callRole(.watcher, TurnInput(userText: q, frames: [frame.frame]))
+                .flatMap { RoleReply.parse($0, allowed: ["PROGRESSING", "STUCK", "BLOCKED"]) }
+        }
+        guard let r = reply else { return }
         updateContinuation.yield(.watcher("\(r.verdict): \(r.reason)"))
         switch r.verdict {
         case "STUCK":
             pendingNotes.append(.text("You seem stuck: \(r.reason). Try a different approach."))
-            if planningEnabled { await plan(reason: "The assistant is stuck: \(r.reason)") }
+            if planningEnabled { await during(.recovering) { await plan(reason: "The assistant is stuck: \(r.reason)") } }
         case "BLOCKED":
             pendingNotes.append(.text("Something blocks the task: \(r.reason). If you need the user, use ask."))
         default:

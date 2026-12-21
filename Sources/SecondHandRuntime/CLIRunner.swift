@@ -49,6 +49,7 @@ public struct CLIRunner: Sendable {
         var s = AgentSettings()
         if let n = args.maxTurns { s.maxTurns = n }
         if args.classic { s.mode = .classic }
+        s.planFirst = args.planFirst
         return s
     }
 
@@ -144,6 +145,7 @@ public struct CLIRunner: Sendable {
         case .say(let s): return "say: \(s)"
         case .plan(let p): return "plan: \(p)"
         case .watcher(let w): return "watcher: \(w)"
+        case .activity(let a): return a.map { "waiting: \($0.rawValue)" }
         case .warning(let w): return "warning: \(w)"
         case .paused(let p): return "paused: \(p)"
         case .teardown(let issues): return issues.isEmpty ? "teardown ok" : "teardown issues: \(issues.joined(separator: "; "))"

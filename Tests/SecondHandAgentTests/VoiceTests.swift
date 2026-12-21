@@ -248,8 +248,8 @@ struct SpeculativePlanningTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
-    func aRunThatStartsWhileThePlanIsInFlightWaitsForIt() async throws {
-        let rig = Rig(turns: [VM.turn(["done"])], roles: [.planner: [VM.reply("1. Open Notes", ttftMs: 1500)]])
+    func withPlanFirstARunThatStartsWhileThePlanIsInFlightWaitsForIt() async throws {
+        let rig = Rig(turns: [VM.turn(["done"])], roles: [.planner: [VM.reply("1. Open Notes", ttftMs: 1500)]], settings: .testingPlanFirst)
         let planner = try #require(rig.role(.planner))
         await rig.loop.prepare(draft: "open notes")
         #expect(await eventually { await planner.sent.count == 1 })
@@ -259,8 +259,24 @@ struct SpeculativePlanningTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
+    func byDefaultAPlanStillInFlightIsNotWaitedFor() async throws {
+        let rig = Rig(turns: [VM.turn(["done"])], roles: [.planner: [VM.reply("1. Open Notes", ttftMs: 1500)]])
+        let planner = try #require(rig.role(.planner))
+        await rig.loop.prepare(draft: "open notes")
+        #expect(await eventually { await planner.sent.count == 1 })
+        let start = rig.clock.now()
+        _ = await rig.loop.run(task: "Open notes")
+        let sentAt = try #require(await rig.actor.sentAt.first)
+        #expect(sentAt.seconds(since: start) * 1000 < 100, "the first turn does not wait for the plan")
+        #expect(await rig.actor.sent.first?.notes.isEmpty == true)
+        #expect(await planner.interrupts >= 1, "the unfinished planner call is dropped")
+        #expect(await planner.sent.count == 1, "and not asked again")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
     func aNewerDraftCancelsTheOlderPlan() async throws {
-        let rig = Rig(turns: [VM.turn(["done"])], roles: [.planner: [VM.reply("PLAN A", ttftMs: 5000), VM.reply("PLAN B", ttftMs: 300)]])
+        let rig = Rig(turns: [VM.turn(["done"])], roles: [.planner: [VM.reply("PLAN A", ttftMs: 5000), VM.reply("PLAN B", ttftMs: 300)]],
+                      settings: .testingPlanFirst)
         let planner = try #require(rig.role(.planner))
         await rig.loop.prepare(draft: "open notes")
         #expect(await eventually { await planner.sent.count == 1 })
@@ -274,8 +290,8 @@ struct SpeculativePlanningTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
-    func aDifferentTaskIsPlannedAfresh() async throws {
-        let rig = Rig(turns: [VM.turn(["done"])], roles: [.planner: [VM.reply("PLAN A"), VM.reply("PLAN B")]])
+    func withPlanFirstADifferentTaskIsPlannedAfresh() async throws {
+        let rig = Rig(turns: [VM.turn(["done"])], roles: [.planner: [VM.reply("PLAN A"), VM.reply("PLAN B")]], settings: .testingPlanFirst)
         let planner = try #require(rig.role(.planner))
         await rig.loop.prepare(draft: "open notes")
         #expect(await eventually { await planner.finishedAt.count == 1 })
@@ -284,6 +300,17 @@ struct SpeculativePlanningTests {
         #expect(await planner.sent.last?.userText?.hasPrefix("Task: open mail") == true)
         let notes = try #require(await rig.actor.sent.first?.notes)
         #expect(notes.contains(.text("Plan:\nPLAN B")) && !notes.contains(.text("Plan:\nPLAN A")))
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func byDefaultADifferentTaskIsNotPlanned() async throws {
+        let rig = Rig(turns: [VM.turn(["done"])], roles: [.planner: [VM.reply("PLAN A"), VM.reply("PLAN B")]])
+        let planner = try #require(rig.role(.planner))
+        await rig.loop.prepare(draft: "open notes")
+        #expect(await eventually { await planner.finishedAt.count == 1 })
+        _ = await rig.loop.run(task: "open mail")
+        #expect(await planner.sent.count == 1, "only the speculative call")
+        #expect(await rig.actor.sent.first?.notes.isEmpty == true, "a plan for another task is never used")
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -317,7 +344,7 @@ struct SpeculativePlanningTests {
 
     @Test(.timeLimit(.minutes(1)))
     func noSpeculationWhileATaskRuns() async throws {
-        let rig = Rig(turns: [VM.turn(ttftMs: 5000, ["done"])], roles: [.planner: [VM.reply("1. a"), VM.reply("1. b")]])
+        let rig = Rig(turns: [VM.turn(ttftMs: 5000, ["done"])], roles: [.planner: [VM.reply("1. a"), VM.reply("1. b")]], settings: .testingPlanFirst)
         let loop = rig.loop
         async let outcome = loop.run(task: "x")
         _ = await waitForState(loop) { $0 == .thinking ? true : nil }

@@ -98,10 +98,12 @@ userFinishedSpeaking(utterance)
 - **Speculative planning.** `prepare(draft:)` starts a planner call on a stable draft
   while the user is still talking. It needs an idle loop, planning not `never` and a
   planner session of its own (never the actor's). One at a time: a newer draft
-  interrupts the older call. `run(task:)` reuses the plan, or waits for it if it is still
-  in flight, when the task matches the draft after lowercasing, collapsing whitespace and
-  dropping trailing punctuation; otherwise it plans afresh. The question is the same
-  one `run` would ask. Nothing is sent to the screen before the run starts.
+  interrupts the older call. When the task matches the draft after lowercasing,
+  collapsing whitespace and dropping trailing punctuation, `run(task:)` uses the plan if
+  it is finished when the run starts. It never waits for it: a call still in flight is
+  interrupted and dropped. Only with `planFirst` does the run wait for it, and plan
+  afresh for a task that does not match. The question is the same one `run` would ask.
+  Nothing is sent to the screen before the run starts.
 
 Commands run strictly in `seq` order, one at a time. Parsing never waits for
 execution: the parser buffers, the executor drains. Receipts accumulate and go
@@ -114,11 +116,26 @@ See docs/model-setups.md for the setups. Unset roles fall back to the actor.
 | Role | Called when | On the critical path? | Latency cost |
 |---|---|---|---|
 | actor | Every turn: frames in, commands out. | Yes, always. | Full turn: first token (catalog estimate 0.5–1.5 s) plus streaming. Sets the grade. |
-| planner | Task start for multi-step tasks, and after 2 failed turns in a row (stale/failed receipts, no progress). | Only on those turns. | One stronger-model call, ~1–3 s, then its plan goes into the actor's next turn as a note. |
-| watcher | After `wait-change` settles on a turn without `done` ("did it work? is the task done?"); on user speech ("interrupt or new instruction?"); when a new window/dialog appears ("important?"). | No: runs in parallel with the next actor turn; its answer can cancel that turn (`model.interrupt()`). | Short classifier call (~0.3–0.6 s), hidden behind the actor. |
+| planner | Before the first turn only with `planFirst` (off by default; a plan made ahead by voice is used if it is finished). After `failedTurnsBeforePlanning` (2) failed turns in a row (stale/failed receipts, no progress), and when the stall check says STUCK. | Yes, on those turns: the next turn waits for the plan. | One stronger-model call, ~1–3 s, then its plan goes into the actor's next turn as a note. |
+| watcher | Two checks. When a turn ran `done` (`verifyDone`): "is the task complete?" (YES/NO) from a fresh frame. After `stallTurns` (3) turns in a row without a screen change: PROGRESSING, STUCK or BLOCKED. | Yes: the task ends, or the next turn starts, after the answer. | Short classifier call (~0.3–0.6 s, estimate). |
 | safety | Before input commands that the rule-based `SafetyPolicy` marks risky (send, delete, pay, post, settings). | Yes, but only for those commands. | One classifier call (~0.3–0.6 s) before the command; plain clicks and typing skip it. |
 
-Each role gets its own `ModelSession` with `SessionConfig.role` set.
+Each role gets its own `ModelSession` with `SessionConfig.role` set. Every role call is
+bounded by `roleTimeoutMs` (10 s).
+
+## Activity
+
+While the loop waits on a role between turns it says why, so the UI can show it:
+`AgentUpdate.activity(AgentActivity?)`, forwarded by the runtime as
+`SessionEvent.activity(SessionActivity?)` (tag `activity`).
+
+| Activity | From | To |
+|---|---|---|
+| `planning` | the `planFirst` planner call starts (or the wait for a plan made ahead) | its plan is in |
+| `checkingResult` | the watcher's check of `done` starts | its answer is in |
+| `recovering` | the stall check, or a recovery plan after failed turns or STUCK, starts | its answer is in |
+
+Each start is followed by `.activity(nil)` when the call ends, also on a timeout or error.
 
 ## Latency stages (`LatencyStage`)
 
@@ -143,4 +160,5 @@ type SecondHandBench uses) and keeps the command and turn of every sample;
 
 `wait-change` timeout 3000 ms, settle quiet period 120 ms, max `wait` 10 s, stale
 radius 48 pt, JPEG quality 0.7, longest wait for a barged-in utterance to end
-(`maxSpeechWaitMs`) 30 s.
+(`maxSpeechWaitMs`) 30 s. No planner call before the first turn (`planFirst` false;
+`secondhand run --plan-first` turns it on).

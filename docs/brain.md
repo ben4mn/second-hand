@@ -88,8 +88,10 @@ the actor's turn to end.
 - **Safety**: reviews commands the local policy flags with `confirm`. It can BLOCK;
   it can only ALLOW without asking the user if `safetyModelMayAutoApprove` is on
   (off by default). Otherwise the user confirms.
-- **Planner** (optional): a first plan, and a new plan after
-  `failedTurnsBeforePlanning` (2) consecutive failed turns or a STUCK stall.
+- **Planner** (optional): a new plan after `failedTurnsBeforePlanning` (2) consecutive
+  failed turns or a STUCK stall. A first plan before turn 1 only with `planFirst` (off
+  by default, so the actor starts at once); a plan made ahead while the user talks is
+  used if it is finished when the task starts.
 
 Role calls have a timeout (`roleTimeoutMs`, 10 s) and never block the loop for
 longer.

@@ -73,6 +73,22 @@ func eventsArriveInOrder() async throws {
 }
 
 @Test(.timeLimit(.minutes(3)))
+func theDoneCheckIsReportedAsActivity() async throws {
+    let watcher = ScriptedModelSession(turns: [[.action("YES\nsaved")]])
+    let env = FakeEnvironment(turns: [[.action("done \"saved\"\n")]], roles: [.watcher: watcher])
+    var agent = testAgentSettings()
+    agent.verifyDone = true
+    let session = makeSession(env, agent: agent)
+    let rec = EventRecorder(session)
+    #expect(await session.run(task: "x") == .done(summary: "saved", verified: true))
+    #expect(await rec.waitUntilFinished())
+    let activity = await rec.events.compactMap { e -> SessionActivity?? in if case .activity(let a) = e { a } else { nil } }
+    #expect(activity == [.checkingResult, nil], "the wait is named while it lasts, then cleared")
+    #expect(SessionEvent.activity(.planning).tag == "activity")
+    #expect([SessionActivity.planning, .checkingResult, .recovering].map(\.rawValue) == ["planning", "checkingResult", "recovering"])
+}
+
+@Test(.timeLimit(.minutes(3)))
 func aSessionRunsOnlyOneTask() async {
     let env = FakeEnvironment(turns: [[.action("done\n")]])
     let session = makeSession(env)

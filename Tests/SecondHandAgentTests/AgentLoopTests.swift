@@ -390,15 +390,100 @@ struct AgentLoopTests {
     // MARK: - Planner
 
     @Test(.timeLimit(.minutes(1)))
-    func plannerPlansFirstAndAfterTwoFailedTurns() async throws {
+    func planFirstPlansBeforeTheFirstTurnAndAfterTwoFailedTurns() async throws {
+        var s = AgentSettings.testing
+        s.planFirst = true
         let rig = Rig(turns: [VM.turn(["click 1,1"]), VM.turn(["click 2,2"]), VM.turn(["done"])],
-                      roles: [.planner: [VM.reply("1. Open Notes\n2. Type"), VM.reply("1. Try the menu instead")]],
+                      roles: [.planner: [VM.reply("1. Open Notes\n2. Type"), VM.reply("1. Try the menu instead")]], settings: s,
                       configure: { _, screen in screen.changeRule = { _, near, _, _ in near != nil } })
         _ = await rig.loop.run(task: "x")
         let sent = await rig.actor.sent
         #expect(sent[0].notes.contains(.text("Plan:\n1. Open Notes\n2. Type")))
         #expect(sent[2].notes.contains(.text("Plan:\n1. Try the menu instead")))
         #expect(await rig.role(.planner)?.sent.count == 2)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func byDefaultTheFirstTurnGoesOutWithoutAPlannerCall() async throws {
+        let rig = Rig(turns: [VM.turn(["done \"ok\""])], roles: [.planner: [VM.reply("1. Open Notes", ttftMs: 2000)]])
+        let start = rig.clock.now()
+        #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
+        #expect(await rig.role(.planner)?.sent.isEmpty == true, "no planner round trip before turn 1")
+        let sentAt = try #require(await rig.actor.sentAt.first)
+        #expect(sentAt.seconds(since: start) * 1000 < 100, "the actor starts at once")
+        #expect(await rig.actor.sent.first?.notes.isEmpty == true)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func byDefaultRecoveryPlanningStillRunsAfterTwoFailedTurns() async throws {
+        let rig = Rig(turns: [VM.turn(["click 1,1"]), VM.turn(["click 2,2"]), VM.turn(["done"])],
+                      roles: [.planner: [VM.reply("1. Try the menu instead")]],
+                      configure: { _, screen in screen.changeRule = { _, near, _, _ in near != nil } })
+        _ = await rig.loop.run(task: "x")
+        let sent = await rig.actor.sent
+        #expect(!sent[0].notes.contains { if case .text(let t) = $0 { t.hasPrefix("Plan:") } else { false } })
+        #expect(sent[2].notes.contains(.text("Plan:\n1. Try the menu instead")))
+        #expect(await rig.role(.planner)?.sent.count == 1)
+    }
+
+    // MARK: - Activity (what a wait is for)
+
+    /// Runs the task and returns its first `count` activity updates.
+    private func activities(_ rig: Rig, task: String = "x", count: Int) async -> (RunOutcome, [AgentActivity?]) {
+        let updates = rig.loop.updates
+        let collector = Task {
+            var out: [AgentActivity?] = []
+            for await u in updates {
+                guard case .activity(let a) = u else { continue }
+                out.append(a)
+                if out.count == count { break }
+            }
+            return out
+        }
+        let outcome = await rig.loop.run(task: task)
+        return (outcome, await collector.value)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func planFirstReportsThePlanningWait() async throws {
+        var s = AgentSettings.testing
+        s.planFirst = true
+        let rig = Rig(turns: [VM.turn(["done"])], roles: [.planner: [VM.reply("1. Open Notes")]], settings: s)
+        let updates = rig.loop.updates
+        let collector = Task {
+            var seen: [String] = []
+            for await u in updates {
+                switch u {
+                case .activity(let a): seen.append("activity:\(a?.rawValue ?? "none")")
+                case .turnStarted(let n): seen.append("turn:\(n)")
+                case .turnFinished: return seen
+                default: break
+                }
+            }
+            return seen
+        }
+        _ = await rig.loop.run(task: "x")
+        #expect(await collector.value == ["activity:planning", "activity:none", "turn:1"])
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func theDoneCheckReportsCheckingTheResult() async throws {
+        var s = AgentSettings.testing
+        s.verifyDone = true
+        let rig = Rig(turns: [VM.turn(["done \"saved\""])], roles: [.watcher: [VM.reply("YES\nsaved")]], settings: s)
+        let (outcome, seen) = await activities(rig, count: 2)
+        #expect(outcome == .done(summary: "saved", verified: true))
+        #expect(seen == [.checkingResult, nil])
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func theStallCheckAndTheRecoveryPlanReportRecovering() async throws {
+        var s = AgentSettings.testing
+        s.stallTurns = 2
+        let rig = Rig(turns: [VM.turn(["say \"hm\""]), VM.turn(["say \"hm\""]), VM.turn(["done"])],
+                      roles: [.watcher: [VM.reply("STUCK\nnothing happens")], .planner: [VM.reply("1. Use the menu")]], settings: s)
+        let (_, seen) = await activities(rig, count: 4)
+        #expect(seen == [.recovering, nil, .recovering, nil])
     }
 
     // MARK: - Safety

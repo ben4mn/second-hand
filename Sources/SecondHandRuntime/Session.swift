@@ -419,6 +419,7 @@ public actor Session {
                 case .warning(let w): emit(.warning(w))
                 case .plan(let p): emit(.plan(p))
                 case .watcher(let w): emit(.watcher(w))
+                case .activity(let a): emit(.activity(a.map(SessionActivity.init)))
                 case .turnFinished: emit(.latency(latency.recorder.summaries()))
                 }
             }
@@ -497,6 +498,16 @@ extension Session: VoiceTarget {
         let inner = (actor as? MeteredModelSession)?.inner ?? actor
         guard let live = inner as? any LiveModelSession, live.capabilities.liveAudioIn else { return nil }
         return live
+    }
+}
+
+extension SessionActivity {
+    init(_ a: AgentActivity) {
+        switch a {
+        case .planning: self = .planning
+        case .checkingResult: self = .checkingResult
+        case .recovering: self = .recovering
+        }
     }
 }
 

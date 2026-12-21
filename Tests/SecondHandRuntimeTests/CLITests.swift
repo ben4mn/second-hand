@@ -41,6 +41,14 @@ import Testing
     #expect(try CLIParser.parse(["run", "--setup", "x", "--", "--weird task"]) == .run(RunArguments(task: "--weird task", setup: "x")))
 }
 
+@Test func planFirstReachesTheLoop() throws {
+    guard case .run(let r) = try CLIParser.parse(["run", "x", "--setup", "s", "--plan-first"]) else { Issue.record("expected run"); return }
+    #expect(r.planFirst)
+    #expect(CLIRunner.agentSettings(r).planFirst)
+    #expect(!CLIRunner.agentSettings(RunArguments(task: "x", setup: "s")).planFirst, "the actor starts at once by default")
+    #expect(CLIParser.usage.contains("--plan-first"))
+}
+
 @Test func autoDenyConfirmsOverridesATerminal() throws {
     guard case .run(let r) = try CLIParser.parse(["run", "x", "--setup", "s", "--auto-deny-confirms"]) else { Issue.record("expected run"); return }
     #expect(r.onConfirm == .deny)

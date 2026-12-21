@@ -35,6 +35,7 @@ func stopEndsTheRunWhenNoModelEverReplies(_ phase: StopPhase) async throws {
     var settings = testAgentSettings()
     settings.verifyDone = true
     settings.planning = phase == .waitingOnPlanner ? .auto : .never
+    settings.planFirst = phase == .waitingOnPlanner
     settings.roleTimeoutMs = 600_000
     let session = Session(setup: TestCatalog.fastSetup, catalog: TestCatalog.catalog, environment: env, options: SessionOptions(agent: settings))
     let rec = EventRecorder(session)

@@ -27,6 +27,8 @@ public struct RunArguments: Hashable, Sendable {
     public var maxTurns: Int?
     public var timeoutSeconds: Double?
     public var classic = false
+    /// Ask the planner before the first turn and wait for its plan (`AgentSettings.planFirst`).
+    public var planFirst = false
     public var latencyJSON: String?
     public var audit: String?
     public var baseURL: String?
@@ -82,7 +84,7 @@ public enum CLIParser {
     public static let usage = """
     Usage:
       secondhand run "<task>" --setup <preset|path.json> [--max-turns N] [--timeout seconds]
-                     [--classic] [--latency-json out.json] [--audit out.jsonl] [--base-url URL]
+                     [--classic] [--plan-first] [--latency-json out.json] [--audit out.jsonl] [--base-url URL]
                      [--run-anyway] [--no-overlay] [--on-confirm deny|approve|ask]
                      [--auto-deny-confirms] [--quiet]
       secondhand check-setup <preset|path.json> [--measure] [--base-url URL]
@@ -94,6 +96,9 @@ public enum CLIParser {
 
     Confirmations are asked on the terminal when there is one and denied when not;
     --auto-deny-confirms (same as --on-confirm deny) denies them without asking.
+
+    The actor starts at once; --plan-first asks the setup's planner for a plan first and
+    waits for it.
 
     Exit codes (run): 0 done, 1 failed, 2 timeout, 3 stopped by user, 4 setup grade F.
 
@@ -159,6 +164,7 @@ public enum CLIParser {
                     guard let s = Double(v), s > 0, s.isFinite else { throw CLIUsageError("--timeout needs a positive number of seconds, got \(v)") }
                     run.timeoutSeconds = s
                 case "--classic": run.classic = true
+                case "--plan-first": run.planFirst = true
                 case "--latency-json": run.latencyJSON = try value(a, &rest)
                 case "--audit": run.audit = try value(a, &rest)
                 case "--base-url":

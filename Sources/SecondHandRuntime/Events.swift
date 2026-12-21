@@ -58,6 +58,16 @@ public enum SessionOutcome: Hashable, Sendable {
     }
 }
 
+/// A wait the session is in, so the UI can say what it is for (shown with `.activity`).
+public enum SessionActivity: String, Hashable, Sendable {
+    /// The planner writes the plan before the first turn (`AgentSettings.planFirst`).
+    case planning
+    /// The watcher checks a `done` against the screen.
+    case checkingResult
+    /// The watcher classifies a stall, or the planner writes a new plan after failed turns.
+    case recovering
+}
+
 /// Everything a UI (or the CLI) needs to follow a session. Delivered in order on
 /// `Session.events`; `.finished` is always the last event.
 public enum SessionEvent: Hashable, Sendable {
@@ -82,6 +92,8 @@ public enum SessionEvent: Hashable, Sendable {
     case warning(String)
     case plan(String)
     case watcher(String)
+    /// A wait started (non-nil) or ended (nil): planning, checking the result, recovering.
+    case activity(SessionActivity?)
     /// Microphone and speech state while voice is on (no audio, ever).
     case voice(VoiceEvent)
     /// Latency summaries after each turn (and once more at the end).
@@ -110,6 +122,7 @@ extension SessionEvent {
         case .warning: "warning"
         case .plan: "plan"
         case .watcher: "watcher"
+        case .activity: "activity"
         case .voice: "voice"
         case .latency: "latency"
         case .teardown: "teardown"

@@ -530,6 +530,13 @@ extension AgentSettings {
         s.sessionID = "test"
         return s
     }
+
+    /// `testing`, with the planner asked (and waited for) before the first turn.
+    static var testingPlanFirst: AgentSettings {
+        var s = testing
+        s.planFirst = true
+        return s
+    }
 }
 
 /// Polls `condition` (real time) until it holds or `seconds` pass.

@@ -143,13 +143,18 @@ defaults, so existing callers compile unchanged. With no point the element is th
 with keyboard focus.
 
 `AXTargetLookup` reads the same element by identity for the agent's checks (`AXTarget`):
-the element itself and its window (`AXRef`, compared with `CFEqual`), its app's process
-id, the frontmost app, whether it is Second Hand's own (`isOwnProcess`), and for the
-model's focus line its app name, role description and title (never its value). The
-runtime adapts it to the agent's `TargetIdentifying` (`LiveContext`). The agent uses it
-for the last-moment check of approved commands and for the keyboard-focus rule: keys and
-typing run only where the model saw or put the focus (docs/agent-loop.md, "See before
-you type").
+the element itself and its window (`AXRef`, compared with `CFEqual`), its app's process id
+and bundle id, the frontmost app, whether it is Second Hand's own (`isOwnProcess`), its AX
+role and frame, and for the model's focus line and the send rule its app name, role
+description, title, placeholder and window title (never its value). When Accessibility
+names no element (or no window), the window comes from the window list
+(`CGWindowListCopyWindowInfo`, normal layer): the window under the point, or the app's
+front window (`windowNumber`). `related(_:_:)` says whether one element is the other or an
+ancestor of it (`AXParent` up to the app; nil if the chain breaks). The runtime adapts it to
+the agent's `TargetIdentifying` (`LiveContext`; an Accessibility window and a window-list
+number never compare equal). The agent uses it for the last-moment check of approved
+commands and for the keyboard-focus rules: keys and typing run only where the one expected
+focus is (docs/agent-loop.md, "See before you type").
 
 ### Context handoff
 

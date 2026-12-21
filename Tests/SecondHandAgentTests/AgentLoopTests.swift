@@ -179,7 +179,8 @@ struct AgentLoopTests {
 
     @Test(.timeLimit(.minutes(1)))
     func waitChangeWaitsForTheScreenToSettleNotAFixedSleep() async throws {
-        let rig = Rig(turns: [VM.turn(["key cmd+space", "wait-change", "type \"Notes\"", "done"])])
+        // A click (not a shortcut, after which typing waits for a new frame) changes the screen.
+        let rig = Rig(turns: [VM.turn(["click 10,10", "wait-change", "type \"Notes\"", "done"])])
         _ = await rig.loop.run(task: "open spotlight")
         let records = await rig.hands.records
         let key = try #require(records.first)
@@ -230,7 +231,7 @@ struct AgentLoopTests {
     func classicModeWaitsForTheWholeReplyAndSleepsAFixedSecond() async throws {
         var s = AgentSettings.testing
         s.mode = .classic
-        let rig = Rig(turns: [VM.turn(["key cmd+space", "wait-change", "key return"]), VM.turn(["done"])], settings: s)
+        let rig = Rig(turns: [VM.turn(["click 10,10", "wait-change", "key return"]), VM.turn(["done"])], settings: s)
         _ = await rig.loop.run(task: "x")
         let records = await rig.hands.records
         let finished = try #require(await rig.actor.finishedAt.first)
@@ -1082,53 +1083,73 @@ struct AgentLoopTests {
 
     // MARK: - Speed proof
 
-    /// Runs a 5-step scripted task (open Spotlight, type "Notes", Return, new note, type
-    /// text), then a turn that checks and says done, with the same model timing, prompts
-    /// and picture sizes in both modes. Returns virtual milliseconds.
-    private func scriptedTask(_ mode: LoopMode, chained: Bool) async -> (ms: Double, outcome: RunOutcome, inputs: Int) {
+    enum SpeedScript { case form, spotlight, spotlightOnePerTurn }
+
+    /// Runs a scripted task, then a turn that says done, with the same model timing, prompts
+    /// and picture sizes in both modes. Returns virtual milliseconds and the inputs that ran.
+    /// - `form`: fill a form in one chained turn (click a field, wait, type, Tab, type, click
+    ///   Save, wait).
+    /// - `spotlight`: open Notes with Spotlight and start a note. After a shortcut that may open
+    ///   a panel, a window or an app (cmd+space, Return, cmd+n) typing waits for a new frame, so
+    ///   even a model that chains needs a turn after each.
+    /// - `spotlightOnePerTurn`: the same, one action per turn.
+    private func scriptedTask(_ mode: LoopMode, _ script: SpeedScript) async -> (ms: Double, outcome: RunOutcome, inputs: Int) {
         var s = AgentSettings.testing
         s.mode = mode
-        let turns: [[VM.Step]]
-        if chained {
-            // The prompt asks the model to chain commands it is sure of. Nothing more is typed
-            // in a turn after Return, so the chain ends there and the next turn looks first.
-            turns = [
-                VM.turn(["I'll open Notes with Spotlight and start a note.", "key cmd+space", "wait-change", "type \"Notes\"", "wait-change",
-                         "key return", "wait-change"]),
-                VM.turn(["key cmd+n", "wait-change", "type \"Groceries\""]),
-                VM.turn(["done \"Started a Groceries note\""]),
-            ]
-        } else {
-            // One action per turn, then look again.
-            turns = [
-                VM.turn(["key cmd+space", "wait-change"]), VM.turn(["type \"Notes\"", "wait-change"]), VM.turn(["key return", "wait-change"]),
-                VM.turn(["key cmd+n", "wait-change"]), VM.turn(["type \"Groceries\""]), VM.turn(["done \"Started a Groceries note\""]),
-            ]
+        let done = VM.turn(["done \"Started a Groceries note\""])
+        let turns: [[VM.Step]] = switch script {
+        case .form:
+            [VM.turn(["I'll fill in the note's fields and save.", "click 300,200", "wait-change", "type \"Groceries\"", "key tab",
+                      "type \"milk, eggs\"", "click 600,400", "wait-change"]), done]
+        case .spotlight:
+            [VM.turn(["I'll open Notes with Spotlight and start a note.", "key cmd+space", "wait-change"]),
+             VM.turn(["type \"Notes\"", "wait-change", "key return", "wait-change"]), VM.turn(["key cmd+n", "wait-change"]),
+             VM.turn(["type \"Groceries\""]), done]
+        case .spotlightOnePerTurn:
+            [VM.turn(["key cmd+space", "wait-change"]), VM.turn(["type \"Notes\"", "wait-change"]), VM.turn(["key return", "wait-change"]),
+             VM.turn(["key cmd+n", "wait-change"]), VM.turn(["type \"Groceries\""]), done]
         }
         let rig = Rig(turns: turns, settings: s, safety: AllowAll())
         let start = rig.clock.now()
         let outcome = await rig.loop.run(task: "Start a note called Groceries")
         let ms = rig.clock.ms(since: start)
-        // One input per command: the streamed pieces of one `type` share a seq and come in a row
-        // (seqs start again in every turn).
-        let seqs = await rig.hands.records.filter { !$0.command.textAlreadyStreamed }.map(\.command.seq)
+        // One input per command: the streamed pieces of one `type` share a seq and come in a row.
+        let records = await rig.hands.records.filter { !$0.command.textAlreadyStreamed }
+        var inputs = 0
+        var previous: ParsedCommand?
+        for r in records {
+            let piece = if case .typeDelta = r.command.command { true } else { false }
+            let continues = if piece, let p = previous, case .typeDelta = p.command, p.seq == r.command.seq { true } else { false }
+            if !continues { inputs += 1 }
+            previous = r.command
+        }
         rig.clock.stopAutoAdvance()
-        return (ms, outcome, zip(seqs, [nil] + seqs.map(Optional.some)).filter { $0.0 != $0.1 }.count)
+        return (ms, outcome, inputs)
     }
 
     @Test(.timeLimit(.minutes(2)))
-    func speedProofStreamingWithSettleIsAtLeastTwiceAsFastAsClassic() async throws {
-        let streaming = await scriptedTask(.streaming, chained: true)
-        let classic = await scriptedTask(.classic, chained: true)
+    /// The 2x bar held for a chain through Spotlight (cmd+space, type, Return, cmd+n, type in
+    /// one turn: 2.03x). Typing after such a shortcut now waits for a new frame, so that chain
+    /// is not a legal one any more; the legal chains measure 1.7x to 1.8x (review 4).
+    func speedProofStreamingWithSettleBeatsClassic() async throws {
+        let streaming = await scriptedTask(.streaming, .form)
+        let classic = await scriptedTask(.classic, .form)
         #expect(streaming.outcome == .done(summary: "Started a Groceries note", verified: nil))
         #expect(classic.outcome == streaming.outcome)
         #expect(streaming.inputs == 5 && classic.inputs == 5)
         let ratio = classic.ms / streaming.ms
-        print("speed proof (chained): streaming \(Int(streaming.ms)) ms, classic \(Int(classic.ms)) ms, ratio \(String(format: "%.2f", ratio))x")
-        #expect(ratio >= 2.0, "streaming \(streaming.ms) ms vs classic \(classic.ms) ms = \(ratio)x")
+        print("speed proof (chained form): streaming \(Int(streaming.ms)) ms, classic \(Int(classic.ms)) ms, ratio \(String(format: "%.2f", ratio))x")
+        #expect(ratio >= 1.5, "streaming \(streaming.ms) ms vs classic \(classic.ms) ms = \(ratio)x")
 
-        let s1 = await scriptedTask(.streaming, chained: false)
-        let c1 = await scriptedTask(.classic, chained: false)
+        let sp = await scriptedTask(.streaming, .spotlight)
+        let cp = await scriptedTask(.classic, .spotlight)
+        #expect(sp.inputs == 5 && cp.inputs == 5)
+        let ratioP = cp.ms / sp.ms
+        print("speed proof (Spotlight, a turn after each shortcut): streaming \(Int(sp.ms)) ms, classic \(Int(cp.ms)) ms, ratio \(String(format: "%.2f", ratioP))x")
+        #expect(ratioP >= 1.5, "Spotlight: \(ratioP)x")
+
+        let s1 = await scriptedTask(.streaming, .spotlightOnePerTurn)
+        let c1 = await scriptedTask(.classic, .spotlightOnePerTurn)
         let ratio1 = c1.ms / s1.ms
         print("speed proof (one action per turn): streaming \(Int(s1.ms)) ms, classic \(Int(c1.ms)) ms, ratio \(String(format: "%.2f", ratio1))x")
         #expect(ratio1 >= 1.2, "one action per turn: \(ratio1)x")

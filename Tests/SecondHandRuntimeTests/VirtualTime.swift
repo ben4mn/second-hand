@@ -157,8 +157,13 @@ actor VirtualModel: ModelSession {
     private(set) var interrupts = 0
     /// What to reply once the script runs out (nil: an empty turn).
     var fallback: [Step]?
+    /// A model that looks: picks each turn from what it was sent (and the turn's number, from
+    /// 1). Used instead of `turns` when set.
+    private let respond: (@Sendable (TurnInput, Int) -> [Step])?
 
-    init(clock: VirtualClock, turns: [[Step]], capabilities: ProviderCapabilities = ProviderCapabilities(maxImageLongSide: 1440)) {
+    init(clock: VirtualClock, turns: [[Step]], capabilities: ProviderCapabilities = ProviderCapabilities(maxImageLongSide: 1440),
+         respond: (@Sendable (TurnInput, Int) -> [Step])? = nil) {
+        self.respond = respond
         self.clock = clock
         self.turns = turns
         self.capabilities = capabilities
@@ -188,7 +193,7 @@ actor VirtualModel: ModelSession {
         precondition(!active, "send during an open turn")
         sent.append(input)
         sentAt.append(clock.now())
-        let steps = turns.isEmpty ? (fallback ?? []) : turns.removeFirst()
+        let steps = if let respond { respond(input, sent.count) } else { turns.isEmpty ? (fallback ?? []) : turns.removeFirst() }
         active = true
         playback = Task { await self.play(steps) }
     }

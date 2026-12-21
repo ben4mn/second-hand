@@ -66,8 +66,8 @@ model.events:
         context = contextProvider.context(at: mapped anchor)
         verdict = safety.review(cmd, context)     (+ safety role model for risky ones, below)
                   .block ─► receipt .blocked;  .confirm ─► waitingForUser(confirmation)
-        type/key: only where the model saw or put the focus, never after Return in this turn
-                  (see "See before you type") ─► else not run, rest of the turn dropped
+        type/key: each chord or piece only if the focus read right before it is the expected
+                  focus (see "See before you type") ─► else not run, rest of the turn dropped
         overlay.showIntent(cmd); executor.execute(cmd, mapper) ─► Receipt         [command→executed]
      .timing:  wait ─► sleep (capped);  wait-change ─► frames.waitForSettle(after: latest)  [action→settle]
      .overlay: overlay.draw(cmd, mapper)
@@ -254,52 +254,98 @@ quiet wait, while the run is paused.
 ## See before you type
 
 Typing and key presses go to whatever has keyboard focus, not to the app the model has in
-mind. So keyboard input runs only where the model saw or put the focus, and a commit
-(Return) ends the keyboard part of a turn.
+mind. So the loop holds at most one *expected focus* at a time, and a keyboard command runs
+only where it is.
 
-1. **The model is shown the focus.** Every turn's input carries one line
-   (`TurnInput.focus`, rendered `Keyboard focus: Claude, text area "Prompt"`): the app,
-   the role and the title of the element with keyboard focus when the turn's frame was
-   taken (Second Hand's own window says so). The action prompt says, in a fixed place,
-   that keys go to the focus and that after opening or switching an app the model should
-   end the turn and look again before typing.
-2. **Keys and typing go only where the model saw or put the focus.** Right before every
-   `type` (each streamed piece) and `key`, the loop looks up the focused element's app
-   (process) and window. It must be the app and window that had focus at the turn's
-   frame, or of an element the agent itself clicked (or dragged from) earlier in the
-   turn; moving between elements of one of those windows (Tab, Shift-Tab, the app's own
-   focus moves) keeps it. Without a window from Accessibility the app alone decides (the
-   frontmost app's pid when there is no element). Focus in Second Hand's own UI is waited
-   out for up to 500 ms and never accepted. Anything else (a launcher panel that opened,
-   another app in front, a new window or sheet) was not seen: the command does not run
-   (receipt `failed: not run: keyboard focus moved to <where>, which you have not seen;
-   look at the new frame first`), the rest of the turn is dropped (`failed: not run:
-   dropped because ...`), the screen settles, and the next turn starts from a fresh frame
-   whose focus line names the new place.
-3. **Return ends the keyboard part of a turn.** After a `key` with Return (alone or in a
-   chord) ran, no further `type` or `key` of that turn runs (receipt `failed: not run:
-   Return was pressed earlier in this turn, and what it did is not on the frame you planned
-   from; ...`, the rest of the turn dropped), because Return commits (launches, submits,
-   sends) and at that moment the focus often has not moved yet, so rule 2 cannot see it.
-   Pointer commands, waits and `done` may still follow it. A `key` with chords after
-   Return runs up to the Return. A line break in `type "a\nb"` is a Return: the text runs
-   up to and including the first line break, the rest does not, and the next turn is told
-   (a note). So multi-line text takes one turn per line; `key shift+return` is also a
-   Return here.
-4. **A blind `done` is not a result.** A `done` in a turn where input ran was written
-   before the model could see what that input did. It is always checked by the watcher
-   from a fresh frame, whatever `verifyDone` says (with `--verify-done never` too), and
-   never accepted unchecked: when the watcher gives no verdict, or already rejected
-   `maxDoneRejections` times, it is dropped with a note and the next turn, with a fresh
-   frame, may say `done` again. This was chosen over always dropping it: with the default
-   `verifyDone` the check costs no extra model call (it ran anyway), where dropping costs
-   one more actor turn.
-5. **Sending needs a yes.** The safety policy asks before a send (docs/brain.md, Safety).
+**The model is shown the focus.** Every turn's input carries one line (`TurnInput.focus`,
+rendered `Keyboard focus: Claude, text area "Prompt"`): the app, role and title of the
+element with keyboard focus when the turn's frame was taken (Second Hand's own window says
+so; `unknown` when nothing could be read). The action prompt says, in a fixed place, that
+typing goes where that line says; to type in a field, click it and type in the same turn;
+after a shortcut that opens a panel, a window or an app, stop and look; and if the line
+does not name the place meant, do not type but click the target or wait.
 
-Cost: the Spotlight flow "open Calculator and work out 17 times 23", written by the model
-as one chained turn, now takes three actor turns (`cmd+space`; the app's name and Return;
-the sum, Return and `done`) and the watcher's check of the last `done`, where it took one
-turn and typed the sum into the chat app that had focus.
+**A. One expected focus.** A keyboard command (`key`, `type`, and every streamed piece of a
+`type`) runs only if the focus read immediately before each of its posts is the expected
+focus. A `key` is posted chord by chord and a `type` in pieces (a run of characters, each
+Tab, each Return), each checked. With no expected focus no keyboard command runs until the
+next frame. A refused command gets the receipt `failed: Focus moved, so I looked again.`,
+the rest of the turn is dropped (`failed: not run: dropped because the focus moved, so I
+looked again`), the screen settles, and the next turn starts from a fresh frame whose
+focus line names the new place. The check runs in the loop right before the command goes
+to Hands; what it does not see is a change the app makes on its own in the moment between
+the read and the post.
+
+**B. A focus reading** (`TargetIdentity`, from the runtime's Accessibility lookups): the
+app (process id and bundle id), the window, the element (when there is one), the element's
+role and frame. For an app with no Accessibility element data the reading is the frontmost
+app and its front window from the window list, so the agent can type there, but only into
+the window seen in the frame. A reading without an app or a window is unknown, and unknown
+equals nothing, not even another unknown reading (`isUsableFocus`, `isSameFocus`). Two
+readings are the same focus when they have the same app and the same window, and, when the
+expected one names an element, the same element (`CFEqual`), or, because some apps rebuild
+their elements, an element with the same role and a frame within 2 points in that window.
+Second Hand's own UI is never the expected focus (focus there is waited out for up to
+`ownFocusWaitMs`, 500 ms).
+
+**C. How the expected focus is set.**
+- At the start of a turn: the reading taken with the frame the model plans from (the one in
+  its focus line); none if that reading is unknown.
+- A click: right before it, the loop reads the element under the click point. The next
+  keyboard command then waits, up to `clickFocusWaitMs` (500 ms) from the click, until the
+  focused element is that element or an ancestor or descendant of it (where ancestry cannot
+  be read: an element whose frame holds the click point), in the same app and window. Then
+  that is the expected focus; otherwise there is none. A click on something that takes no
+  focus (a Dock icon) leaves none. Pointer commands may go on meanwhile; they have their own
+  stale check.
+- A drag: none. A scroll, a wait or a pointer move: unchanged.
+
+**D. Keys fall into three classes.**
+1. In place, the expected focus stays: characters and space, Shift with characters, the
+   arrow keys (with any of Shift, Option, Command), Delete, Forward Delete, Home, End, Page
+   Up, Page Down, and exactly the shortcuts Command-A, -C, -X, -V, -Z, -B, -I, -U and
+   Command-Shift-Z. The next post is still read and compared (A).
+2. Tab and Shift-Tab: after the key the loop waits up to `keyFocusWaitMs` (150 ms) for the
+   focus to settle; if the new focus is in the same app and window, it becomes the expected
+   focus; otherwise there is none. A tab character in `type` is a Tab.
+3. Every other key (any other shortcut with Command or Control, function keys, Escape,
+   Return and its variants, Command-Space, Command-Tab, Command-N, Command-L, Command-F and
+   so on): afterwards there is no expected focus. So a shortcut that opens a panel, a
+   window or another app always ends the keyboard part of the turn, and the model types in
+   the next turn, after it has seen where the focus went. The loop never waits for a panel.
+
+**E. Return.** Return, keypad Enter (U+0003 in typed text) and every line terminator in
+`type` (`\n`, `\r`, `\r\n`, U+000B, U+000C, U+0085, U+2028, U+2029) are Return. Other
+control characters in `type` (below U+0020 except Tab, and U+007F) are never typed: the
+command is refused (`failed: not run: the text has a control character that Second Hand does
+not type`) and the turn dropped; with instant typing, the text streamed before the character
+may already be typed. After a Return the keyboard part of the turn ends (class 3), with one
+exception: when the focused element is a multi-line text area (role `AXTextArea`) of an app
+that is not on the messaging, mail or terminal lists, and `keyFocusWaitMs` (150 ms) after
+the Return the very same element still has focus, the expected focus stays, so the rest of a
+multi-line `type` (or later commands) goes on in a document. Shift-Return in a text area is a
+line break and follows the same rule.
+
+**Sending needs a yes.** The safety policy asks before a send (docs/brain.md, Safety).
+
+**A blind `done` is not a result.** A `done` in a turn where input ran was written before the
+model could see what that input did. It is always checked by the watcher from a fresh frame,
+whatever `verifyDone` says, and never accepted unchecked: when the watcher gives no verdict,
+or already rejected `maxDoneRejections` times, it is dropped with a note and the next turn,
+with a fresh frame, may say `done` again. (With the default `verifyDone` this costs no extra
+model call; dropping it would cost one more actor turn.)
+
+Cost, in actor turns, for a model that looks:
+
+| Flow | Turns |
+|---|---|
+| Spotlight, then the app, then type (panel focused 100 ms after cmd+space) | 4 (6 when the panel takes 1.5 s) |
+| Click a field, type, Return | 1 |
+| Click a field, select all, type the replacement | 1 |
+| A form filled with Tab | 1 |
+| Three lines into a document | 1 |
+
+The flows with a `done` after input add one watcher check.
 
 ## Held input
 
@@ -423,7 +469,10 @@ the frame the actor saw, and the watcher has not rejected a `done` since the las
 except for a `done` written in the same turn as input, which is always checked (see "See
 before you type"). After an answer in the app the next command, prompt or re-pressed key
 waits `answerHoldMs` (400 ms) from the answer; the last-moment check of a keyboard command
-waits up to `ownFocusWaitMs` (500 ms) for focus to leave Second Hand's own UI. An actor turn
+waits up to `ownFocusWaitMs` (500 ms) for focus to leave Second Hand's own UI. After a click
+the next keyboard command waits up to `clickFocusWaitMs` (500 ms) for the focus to arrive;
+after Tab, and after Return in a document, the loop reads the focus again within
+`keyFocusWaitMs` (150 ms). An actor turn
 whose stream sends nothing for 20 s after the request goes out (`firstByteTimeoutMs`;
 120 s, `localFirstByteTimeoutMs`, for a loopback server), or goes quiet for 30 s once it
 has started (`streamIdleTimeoutMs`), is cancelled; the provider's backoff is not counted;

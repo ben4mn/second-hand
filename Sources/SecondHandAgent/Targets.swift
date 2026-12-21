@@ -11,6 +11,8 @@ import SecondHandCore
 public struct TargetToken: Hashable, @unchecked Sendable {
     private let base: AnyHashable
     public init<H: Hashable>(_ base: H) { self.base = AnyHashable(base) }
+    /// The wrapped value, if it is a `T` (the runtime gets its elements back).
+    public func value<T>(as: T.Type) -> T? { base.base as? T }
 }
 
 /// What input at a point, or keyboard input, would reach now.
@@ -30,9 +32,17 @@ public struct TargetIdentity: Hashable, Sendable {
     public var appName: String?
     public var roleDescription: String?
     public var title: String?
+    /// The app's bundle id, the element's AX role (`AXTextArea`) and frame (screen points),
+    /// the text an empty field shows, and the window's title.
+    public var bundleID: String?
+    public var role: String?
+    public var frame: CGRect?
+    public var placeholder: String?
+    public var windowTitle: String?
 
     public init(pid: Int32? = nil, frontmostPID: Int32? = nil, element: TargetToken? = nil, window: TargetToken? = nil,
-                isOwnProcess: Bool = false, appName: String? = nil, roleDescription: String? = nil, title: String? = nil) {
+                isOwnProcess: Bool = false, appName: String? = nil, roleDescription: String? = nil, title: String? = nil,
+                bundleID: String? = nil, role: String? = nil, frame: CGRect? = nil, placeholder: String? = nil, windowTitle: String? = nil) {
         self.pid = pid
         self.frontmostPID = frontmostPID
         self.element = element
@@ -41,6 +51,28 @@ public struct TargetIdentity: Hashable, Sendable {
         self.appName = appName
         self.roleDescription = roleDescription
         self.title = title
+        self.bundleID = bundleID
+        self.role = role
+        self.frame = frame
+        self.placeholder = placeholder
+        self.windowTitle = windowTitle
+    }
+
+    /// A reading keyboard input may be held to: it names an app and a window, and it is not
+    /// Second Hand's own. Anything else is "unknown", which equals nothing.
+    public var isUsableFocus: Bool { !isOwnProcess && pid != nil && window != nil }
+
+    /// Rule B of "see before you type": `now` is the same focus as `self` (the expected one).
+    /// The same app and the same window, always; when `self` names an element, the same
+    /// element, or (some apps rebuild their elements) one with the same role and a frame
+    /// within 2 points, in that window. An unknown reading equals nothing, not even another
+    /// unknown one.
+    public func isSameFocus(as now: TargetIdentity?) -> Bool {
+        guard let now, isUsableFocus, now.isUsableFocus, pid == now.pid, window == now.window else { return false }
+        guard let e = element else { return true }
+        if let n = now.element, n == e { return true }
+        guard let r = role, r == now.role, let f = frame, let g = now.frame else { return false }
+        return abs(f.minX - g.minX) <= 2 && abs(f.minY - g.minY) <= 2 && abs(f.width - g.width) <= 2 && abs(f.height - g.height) <= 2
     }
 }
 
@@ -49,6 +81,13 @@ public protocol TargetIdentifying: Sendable {
     /// The element under `point` (screen points), or with nil the element with keyboard
     /// focus. Nil if nothing is known, not even the frontmost app.
     func identity(at point: CGPoint?) async -> TargetIdentity?
+    /// True if one element is the other or one of its ancestors; false if not; nil if that
+    /// cannot be read.
+    func related(_ a: TargetToken, _ b: TargetToken) async -> Bool?
+}
+
+extension TargetIdentifying {
+    public func related(_ a: TargetToken, _ b: TargetToken) async -> Bool? { nil }
 }
 
 /// What Hands' arbiter decided about an answer (`InterruptLatch.answered`).
@@ -101,32 +140,37 @@ struct PromptRecord: Sendable {
     func index(of p: CGPoint) -> Int? { points.firstIndex { hypot($0.x - p.x, $0.y - p.y) < 1 } }
 }
 
-/// Where keyboard input goes, as rule 2 of "see before you type" compares it: the app
-/// (process) and window of the focused element. Without an element (or a window), the
-/// app alone (the frontmost app's pid when there is no element).
-struct FocusKey: Equatable, Sendable {
-    var pid: Int32?
-    var window: TargetToken?
+/// Where this turn's keyboard input may go ("see before you type", rule A): at most one
+/// expected focus at any moment.
+enum ExpectedFocus: Sendable {
+    /// Keyboard input may go where this reading says (`TargetIdentity.isSameFocus`).
+    case reading(TargetIdentity)
+    /// The agent clicked `target` at `point`: the focus is expected there once it arrives
+    /// (within `clickFocusWaitMs` of `at`).
+    case afterClick(target: TargetIdentity?, point: CGPoint, at: MonotonicInstant)
+    /// No element identities (tests, the script runner): not checked.
+    case unchecked
+    /// None: no keyboard input until a new frame.
+    case none
+}
 
-    /// Nil for Second Hand's own UI, which keyboard input never goes to.
-    init?(_ t: TargetIdentity?) {
-        guard let t else { pid = nil; window = nil; return }
-        if t.isOwnProcess { return nil }
-        if t.element != nil {
-            pid = t.pid ?? t.frontmostPID
-            window = t.window
-        } else {
-            pid = t.frontmostPID
-            window = nil
-        }
-    }
+/// What a keyboard step does to the expected focus (rule D).
+enum KeyClass: Equatable, Sendable {
+    /// Characters, space, arrows, delete and the like, and cmd+a/c/x/v/z/b/i/u, cmd+shift+z.
+    case inPlace
+    /// Tab and Shift+Tab: the focus moves within the window.
+    case tab
+    /// Return (with Shift: a line break), keypad Enter and line terminators in typed text.
+    case returnKey(shift: Bool)
+    /// Anything else (a shortcut that may open a panel, a window or an app).
+    case other
+}
 
-    /// True if input may go to `now`, given that it may go here: the same app and window,
-    /// or the same app when either side has no window.
-    func admits(_ now: FocusKey) -> Bool {
-        if let w = window, let nw = now.window { return pid == now.pid && w == nw }
-        return pid == now.pid
-    }
+/// One post of a keyboard command, checked on its own: a chord of a `key`, or a piece of
+/// typed text (a run of characters, a Tab, or a Return).
+struct KeyboardStep: Sendable {
+    var command: Command
+    var kind: KeyClass
 }
 
 /// The target of a command check A refused, to notice the same refusal twice in a row.

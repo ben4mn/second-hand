@@ -63,7 +63,8 @@ struct BargeInTests {
         let loop = rig.loop
         async let outcome = loop.run(task: "click the button")
         #expect(await waitForListening(loop))
-        #expect(await rig.actor.interrupts >= 1, "the model's turn was cut")
+        // The state says "listening" a moment before the loop has cut the model's turn.
+        #expect(await eventually { await rig.actor.interrupts >= 1 }, "the model's turn was cut")
         #expect(await rig.hands.abortReasons.contains("user input"), "input released, as for a real takeover")
         #expect(await rig.actor.sent.count == 1, "no new turn while the user talks")
         await loop.userFinishedSpeaking(Utterance(text: "click the blue one instead"))

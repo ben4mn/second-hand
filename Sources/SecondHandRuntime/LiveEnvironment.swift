@@ -266,8 +266,17 @@ public struct LiveContext: ActionContextProvider, TargetIdentifying {
 
     public func identity(at point: CGPoint?) async -> TargetIdentity? {
         guard let t = await targets.target(at: point) else { return nil }
+        // The window by its Accessibility element, else by its number in the window list (the
+        // two never compare equal).
+        let window = t.window.map(TargetToken.init) ?? t.windowNumber.map(TargetToken.init)
         return TargetIdentity(pid: t.pid, frontmostPID: t.frontmostPID, element: t.element.map(TargetToken.init),
-                              window: t.window.map(TargetToken.init), isOwnProcess: t.isOwnProcess, appName: t.appName,
-                              roleDescription: t.roleDescription, title: t.title)
+                              window: window, isOwnProcess: t.isOwnProcess, appName: t.appName,
+                              roleDescription: t.roleDescription, title: t.title, bundleID: t.bundleID, role: t.role, frame: t.frame,
+                              placeholder: t.placeholder, windowTitle: t.windowTitle)
+    }
+
+    public func related(_ a: TargetToken, _ b: TargetToken) async -> Bool? {
+        guard let x = a.value(as: AXRef.self), let y = b.value(as: AXRef.self) else { return nil }
+        return await targets.related(x, y)
     }
 }

@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var hud = HUDController(model: model)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        AgentInputGuard.shared.install() // first: the agent never operates this app's own windows
         model.onHUDVisibility = { [weak self] visible in self?.hud.setVisible(visible) }
         model.onPromptAnswered = { [weak self] in self?.hud.relinquishFocus() }
         model.onTaskStarted = { [weak self] in self?.commandBar.hide() }

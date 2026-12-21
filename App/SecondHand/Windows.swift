@@ -27,6 +27,14 @@ final class FloatingPanel: NSPanel {
     override var canBecomeKey: Bool { focusable }
     override var canBecomeMain: Bool { false }
 
+    /// The agent's own events never reach the panel: no click, key or scroll it posted
+    /// can press a control here, focus the panel or type into it. (`AgentInputGuard`
+    /// drops them app-wide first; this is the second layer.)
+    override func sendEvent(_ event: NSEvent) {
+        if SyntheticInput.refuses(event.cgEvent) { return }
+        super.sendEvent(event)
+    }
+
     override func cancelOperation(_ sender: Any?) {
         onCancel?()
     }

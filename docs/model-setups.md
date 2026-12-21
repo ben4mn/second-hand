@@ -53,6 +53,11 @@ separate matter: see "Model ID sources".
 
 Preset field `weak` (optional bool): flagged as weak; graded at most C until measured.
 
+Preset field `baseURL` (optional string): the server this preset's OpenAI-compatible
+models talk to, `http` or `https` with a host. Bundled presets leave it unset; a preset in
+the user's override file may set it (see "Gateways with short-lived keys"). A preset never
+carries a key or a key command.
+
 Model ids live only in this data and in user settings, never in logic.
 
 ### Updating without a build
@@ -69,7 +74,7 @@ must say so (do not silently fall back).
 | Preset | Actor | Watcher / safety | Planner | Note |
 |---|---|---|---|---|
 | Anthropic Fast | `claude-sonnet-5-5` | `claude-haiku-5-5` | `claude-opus-5-5` | Default recommendation. |
-| Anthropic Instant | `claude-haiku-5-5` | `claude-haiku-5-5` | none | Untested: no task results yet, graded C ("untested"). |
+| Anthropic Instant | `claude-haiku-5-5` | `claude-haiku-5-5` | none | Untested: no task results yet, capped at C; the UI shows "not tested yet" and no letter. |
 | Gemini Live | `gemini-4-live` | `gemini-3.5-flash-lite` | (actor) | Live API only (`liveOnly`); needs the live session, not built yet. |
 | OpenAI | `gpt-6.1-terra` | `gpt-6-luna` | `gpt-6.3-astra` | |
 | Budget | `gemini-3.5-flash-lite` for every role | | | Flagged "may be slow or inaccurate". |
@@ -233,9 +238,98 @@ A result replaces the catalog estimate (hard rules still apply).
 - F also blocks starting a task until the user changes the setup or overrides
   explicitly.
 - All warnings listed under the grade; info notes in secondary text.
-- A "Run readiness check" button whenever the basis is "estimated" or the setup changed.
-- "untested" beside the grade whenever the actor was never measured and the preset has no task results.
+- A "Check this setup" button (the readiness check) whenever the basis is "estimated" or the setup changed.
+- No letter while nothing stands behind the grade (the actor was never measured, the
+  preset has no task results, and the catalog has no verified numbers): a dash, and
+  "Not tested yet. Check this setup to see its speed and accuracy." The C cap still
+  applies (`SetupReadiness.untested`); only the display differs.
 - Preset warnings (e.g. Budget's "may be slow or inaccurate") shown on the preset itself.
+
+## Gateways with short-lived keys
+
+Some OpenAI-compatible gateways issue keys that expire after a few hours, and give you a
+command-line tool that prints a fresh one. Two things make such a gateway work without
+pasting a key every day.
+
+### A setup with its own server address
+
+A preset in your override file
+(`~/Library/Application Support/SecondHand/model-catalog.json`) may name its server:
+
+```json
+{
+  "version": 1,
+  "models": [
+    {"provider": "openAICompatible", "modelID": "gateway/fast-model", "displayName": "Gateway Fast Model",
+     "vision": true, "liveVideo": false, "liveAudio": false, "streaming": true, "firstTokenMs": null,
+     "grounding": null, "recommendedRoles": ["actor"], "cost": "medium", "notes": "", "verified": false}
+  ],
+  "presets": [
+    {"id": "my-gateway", "name": "My Gateway",
+     "summary": "A fast model through my gateway acts; the other roles use the same model.",
+     "baseURL": "https://gateway.example.com/v1",
+     "setup": {"actor": {"provider": "openAICompatible", "modelID": "gateway/fast-model"}}}
+  ]
+}
+```
+
+The address a setup's OpenAI-compatible models use, highest first:
+
+1. `secondhand run --base-url` (CLI only);
+2. `SH_OPENAI_COMPAT_BASE_URL` (CLI only);
+3. the setup's own `baseURL`;
+4. the server address in the app's Settings;
+5. the local default, `http://localhost:11434/v1`.
+
+An address must be `http` or `https` with a host. One that is set but not valid stops the
+run with a message; it never falls through to another server. Switching between a local
+server and a gateway is then a matter of picking the setup: the global address is not used
+for a setup with its own. Settings shows the address a setup uses, with "Set by this setup"
+when it is the setup's own. The rule that a server on this Mac needs no key reads that same
+address.
+
+### A key from a command (the app)
+
+On the Setup tab's detail card (and in the welcome guide's step 3), under the server
+address, choose "Key from a command" instead of "Saved key" and type the command, for
+example:
+
+```sh
+my-gateway-cli token
+```
+
+Second Hand runs it on your Mac and uses what it prints as the key. Test runs it now and
+says "Got a key (N characters)" or what went wrong; it never shows or copies the key. The
+API Keys tab then says "Key comes from a command" for the OpenAI-compatible provider.
+
+- **Bound to one host.** The command is saved in the app's settings for the server host
+  (lowercased, with the port when the address has one) and is only ever run for that host,
+  so its key is only sent there. It never comes from a catalog file, a preset, a model,
+  the screen or the environment. The agent cannot reach the field: it is ordinary app UI,
+  and the app drops the agent's own input before any of its windows sees it.
+- **How it runs** (`CommandKeyResolver`, `ShellCommandRunner`): your login shell
+  (`$SHELL`, else `/bin/zsh`) with `-l -c <command>`, no input, at most 16 KB of output,
+  stopped after 10 s, never on the main thread. The key is stdout with the whitespace
+  around it removed.
+- **Refused output**: a non-zero exit status, nothing printed, or a space or line break
+  inside (not a key). The message may quote the first 200 characters of stderr (tools
+  print "not signed in" there); stdout is never shown, logged, audited or put in an error.
+  A GUI app has a short PATH: when the shell cannot find the command, the message says
+  "Use the full path to the command."
+- **Cached in memory for 5 minutes**, across tasks, so a task start does not wait on the
+  command each time. The cache is dropped when the command text or the host changes, and
+  when the server refuses the key (401 or 403). The result then reads "The server refused
+  the key from your command. Sign in again with your tool, then try again."
+- **Precedence**: an active command for the setup's host wins over the saved key and over
+  `SH_OPENAI_COMPAT_API_KEY`. Run's preflight and "Check this setup" use the same command
+  and the same cache.
+
+The CLI has no key commands: it takes the key from `SH_OPENAI_COMPAT_API_KEY` or the
+Keychain. With a short-lived key, pass a fresh one for each run:
+
+```sh
+SH_OPENAI_COMPAT_API_KEY="$(my-gateway-cli token)" secondhand run "open TextEdit and type hello" --setup my-gateway
+```
 
 ## Model ID sources
 

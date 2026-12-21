@@ -189,8 +189,11 @@ each tab scrolls.
 
 - **Setup**: one "Setup" pop-up (every setup with its grade, "(not tested yet)" when there
   is none) and a card with its summary, warning and the model per role ("No planner" when
-  it has none). For an OpenAI-compatible server the card has a Server group with the
-  address. Then the per-role model pop-ups ("Setup default: ..."), "Plan before acting"
+  it has none). For an OpenAI-compatible server the card has a Server group: the address
+  the setup uses ("Set by this setup" when the setup names its own, else the editable
+  address, checked when you press Return) and, for a server that needs a key, "Saved key"
+  or "Key from a command" with the command, a Test button and what Test found (see
+  docs/model-setups.md, "Gateways with short-lived keys"). Then the per-role model pop-ups ("Setup default: ..."), "Plan before acting"
   (`AppSettings.planFirst`, off by default; "Starts slower. Can help on long tasks.";
   disabled, with the reason, for a setup without a planner), and Readiness: the grade with
   what it rests on ("Tested: passed 20 of 20 real test tasks", "Measured on this Mac ...",
@@ -199,7 +202,8 @@ each tab scrolls.
   shows a dash, not a letter, and reads "Not tested yet. Check this setup to see its speed
   and accuracy."
 - **API Keys**: one row per provider, Keychain only, a key from the environment shown as
-  such.
+  such; "Key comes from a command" in place of the paste field while a key command is
+  active for the setup's server.
 - **General**: the shortcut recorder (with a notice when another app owns it); Voice
   (listen when the bar opens, run when I stop talking, plan while I talk, end-of-speech
   pause, and a status line such as "Needs macOS 26"; how to talk is shown only where voice
@@ -236,7 +240,8 @@ any of the app's windows sees it; the floating panels refuse such events a secon
 On first launch, four steps: Permissions; pick a setup (the list opens at the top, and
 scrolls to the saved setup only when it is not in the first screenful); connect it (named
 by what the setup needs, "Connect My Gateway" or "Add your Anthropic key": the server
-address when it uses an OpenAI-compatible server, and a key per provider it needs); try
+address when it uses an OpenAI-compatible server, a key per provider it needs, and for a
+server that needs a key the choice of a key from a command); try
 it ("open TextEdit and type hello", with "Check this setup" for a setup not tested yet,
 the reason when Run cannot start, and the shortcut or why it does not work).
 
@@ -300,7 +305,10 @@ secondhand permissions
 - `--setup` takes a preset id or name, or a JSON file holding a `ModelSetup`
   (`{"actor": {"provider": "anthropic", "modelID": "claude-sonnet-5-5"}}`) or a
   preset. `--base-url` (or `SH_OPENAI_COMPAT_BASE_URL`) points the
-  OpenAI-compatible provider at Ollama, LM Studio, vLLM or OpenRouter.
+  OpenAI-compatible provider at Ollama, LM Studio, vLLM or OpenRouter; without them a
+  preset's own `baseURL` is used, then `http://localhost:11434/v1`. An address that is
+  not valid ends the run with exit 64. The CLI has no key commands: pass a short-lived key
+  in `SH_OPENAI_COMPAT_API_KEY` (docs/model-setups.md, "Gateways with short-lived keys").
 - The binary loads the catalog from the `SecondHand_SecondHandProtocol.bundle`
   next to it: copy both when installing elsewhere (for example into the VM).
 - With the overlay on it runs an `NSApplication` loop (accessory policy, no Dock

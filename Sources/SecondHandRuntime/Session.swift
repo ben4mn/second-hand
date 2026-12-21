@@ -208,7 +208,10 @@ public actor Session {
         for (role, rs) in c.sessions where role != .actor { roles[role] = rs.session }
         // The real Hands has an interrupt latch: keep it watching while the user answers.
         let latch = (c.executor as? InputExecutor).map { input in
-            InterruptLatch(watch: { await input.watchForUserInput() }, clear: { await input.clearLatch() })
+            InterruptLatch(watch: { await input.watchForUserInput() },
+                           openWindow: { await input.openPreCommandWindow(ignoringInputBefore: $0) },
+                           inWindow: { await input.isInPreCommandWindow },
+                           waitForQuiet: { await input.waitForUserQuiet() })
         }
         let deps = AgentDependencies(frames: c.frames, executor: hands, overlay: ObservingOverlay(inner: c.overlay, emit: emit),
                                      model: actor.session, safety: c.safety, context: c.context, clock: c.clock,

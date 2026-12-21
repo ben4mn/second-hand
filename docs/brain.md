@@ -127,12 +127,14 @@ longer.
 The executor reports user input. The loop aborts the turn, interrupts the model,
 releases everything held (`abortAll`) and pauses; `resume(note:)` continues with an
 `userInterrupted` note. Escape twice stops the task, also while waiting for a
-confirmation or an answer. While the loop waits for the user Hands keeps watching. An
-answer given with the mouse or keyboard in the app's own UI (the HUD's Allow, Deny or
-answer field, or the CLI's terminal) clears the latch that input left, without stopping
-the watch, and the next command waits out the normal quiet period. A spoken or
-programmatic answer excuses nothing: input during the wait pauses the task. Input after
-any answer is a takeover, also before the next command starts.
+confirmation or an answer. While the loop waits for the user Hands keeps watching. A
+spoken or programmatic answer excuses nothing: input during the wait pauses the task. An
+answer given in the app's own UI (the HUD's Allow, Deny or answer field, or the CLI's
+terminal) clears the latch that input left and opens the pre-command window until the
+next command starts: input there only delays the next command, pointer movement changes
+nothing else, and a click, key press or scroll (after a 500 ms grace) drops what was
+planned and starts a fresh turn without pausing. Once the next command starts, any input
+is a takeover. The exact rule is in docs/agent-loop.md ("Answers and the user's input").
 
 ### Readiness gate
 

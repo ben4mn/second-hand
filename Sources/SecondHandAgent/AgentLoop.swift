@@ -319,6 +319,13 @@ public struct AgentSettings: Hashable, Sendable {
     /// The last-moment check of a keyboard command waits up to this long for keyboard focus
     /// to leave Second Hand's own UI (the HUD keeps it a moment after an answer).
     public var ownFocusWaitMs: Int = 500
+    /// After a click, how long the next keyboard command waits (from the click) for keyboard
+    /// focus to arrive at the clicked element; if it does not, that keyboard input waits for a
+    /// new frame.
+    public var clickFocusWaitMs: Int = 500
+    /// After Tab, how long the loop waits for the focus to settle; after Return in a
+    /// document's text area, how long before it checks the same element still has focus.
+    public var keyFocusWaitMs: Int = 150
     /// Identifies this run in the audit log.
     public var sessionID: String = UUID().uuidString
 
@@ -1085,11 +1092,11 @@ public actor AgentLoop {
         // Where keyboard input goes at this frame: shown to the model, and the first place its
         // keys and typing may go in this turn ("see before you type").
         var focusLine: String?
-        var allowedFocus: [FocusKey] = []
+        var expected = ExpectedFocus.unchecked
         if let targets = dependencies.targets {
-            let focus = await untilStopped { await targets.identity(at: nil) } ?? nil
+            let focus = await focusOutsideUs(targets)
             focusLine = Self.focusLine(focus)
-            if let k = FocusKey(focus) { allowedFocus.append(k) }
+            expected = focus.map { $0.isUsableFocus ? .reading($0) : .none } ?? .none
         }
         let input = TurnInput(userText: pendingUserText, frames: [sent.frame], receipts: pendingReceipts, notes: pendingNotes, focus: focusLine)
 
@@ -1139,7 +1146,7 @@ public actor AgentLoop {
         let (items, itemSink) = AsyncStream<TurnItem>.makeStream()
         let state = TurnState(number: number, sentFrame: sent.frame, items: itemSink)
         state.promptRecord = carriedRecord // a question's, if the screen did not settle after its answer
-        state.allowedFocus = allowedFocus
+        state.expectedFocus = expected
         carriedRecord = nil
         turn = state
         if let kind = unhandledInterrupt { // arrived while sending
@@ -1409,7 +1416,14 @@ public actor AgentLoop {
         // Check A's reference: a prompt earlier in this turn (or a question's, carried over).
         var reference = c.textAlreadyStreamed ? nil : t.promptRecord
         var alwaysCheck = reference != nil
-        var verdict = dependencies.safety.review(reviewed, context: context)
+        var focusFacts: FocusFacts?
+        if Self.hasReturn(c.command), let targets = dependencies.targets {
+            // The send rule looks at the focused box's placeholder and its window's title too.
+            let f = await untilStopped { await targets.identity(at: nil) } ?? nil
+            focusFacts = f.map { FocusFacts(bundleID: $0.bundleID, role: $0.role, title: $0.title, placeholder: $0.placeholder, windowTitle: $0.windowTitle) }
+            if t.abort != nil { return }
+        }
+        var verdict = dependencies.safety.review(reviewed, context: context, focus: focusFacts)
         if case .confirm(let reason) = verdict, !(t.approvedSeqs.contains(c.seq)) {
             // What is reviewed now is what an approval (by the safety model or the user) is for.
             let reviewedNow = await takeRecord(points: points, reviewed: context)
@@ -1472,46 +1486,47 @@ public actor AgentLoop {
             if stopRequested || t.abort != nil { return }
         }
 
-        // See before you type: keys and typing go only where the model saw or put the focus,
-        // and nothing more is typed in a turn after Return.
-        var run = c
-        var cutAtReturn = false
-        var clicked: FocusKey?
+        // See before you type (docs/agent-loop.md): keys and typing go only to the one expected
+        // focus, read right before each post.
+        var steps: [KeyboardStep]?
+        var clicked: TargetIdentity?
         if Self.isTyping(c.command), !c.textAlreadyStreamed {
-            if t.keyboardClosed {
-                await refuseUnseen(c, why: "Return was pressed earlier in this turn, and what it did is not on the frame you planned from",
-                                   verdict: verdict, context: context, turn: t)
+            guard let s = Self.keyboardSteps(c.command) else {
+                await refuseUnseen(c, reason: "not run: the text has a control character that Second Hand does not type",
+                                   why: "a command had a control character", verdict: verdict, context: context, turn: t)
                 return
             }
-            if let targets = dependencies.targets {
-                let now = await focusOutsideUs(targets)
-                if stopRequested || t.abort != nil { return }
-                guard let key = FocusKey(now), t.allowedFocus.contains(where: { $0.admits(key) }) else {
-                    await refuseUnseen(c, why: "keyboard focus moved to \(Self.focusLine(now)), which you have not seen",
-                                       verdict: verdict, context: context, turn: t)
-                    return
-                }
-            }
-            if let (cut, rest) = Self.upToReturn(c.command) {
-                run = ParsedCommand(seq: c.seq, frame: c.frame, sourceLine: c.sourceLine, command: cut)
-                cutAtReturn = rest
-            }
-        } else if let targets = dependencies.targets, Self.isClick(c.command), let p = points.first {
-            clicked = FocusKey(await untilStopped { await targets.identity(at: p) } ?? nil) // where the click puts the focus
+            steps = s
+        } else if let targets = dependencies.targets, case .click(let at, _, _) = c.command, at != nil, let p = points.first {
+            clicked = await untilStopped { await targets.identity(at: p) } ?? nil // where the click should put the focus
             if stopRequested || t.abort != nil { return }
         }
 
         // Execute.
         await dependencies.overlay.showIntent(c, mapper: mapper)
         if t.abort != nil || stopRequested { return } // stopped or interrupted while drawing
+        if steps != nil, await !focusIsExpected(t) {
+            if stopRequested || t.abort != nil { return }
+            await refuseUnseen(c, reason: Self.focusMoved, why: Self.lookedAgain, verdict: verdict, context: context, turn: t)
+            return
+        }
         t.frameBeforeLastInput = dependencies.frames.latest()?.id ?? frameID
         if t.frameBeforeFirstInput == nil { t.frameBeforeFirstInput = t.frameBeforeLastInput }
-        var receipt = await execute(run, mapper: mapper)
-        if Self.pressesReturn(run.command), receipt.outcome == .ok || Self.mayHaveReleased(receipt.outcome) {
-            t.keyboardClosed = true // Return committed something; the next keys wait for a new frame
-        }
-        if cutAtReturn {
-            pendingNotes.append(.text("Command #\(c.seq) ran up to its first return (or line break); the rest of it did not run, because nothing more is typed in a turn after return. Look at the new frame, then go on."))
+        var receipt = if let steps { await runKeyboard(c, steps: steps, mapper: mapper, turn: t) } else { await execute(c, mapper: mapper) }
+        switch c.command {
+        case .click(let at, _, _):
+            // The next keyboard command waits for the focus to arrive where this clicked (rule C).
+            if dependencies.targets == nil {
+                t.expectedFocus = .unchecked
+            } else if receipt.outcome == .ok, at != nil, let p = points.first {
+                t.expectedFocus = .afterClick(target: clicked, point: p, at: receipt.finishedAt)
+            } else {
+                t.expectedFocus = .none
+            }
+        case .drag:
+            t.expectedFocus = .none
+        default:
+            break
         }
         if receipt.outcome != .ok, let latch = dependencies.latch, await latch.windowActed() == true {
             // Hands refused it because the person acted: the loop takes the re-plan path.
@@ -1523,7 +1538,6 @@ public actor AgentLoop {
         if receipt.outcome == .ok {
             noteHeld(c, mapper: mapper)
             doneRejectedSinceInput = false // input really went out
-            if let clicked { t.allowedFocus.append(clicked) }
             if let last = lastChangedRefusal, last.matches(RefusedTarget(verb: c.command.keyword, point: points.first), radius: settings.staleRadiusPoints) {
                 lastChangedRefusal = nil // what was refused went through in the end
             }
@@ -1599,37 +1613,190 @@ public actor AgentLoop {
         }
     }
 
-    /// A chord with Return, alone or with modifiers.
-    static func isReturn(_ chord: KeyChord) -> Bool { chord.key == .named(.return) }
+    /// The receipt of a keyboard command that would go somewhere other than the expected focus.
+    static let focusMoved = "Focus moved, so I looked again."
+    static let lookedAgain = "the focus moved, so I looked again"
 
-    /// The line breaks `type` presses as Return.
-    static func isLineBreak(_ c: Character) -> Bool { c == "\n" || c == "\r" || c == "\r\n" }
-
-    /// True if the command presses Return: a chord with Return, or a line break in typed text.
-    static func pressesReturn(_ command: Command) -> Bool {
+    /// True if the command presses Return: a chord with Return, or a Return in typed text.
+    static func hasReturn(_ command: Command) -> Bool {
         switch command {
-        case .key(let chords): chords.contains(where: isReturn)
-        case .type(let t), .typeDelta(let t): t.contains(where: isLineBreak)
+        case .key(let chords): chords.contains { $0.key == .named(.return) }
+        case .type(let t), .typeDelta(let t): t.contains(where: TypedText.isReturn)
         default: false
         }
     }
 
-    /// The part of a keyboard command up to and including its first Return (a chord with
-    /// Return, or a line break in typed text), and whether anything came after it. Nil if
-    /// the command has no Return before its end.
-    static func upToReturn(_ command: Command) -> (Command, Bool)? {
+    /// What a chord does to the expected focus (rule D).
+    static func keyClass(_ chord: KeyChord) -> KeyClass {
+        let m = chord.modifiers
+        switch chord.key {
+        case .character(let ch):
+            if m.isEmpty || m == .shift { return .inPlace }
+            if m == .cmd, "acxvzbiu".contains(ch) { return .inPlace }
+            if m == [.cmd, .shift], ch == "z" { return .inPlace }
+            return .other
+        case .named(let n):
+            switch n {
+            case .space: return m.isEmpty ? .inPlace : .other
+            case .left, .right, .up, .down: return m.subtracting([.shift, .opt, .cmd]).isEmpty ? .inPlace : .other
+            case .delete, .forwardDelete, .home, .end, .pageUp, .pageDown: return m.isEmpty ? .inPlace : .other
+            case .tab: return m.isEmpty || m == .shift ? .tab : .other
+            case .return: return m.isEmpty ? .returnKey(shift: false) : m == .shift ? .returnKey(shift: true) : .other
+            default: return .other
+            }
+        }
+    }
+
+    /// A keyboard command as the posts it is checked by: each chord of a `key`; typed text in
+    /// runs of characters, with each Tab and each Return (line terminators and keypad Enter,
+    /// `TypedText.isReturn`, posted as Return) on its own. Nil if the text has another control
+    /// character, which is never typed.
+    static func keyboardSteps(_ command: Command) -> [KeyboardStep]? {
         switch command {
         case .key(let chords):
-            guard let i = chords.firstIndex(where: isReturn), i < chords.count - 1 else { return nil }
-            return (.key(Array(chords[...i])), true)
-        case .type(let t), .typeDelta(let t):
-            guard let i = t.firstIndex(where: isLineBreak), t.index(after: i) < t.endIndex else { return nil }
-            let head = String(t[...i])
-            if case .type = command { return (.type(head), true) }
-            return (.typeDelta(head), true)
+            return chords.map { KeyboardStep(command: .key([$0]), kind: keyClass($0)) }
+        case .type(let text), .typeDelta(let text):
+            if text.contains(where: TypedText.isForbiddenControl) { return nil }
+            let streamed: Bool = if case .typeDelta = command { true } else { false }
+            func wrap(_ s: String) -> Command { streamed ? .typeDelta(s) : .type(s) }
+            var steps: [KeyboardStep] = []
+            var run = ""
+            func flush() {
+                if !run.isEmpty { steps.append(KeyboardStep(command: wrap(run), kind: .inPlace)) }
+                run = ""
+            }
+            for ch in text {
+                if TypedText.isReturn(ch) {
+                    flush()
+                    steps.append(KeyboardStep(command: wrap("\n"), kind: .returnKey(shift: false)))
+                } else if ch == "\t" {
+                    flush()
+                    steps.append(KeyboardStep(command: wrap("\t"), kind: .tab))
+                } else {
+                    run.append(ch)
+                }
+            }
+            flush()
+            return steps
         default:
             return nil
         }
+    }
+
+    /// Rule A: true if keyboard input may be posted now, by the focus read now. After a click
+    /// this waits (up to `clickFocusWaitMs` from the click) for the focus to arrive there.
+    private func focusIsExpected(_ t: TurnState) async -> Bool {
+        switch t.expectedFocus {
+        case .unchecked:
+            return true
+        case .none:
+            return false
+        case .reading(let expected):
+            guard let targets = dependencies.targets else { return true }
+            return expected.isSameFocus(as: await focusOutsideUs(targets))
+        case .afterClick(let target, let point, let at):
+            guard let targets = dependencies.targets else { return true }
+            t.expectedFocus = await focusAfterClick(target, point: point, since: at, targets)
+            if case .reading = t.expectedFocus { return true } // just read: that is where it is
+            return false
+        }
+    }
+
+    /// Rule C: the focus once it arrived at the clicked element (the same element, an ancestor
+    /// or descendant of it, or where that cannot be read an element whose frame holds the click
+    /// point), in the same app and window; `.none` if it did not within `clickFocusWaitMs`.
+    private func focusAfterClick(_ target: TargetIdentity?, point: CGPoint, since: MonotonicInstant, _ targets: any TargetIdentifying) async -> ExpectedFocus {
+        guard let target, target.isUsableFocus else { return .none }
+        let deadline = since.nanoseconds &+ UInt64(max(0, settings.clickFocusWaitMs)) * 1_000_000
+        while !stopRequested {
+            if let found = await untilStopped({ await targets.identity(at: nil) }), let now = found, now.isUsableFocus,
+               now.pid == target.pid, now.window == target.window {
+                guard let te = target.element else { return .reading(now) } // an app without element data: its window
+                if let ne = now.element {
+                    if ne == te { return .reading(now) }
+                    switch await targets.related(ne, te) {
+                    case true?: return .reading(now)
+                    case nil: if now.frame?.contains(point) == true { return .reading(now) }
+                    case false?: break
+                    }
+                }
+            }
+            if clock.now().nanoseconds >= deadline { return .none }
+            await pause(ms: 25)
+        }
+        return .none
+    }
+
+    /// Posts a keyboard command step by step: each step after the first only if the focus read
+    /// right before it is still the expected one (rule A), and the expected focus follows each
+    /// step (rules D and E). One receipt for the command; when a step finds the focus moved,
+    /// the rest of the command and of the turn do not run.
+    private func runKeyboard(_ c: ParsedCommand, steps: [KeyboardStep], mapper: CoordinateMapper, turn t: TurnState) async -> Receipt {
+        let start = clock.now()
+        var finished = start
+        for (i, step) in steps.enumerated() {
+            if i > 0, await !focusIsExpected(t) || stopRequested || t.abort != nil {
+                if t.abort == nil, !stopRequested { await abortTurn(.unseen(Self.lookedAgain)) }
+                return Receipt(seq: c.seq, outcome: .failed(reason: Self.focusMoved), startedAt: start, finishedAt: clock.now())
+            }
+            let r = await execute(ParsedCommand(seq: c.seq, frame: c.frame, sourceLine: c.sourceLine, command: step.command), mapper: mapper)
+            finished = r.finishedAt
+            guard r.outcome == .ok else {
+                if step.kind != .inPlace { t.expectedFocus = .none } // it may have been posted
+                return Receipt(seq: c.seq, outcome: r.outcome, startedAt: start, finishedAt: r.finishedAt)
+            }
+            await afterKeyboard(step.kind, turn: t)
+        }
+        return Receipt(seq: c.seq, outcome: .ok, startedAt: start, finishedAt: finished)
+    }
+
+    /// Rules D and E: what a posted keyboard step does to the expected focus.
+    private func afterKeyboard(_ kind: KeyClass, turn t: TurnState) async {
+        switch kind {
+        case .inPlace:
+            return
+        case .tab:
+            guard case .reading(let before) = t.expectedFocus, let targets = dependencies.targets else {
+                if case .unchecked = t.expectedFocus { return }
+                t.expectedFocus = .none
+                return
+            }
+            let now = await settledFocus(targets)
+            if let now, now.isUsableFocus, now.pid == before.pid, now.window == before.window {
+                t.expectedFocus = .reading(now)
+            } else {
+                t.expectedFocus = .none
+            }
+        case .returnKey:
+            // Return commits, except as a line break in a document's text area that keeps focus.
+            let lists = (dependencies.safety as? DefaultSafetyPolicy) ?? DefaultSafetyPolicy()
+            if case .reading(let before) = t.expectedFocus, let targets = dependencies.targets, before.role == "AXTextArea",
+               let bundle = before.bundleID, !lists.isMessagingOrTerminal(bundle), let element = before.element {
+                await pause(ms: settings.keyFocusWaitMs)
+                let now = await untilStopped { await targets.identity(at: nil) } ?? nil
+                if let now, now.element == element, now.pid == before.pid, now.window == before.window {
+                    t.expectedFocus = .reading(now)
+                    return
+                }
+            }
+            t.expectedFocus = .none
+        case .other:
+            t.expectedFocus = .none
+        }
+    }
+
+    /// The focus after it settled: two reads 30 ms apart agree, or `keyFocusWaitMs` passed.
+    private func settledFocus(_ targets: any TargetIdentifying) async -> TargetIdentity? {
+        let start = clock.now()
+        var last: TargetIdentity?
+        while !stopRequested {
+            await pause(ms: 30)
+            let now = await untilStopped { await targets.identity(at: nil) } ?? nil
+            if let last, let now, last.isSameFocus(as: now) { return now }
+            last = now
+            if clock.now().seconds(since: start) * 1000 >= Double(settings.keyFocusWaitMs) { return now }
+        }
+        return last
     }
 
     /// The focus line of a turn (`TurnInput.focus`).
@@ -1645,8 +1812,8 @@ public actor AgentLoop {
 
     /// A keyboard command that would go somewhere the model has not seen: it does not run,
     /// the rest of the turn is dropped, and the next turn starts from a settled frame.
-    private func refuseUnseen(_ c: ParsedCommand, why: String, verdict: SafetyVerdict?, context: ActionContext, turn t: TurnState) async {
-        await refuse(c, .failed(reason: "not run: \(why); look at the new frame first"), verdict: verdict, context: context, turn: t)
+    private func refuseUnseen(_ c: ParsedCommand, reason: String, why: String, verdict: SafetyVerdict?, context: ActionContext, turn t: TurnState) async {
+        await refuse(c, .failed(reason: reason), verdict: verdict, context: context, turn: t)
         await abortTurn(.unseen(why))
     }
 
@@ -2613,11 +2780,8 @@ private final class TurnState {
     var settledAfterLastInput = true
     /// Check A's reference once a prompt was raised in this turn (or a question's, carried over).
     var promptRecord: PromptRecord?
-    /// Where this turn's keys and typing may go: the focus at its frame, and where the
-    /// agent's own clicks in it put the focus (`FocusKey.admits`).
-    var allowedFocus: [FocusKey] = []
-    /// Return was pressed in this turn: no more keys or typing until a new frame.
-    var keyboardClosed = false
+    /// Where this turn's keys and typing may go: one expected focus ("see before you type").
+    var expectedFocus = ExpectedFocus.unchecked
     /// Set by the reader once the model's `turnFinished` arrived (no interrupt needed then).
     let modelFinished = Flag()
 

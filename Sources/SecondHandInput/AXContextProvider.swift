@@ -46,9 +46,20 @@ public struct AXTarget: Hashable, Sendable {
     public var appName: String?
     public var roleDescription: String?
     public var title: String?
+    /// The window from the window list (its number) when Accessibility names none: the
+    /// window under the point, or the app's front window.
+    public var windowNumber: Int?
+    public var bundleID: String?
+    /// The element's AX role (`AXTextArea`) and its frame in screen points.
+    public var role: String?
+    public var frame: CGRect?
+    /// The text an empty field shows, and the window's title (for the send rule).
+    public var placeholder: String?
+    public var windowTitle: String?
 
     public init(pid: Int32? = nil, frontmostPID: Int32? = nil, element: AXRef? = nil, window: AXRef? = nil, isOwnProcess: Bool = false,
-                appName: String? = nil, roleDescription: String? = nil, title: String? = nil) {
+                appName: String? = nil, roleDescription: String? = nil, title: String? = nil, windowNumber: Int? = nil,
+                bundleID: String? = nil, role: String? = nil, frame: CGRect? = nil, placeholder: String? = nil, windowTitle: String? = nil) {
         self.pid = pid
         self.frontmostPID = frontmostPID
         self.element = element
@@ -57,6 +68,12 @@ public struct AXTarget: Hashable, Sendable {
         self.appName = appName
         self.roleDescription = roleDescription
         self.title = title
+        self.windowNumber = windowNumber
+        self.bundleID = bundleID
+        self.role = role
+        self.frame = frame
+        self.placeholder = placeholder
+        self.windowTitle = windowTitle
     }
 }
 
@@ -68,11 +85,14 @@ public protocol AXBackend: Sendable {
     func focusedElement() -> AXElementInfo?
     /// The element under `point` (nil: the one with keyboard focus) by identity. Nil if unknown.
     func target(at point: CGPoint?) -> AXTarget?
+    /// True if one element is the other or one of its ancestors; nil if that cannot be read.
+    func related(_ a: AXRef, _ b: AXRef) -> Bool?
 }
 
 extension AXBackend {
     public func focusedElement() -> AXElementInfo? { nil }
     public func target(at point: CGPoint?) -> AXTarget? { nil }
+    public func related(_ a: AXRef, _ b: AXRef) -> Bool? { nil }
 }
 
 /// Looks up `AXTarget`s (the agent's last-moment check, through the runtime).
@@ -80,6 +100,7 @@ public struct AXTargetLookup: Sendable {
     public let backend: any AXBackend
     public init(backend: any AXBackend = SystemAXBackend()) { self.backend = backend }
     public func target(at point: CGPoint?) async -> AXTarget? { backend.target(at: point) }
+    public func related(_ a: AXRef, _ b: AXRef) async -> Bool? { backend.related(a, b) }
 }
 
 /// Fills `ActionContext` from the Accessibility API: the frontmost app's bundle id
@@ -149,6 +170,7 @@ public struct SystemAXBackend: AXBackend {
     public func target(at point: CGPoint?) -> AXTarget? {
         let front = NSWorkspace.shared.frontmostApplication
         let frontmost = front?.processIdentifier
+        let own = ProcessInfo.processInfo.processIdentifier
         let found: AXUIElement?
         if let point {
             let system = AXUIElementCreateSystemWide()
@@ -158,15 +180,80 @@ public struct SystemAXBackend: AXBackend {
         } else {
             found = focused()
         }
-        guard let element = found else { return frontmost.map { AXTarget(frontmostPID: $0, appName: front?.localizedName) } }
+        guard let element = found else {
+            // No element data: the app and its window from the window list.
+            if let point, let w = Self.listedWindow(at: point) {
+                let app = NSRunningApplication(processIdentifier: w.pid)
+                return AXTarget(pid: w.pid, frontmostPID: frontmost, isOwnProcess: w.pid == own, appName: app?.localizedName,
+                                windowNumber: w.number, bundleID: app?.bundleIdentifier)
+            }
+            guard let fp = frontmost else { return nil }
+            return AXTarget(pid: fp, frontmostPID: fp, isOwnProcess: fp == own, appName: front?.localizedName,
+                            windowNumber: Self.frontWindowNumber(of: fp), bundleID: front?.bundleIdentifier)
+        }
         AXUIElementSetMessagingTimeout(element, timeout)
         var pid: pid_t = 0
         let owner: Int32? = AXUIElementGetPid(element, &pid) == .success ? pid : nil
-        let app = owner.flatMap { NSRunningApplication(processIdentifier: $0)?.localizedName } ?? front?.localizedName
+        let running = owner.flatMap { NSRunningApplication(processIdentifier: $0) }
+        let app = running?.localizedName ?? front?.localizedName
         let title = string(element, kAXTitleAttribute).flatMap { $0.isEmpty ? nil : $0 } ?? string(element, kAXDescriptionAttribute)
-        return AXTarget(pid: owner, frontmostPID: frontmost, element: AXRef(element), window: self.element(element, kAXWindowAttribute).map(AXRef.init),
-                        isOwnProcess: owner == ProcessInfo.processInfo.processIdentifier, appName: app,
-                        roleDescription: string(element, kAXRoleDescriptionAttribute), title: title.map { String($0.prefix(80)) })
+        let window = self.element(element, kAXWindowAttribute)
+        return AXTarget(pid: owner, frontmostPID: frontmost, element: AXRef(element), window: window.map(AXRef.init),
+                        isOwnProcess: owner == own, appName: app,
+                        roleDescription: string(element, kAXRoleDescriptionAttribute), title: title.map { String($0.prefix(80)) },
+                        windowNumber: window == nil ? owner.flatMap(Self.frontWindowNumber) : nil,
+                        bundleID: running?.bundleIdentifier ?? (owner == frontmost ? front?.bundleIdentifier : nil),
+                        role: string(element, kAXRoleAttribute), frame: frame(element),
+                        placeholder: string(element, "AXPlaceholderValue").map { String($0.prefix(80)) },
+                        windowTitle: window.flatMap { string($0, kAXTitleAttribute) }.map { String($0.prefix(80)) })
+    }
+
+    public func related(_ a: AXRef, _ b: AXRef) -> Bool? {
+        guard let up = ancestors(a.element), let down = ancestors(b.element) else { return nil }
+        return up.contains { CFEqual($0, b.element) } || down.contains { CFEqual($0, a.element) }
+    }
+
+    /// The element and its ancestors up to its app; nil if the chain breaks before the app.
+    private func ancestors(_ e: AXUIElement) -> [AXUIElement]? {
+        var out = [e]
+        var current = e
+        for _ in 0..<40 {
+            guard let parent = element(current, kAXParentAttribute) else {
+                return string(current, kAXRoleAttribute) == (kAXApplicationRole as String) ? out : nil
+            }
+            out.append(parent)
+            current = parent
+        }
+        return nil
+    }
+
+    private func frame(_ e: AXUIElement) -> CGRect? {
+        var pos: CFTypeRef?, size: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(e, kAXPositionAttribute as CFString, &pos) == .success,
+              AXUIElementCopyAttributeValue(e, kAXSizeAttribute as CFString, &size) == .success,
+              let pos, let size, CFGetTypeID(pos) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
+        var p = CGPoint.zero, s = CGSize.zero
+        // swiftlint:disable force_cast (checked by type id)
+        guard AXValueGetValue(pos as! AXValue, .cgPoint, &p), AXValueGetValue(size as! AXValue, .cgSize, &s) else { return nil }
+        // swiftlint:enable force_cast
+        return CGRect(origin: p, size: s)
+    }
+
+    /// On-screen, normal-layer windows front to back: owner pid, number, bounds.
+    private static func listedWindows() -> [(pid: Int32, number: Int, bounds: CGRect)] {
+        guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return [] }
+        return info.compactMap { w in
+            guard (w[kCGWindowLayer as String] as? Int) == 0, let pid = w[kCGWindowOwnerPID as String] as? Int32,
+                  let number = w[kCGWindowNumber as String] as? Int,
+                  let b = w[kCGWindowBounds as String] as? [String: Any], let rect = CGRect(dictionaryRepresentation: b as CFDictionary) else { return nil }
+            return (pid, number, rect)
+        }
+    }
+
+    static func frontWindowNumber(of pid: Int32) -> Int? { listedWindows().first { $0.pid == pid }?.number }
+
+    static func listedWindow(at point: CGPoint) -> (pid: Int32, number: Int)? {
+        listedWindows().first { $0.bounds.contains(point) }.map { ($0.pid, $0.number) }
     }
 
     private func focused() -> AXUIElement? {

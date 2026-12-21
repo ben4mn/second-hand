@@ -240,3 +240,68 @@ private func typing(_ t: String) -> ParsedCommand { ParsedCommand(seq: 1, frame:
     let ctx = ActionContext(frontmostBundleID: "com.example.chat", targetAXRole: "AXTextField")
     #expect(policy.review(key([KeyChord([], .named(.return))]), context: ctx) == .confirm(reason: "This would send what is typed in Example Chat."))
 }
+
+// MARK: - Review 4, item F: the send rule's breadth
+
+@Test func appFamiliesCoverOtherBuildsAndWebApps() {
+    let table: [(listed: String, bundle: String, covered: Bool)] = [
+        ("com.google.Chrome", "com.google.Chrome", true),
+        ("com.google.Chrome", "com.google.Chrome.canary", true),
+        ("com.google.Chrome", "com.google.Chrome.beta", true),
+        ("com.google.Chrome", "com.google.Chrome.dev", true),
+        ("com.google.Chrome", "com.google.Chrome.app.kjgfgldnnfoeklkmfkjfagphfepbbdan", true),
+        ("com.hnc.Discord", "com.hnc.DiscordPTB", true),
+        ("com.hnc.Discord", "com.hnc.DiscordCanary", true),
+        ("org.mozilla.firefox", "org.mozilla.firefoxdeveloperedition", true),
+        ("com.apple.Safari", "com.apple.SafariTechnologyPreview", true),
+        ("com.microsoft.teams", "com.microsoft.teams2", false), // listed on its own
+        ("com.google.Chrome", "com.google.Chromex", false),
+        ("com.apple.mail", "com.apple.mailbox", false),
+        ("com.tinyspeck.slackmacgap", "com.tinyspeck.slackmacgap", true),
+    ]
+    for row in table {
+        #expect(AppFamily.covers(row.listed, row.bundle) == row.covered, "\(row.listed) covers \(row.bundle)")
+    }
+    #expect(AppFamily.lookup("com.microsoft.teams2", in: DefaultSafetyPolicy.defaultMessagingApps) == "Microsoft Teams", "both generations")
+    #expect(AppFamily.lookup("com.microsoft.teams", in: DefaultSafetyPolicy.defaultMessagingApps) == "Microsoft Teams")
+}
+
+@Test func theSendRuleCoversBoxesOfAnyRoleAndBrowserBoxesByTheirWords() {
+    let policy = DefaultSafetyPolicy()
+    let ret = key([KeyChord([], .named(.return))]), cmdRet = key([KeyChord(.cmd, .named(.return))])
+    let send = { (app: String) in SafetyVerdict.confirm(reason: "This would send what is typed in \(app).") }
+    // A listed app's box that reports role AXGroup, and an unknown role.
+    let discordPTB = ActionContext(frontmostBundleID: "com.hnc.DiscordPTB", targetAXRole: "AXGroup")
+    #expect(policy.review(ret, context: discordPTB) == send("Discord"))
+    #expect(policy.review(ret, context: ActionContext(frontmostBundleID: "com.tinyspeck.slackmacgap")) == send("Slack"))
+    // Browsers: Command+Return in anything that takes text.
+    let canaryBox = ActionContext(frontmostBundleID: "com.google.Chrome.canary", targetAXRole: "AXGroup")
+    #expect(policy.review(cmdRet, context: canaryBox) == send("Chrome"))
+    let pwa = ActionContext(frontmostBundleID: "com.google.Chrome.app.abcdef", targetAXRole: "AXTextField")
+    #expect(policy.review(cmdRet, context: pwa) == send("Chrome"), "a web app of the browser")
+    // Plain Return: a multi-line box that says what it is, by description, placeholder or window title.
+    let post = ActionContext(frontmostBundleID: "com.google.Chrome", targetAXRole: "AXTextArea", targetAXDescription: "Post text")
+    #expect(policy.review(ret, context: post) == send("Chrome"))
+    let placeholder = FocusFacts(bundleID: "com.google.Chrome", role: "AXGroup", placeholder: "Write a reply")
+    #expect(policy.review(ret, context: ActionContext(frontmostBundleID: "com.google.Chrome"), focus: placeholder) == send("Chrome"))
+    let window = FocusFacts(bundleID: "com.google.Chrome", role: "AXTextArea", windowTitle: "general (Channel) - Slack")
+    #expect(policy.review(ret, context: ActionContext(frontmostBundleID: "com.google.Chrome"), focus: window) == send("Chrome"), "a messaging product in the window title")
+    let search = FocusFacts(bundleID: "com.google.Chrome", role: "AXTextField", placeholder: "Search or type a message")
+    #expect(policy.review(ret, context: ActionContext(frontmostBundleID: "com.google.Chrome"), focus: search) == .allow, "a single-line field")
+    let doc = FocusFacts(bundleID: "com.google.Chrome", role: "AXTextArea", windowTitle: "Untitled document")
+    #expect(policy.review(ret, context: ActionContext(frontmostBundleID: "com.google.Chrome"), focus: doc) == .allow)
+    // The focused element's own app counts, not only the one in front.
+    let panel = FocusFacts(bundleID: "com.tinyspeck.slackmacgap", role: "AXTextArea")
+    #expect(policy.review(ret, context: ActionContext(frontmostBundleID: "com.apple.finder"), focus: panel) == send("Slack"))
+    // A line terminator other than \n, and keypad Enter's U+0003, in typed text.
+    let slack = ActionContext(frontmostBundleID: "com.tinyspeck.slackmacgap", targetAXRole: "AXTextArea")
+    #expect(policy.review(typing("hi\u{2028}"), context: slack) == send("Slack"))
+    #expect(policy.review(typing("hi\u{03}"), context: slack) == send("Slack"))
+}
+
+@Test func messagingMailAndTerminalAppsAreKnown() {
+    let policy = DefaultSafetyPolicy()
+    #expect(policy.isMessagingOrTerminal("com.apple.mail") && policy.isMessagingOrTerminal("com.googlecode.iterm2"))
+    #expect(policy.isMessagingOrTerminal("com.hnc.DiscordCanary"))
+    #expect(!policy.isMessagingOrTerminal("com.apple.TextEdit"))
+}

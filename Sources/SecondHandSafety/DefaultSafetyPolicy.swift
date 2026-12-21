@@ -13,9 +13,11 @@ import SecondHandCore
 ///   typing text that looks like a credential.
 /// - Asks for confirmation before a send: Return (alone or with Command, Control or
 ///   Option, not Shift alone), or typed text with a line break, while keyboard focus is
-///   in a text field or text area of a messaging or mail app (`messagingApps`), or of a
-///   browser (`webMessagingApps`) when the field's title or description says message,
-///   chat, compose, reply or comment.
+///   on an element that takes text in a messaging or mail app (`messagingApps`, matched as
+///   app families: `AppFamily`), whatever its role. In a browser (`webMessagingApps`):
+///   Command+Return (and Control or Option) in any element that takes text; plain Return
+///   in a multi-line one whose title, description, placeholder or window title has a word
+///   of `webMessagingWords` or the name of a listed messaging app.
 /// - Everything else is allowed. `release` is always allowed (letting go is safe).
 public struct DefaultSafetyPolicy: SafetyPolicy {
     /// Apps the agent never operates.
@@ -32,6 +34,8 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
     /// says so (`webMessagingWords`).
     public var webMessagingApps: [String: String]
     public var webMessagingWords: [String]
+    /// Terminal apps (bundle id: name). Return there runs a command.
+    public var terminalApps: [String: String]
 
     public init(blockedBundleIDs: Set<String> = DefaultSafetyPolicy.defaultBlockedBundleIDs,
                 settingsBundleIDs: Set<String> = ["com.apple.systempreferences", "com.apple.Settings", "com.apple.settings.PrivacySecurity.extension"],
@@ -39,7 +43,8 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
                 riskyWords: RiskyWordMatcher = RiskyWordMatcher(),
                 messagingApps: [String: String] = DefaultSafetyPolicy.defaultMessagingApps,
                 webMessagingApps: [String: String] = DefaultSafetyPolicy.defaultWebMessagingApps,
-                webMessagingWords: [String] = DefaultSafetyPolicy.defaultWebMessagingWords) {
+                webMessagingWords: [String] = DefaultSafetyPolicy.defaultWebMessagingWords,
+                terminalApps: [String: String] = DefaultSafetyPolicy.defaultTerminalApps) {
         self.blockedBundleIDs = blockedBundleIDs
         self.settingsBundleIDs = settingsBundleIDs
         self.protectedSettingsWords = protectedSettingsWords
@@ -47,6 +52,20 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
         self.messagingApps = messagingApps
         self.webMessagingApps = webMessagingApps
         self.webMessagingWords = webMessagingWords
+        self.terminalApps = terminalApps
+    }
+
+    /// Terminals (bundle id: name).
+    public static let defaultTerminalApps: [String: String] = [
+        "com.apple.Terminal": "Terminal", "com.googlecode.iterm2": "iTerm2", "dev.warp.Warp-Stable": "Warp", "dev.warp.Warp": "Warp",
+        "com.mitchellh.ghostty": "Ghostty", "net.kovidgoyal.kitty": "kitty", "org.alacritty": "Alacritty", "io.alacritty": "Alacritty",
+        "com.github.wez.wezterm": "WezTerm",
+    ]
+
+    /// True if `bundleID` is a messaging, mail or terminal app (or of one's family): there
+    /// Return commits (sends, runs) even in a multi-line box.
+    public func isMessagingOrTerminal(_ bundleID: String) -> Bool {
+        AppFamily.lookup(bundleID, in: messagingApps) != nil || AppFamily.lookup(bundleID, in: terminalApps) != nil
     }
 
     /// Messaging and mail apps (bundle id: name).
@@ -74,11 +93,23 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
         "com.operasoftware.Opera": "Opera", "com.vivaldi.Vivaldi": "Vivaldi",
     ]
 
-    /// Words in a browser field's title or description that mark a message box.
-    public static let defaultWebMessagingWords = ["message", "chat", "compose", "reply", "comment"]
+    /// Words in a browser box's title, description, placeholder or window title that mark a
+    /// message box.
+    public static let defaultWebMessagingWords = ["message", "chat", "reply", "comment", "post", "tweet", "send", "compose", "write", "say"]
 
-    /// AX roles of fields that take typed text.
-    static let textRoles: Set<String> = ["AXTextArea", "AXTextField", "AXComboBox"]
+    /// AX roles of elements that never take typed text. Any other role, and an unknown one,
+    /// counts as taking text (the safe side).
+    static let nonTextRoles: Set<String> = [
+        "AXButton", "AXCheckBox", "AXRadioButton", "AXSwitch", "AXToggle", "AXLink", "AXMenuItem", "AXMenuBarItem", "AXMenuButton",
+        "AXPopUpButton", "AXRow", "AXCell", "AXImage", "AXStaticText", "AXSlider", "AXTab", "AXTabGroup", "AXDisclosureTriangle",
+        "AXList", "AXOutline", "AXTable", "AXScrollBar", "AXToolbar", "AXDockItem", "AXIncrementor", "AXColorWell",
+    ]
+    /// AX roles of single-line text fields.
+    static let singleLineRoles: Set<String> = ["AXTextField", "AXSearchField", "AXComboBox", "AXSecureTextField"]
+
+    public func review(_ command: ParsedCommand, context: ActionContext) -> SafetyVerdict {
+        review(command, context: context, focus: nil)
+    }
 
     public static let defaultBlockedBundleIDs: Set<String> = [
         "com.apple.keychainaccess", "com.apple.Passwords",
@@ -93,7 +124,7 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
         "Full Disk Access", "Automation", "Developer Tools", "Passwords", "Login Items", "FileVault", "Lockdown",
     ]
 
-    public func review(_ command: ParsedCommand, context: ActionContext) -> SafetyVerdict {
+    public func review(_ command: ParsedCommand, context: ActionContext, focus: FocusFacts?) -> SafetyVerdict {
         let cmd = command.command
         guard cmd.isInput else { return .allow }
         if case .release = cmd { return .allow }
@@ -112,7 +143,7 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
         case .type(let text), .typeDelta(let text):
             if isSecureField(context) { return .block(reason: "Second Hand never types into password fields") }
             if CredentialDetector.looksLikeCredential(text) { return .confirm(reason: "The text looks like a password or key") }
-            if text.contains(where: { $0 == "\n" || $0 == "\r" || $0 == "\r\n" }), let app = messagingApp(context) {
+            if text.contains(where: TypedText.isReturn), let app = sendsIn(context, focus: focus, modified: false) {
                 return .confirm(reason: "This would send what is typed in \(app).")
             }
             return .allow
@@ -120,7 +151,7 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
             if isSecureField(context), chords.contains(where: { $0.modifiers.subtracting(.shift).isEmpty && !Self.isActivation($0.key) }) {
                 return .block(reason: "Second Hand never types into password fields")
             }
-            if chords.contains(where: Self.isSend), let app = messagingApp(context) {
+            if let app = chords.lazy.compactMap({ c in Self.sendKind(c).flatMap { self.sendsIn(context, focus: focus, modified: $0) } }).first {
                 return .confirm(reason: "This would send what is typed in \(app).")
             }
             if chords.contains(where: { Self.isActivation($0.key) }), let risk = risky(context) { return risk }
@@ -158,23 +189,29 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
         }
     }
 
-    /// A chord that sends in a message box: Return alone or with Command, Control or Option
-    /// (Shift+Return starts a new line in most of them).
-    static func isSend(_ chord: KeyChord) -> Bool {
-        chord.key == .named(.return) && chord.modifiers != .shift
+    /// A chord that sends in a message box: Return alone (false) or with Command, Control or
+    /// Option (true). Nil for anything else, and for Shift+Return (a new line in most).
+    static func sendKind(_ chord: KeyChord) -> Bool? {
+        guard chord.key == .named(.return), chord.modifiers != .shift else { return nil }
+        return !chord.modifiers.subtracting(.shift).isEmpty
     }
 
-    /// The name of the messaging app whose text field has keyboard focus, if any. A field
-    /// whose role is not known counts (the safe side); a browser counts only when the
-    /// field's title or description says message, chat, compose, reply or comment.
-    func messagingApp(_ context: ActionContext) -> String? {
-        guard let bundle = context.frontmostBundleID else { return nil }
-        let isText = context.targetAXRole.map { Self.textRoles.contains($0) || $0.localizedCaseInsensitiveContains("text") } ?? true
-        guard isText else { return nil }
-        if let app = messagingApps[bundle] { return app }
-        guard let app = webMessagingApps[bundle] else { return nil }
-        let words = [context.targetAXTitle, context.targetAXDescription].compactMap { $0 }
-        return words.contains { w in webMessagingWords.contains { w.localizedCaseInsensitiveContains($0) } } ? app : nil
+    /// The name of the app a Return would send in, if any (`modified`: with Command, Control
+    /// or Option). The element with focus must take text; in a listed messaging or mail app
+    /// that is enough. In a browser a modified Return always counts; a plain one only in a
+    /// multi-line box whose title, description, placeholder or window title says so.
+    func sendsIn(_ context: ActionContext, focus: FocusFacts?, modified: Bool) -> String? {
+        guard let bundle = focus?.bundleID ?? context.frontmostBundleID else { return nil }
+        let role = focus?.role ?? context.targetAXRole
+        guard role.map({ !Self.nonTextRoles.contains($0) }) ?? true else { return nil }
+        if let app = AppFamily.lookup(bundle, in: messagingApps) { return app }
+        guard let browser = AppFamily.lookup(bundle, in: webMessagingApps) else { return nil }
+        if modified { return browser }
+        guard role.map({ !Self.singleLineRoles.contains($0) }) ?? true else { return nil }
+        let texts = [focus?.title ?? context.targetAXTitle, focus?.description ?? context.targetAXDescription,
+                     focus?.placeholder, focus?.windowTitle].compactMap { $0 }
+        let words = webMessagingWords + Array(Set(messagingApps.values))
+        return texts.contains { t in words.contains { t.localizedCaseInsensitiveContains($0) } } ? browser : nil
     }
 
     func isSecureField(_ context: ActionContext) -> Bool {

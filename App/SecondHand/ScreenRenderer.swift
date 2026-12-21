@@ -232,9 +232,15 @@ private enum Fixtures {
     static func catalog(shown: Int) -> ModelCatalog {
         var cat = RuntimeCatalog.withExtras((try? ModelCatalog.bundled()) ?? ModelCatalog())
         let actor = cat.presets.first { $0.id == "anthropic-fast" }?.setup ?? ModelSetup(actor: ModelChoice(provider: .anthropic, modelID: "x"))
+        // The user preset runs on its own gateway model, so the role labels it shows are truthful.
+        let gateway = ModelChoice(provider: .openAICompatible, modelID: "gateway/fast-model")
+        cat = cat.merging(ModelCatalog(models: [
+            CatalogModel(provider: .openAICompatible, modelID: gateway.modelID, displayName: "Gateway Fast Model", vision: true,
+                         firstTokenMs: 700, grounding: .B),
+        ]))
         var extra = [CatalogPreset(id: userPresetID, name: "My Gateway Fast",
                                    summary: "A fast model through my own OpenAI-compatible gateway acts; the other roles use the same model. Needs the gateway's base URL and its token.",
-                                   setup: actor)]
+                                   setup: ModelSetup(actor: gateway))]
         let runnable = cat.presets.filter { RuntimeCatalog.isRunnable($0, catalog: cat) }.count + 1
         for i in 0..<max(0, shown - runnable) {
             extra.append(CatalogPreset(id: "test-\(i)", name: "Test preset \(i + 1)",

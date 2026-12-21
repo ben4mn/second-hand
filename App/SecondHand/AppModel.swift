@@ -180,6 +180,8 @@ final class AppModel {
     var setupName: String { snapshot.name }
     /// The preset row shown as selected (the saved one, or the one really used).
     var selectedPresetID: String? { snapshot.preset?.id }
+    /// The Settings card for the chosen preset.
+    var presetDetail: PresetDetail? { snapshot.presetDetail }
     /// "Screen is sent to Anthropic while a task runs" or "Screen stays on this Mac".
     var screenLine: String { snapshot.screenLine }
 

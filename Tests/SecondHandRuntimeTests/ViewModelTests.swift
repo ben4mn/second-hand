@@ -346,3 +346,44 @@ func setupCheckerGradesFromMeasurements() async throws {
     #expect(options.count == 34)
     #expect(options.filter(\.runnable).count == 33)
 }
+
+@Test func presetPopUpItemsCarryTheGrade() {
+    let options = SetupPicker.presets(TestCatalog.catalog)
+    #expect(options.first { $0.id == "fast" }?.menuTitle == "Fast One (A)")
+    #expect(options.first { $0.id == "slow" }?.menuTitle == "Slow (C)")
+    let untested = PresetOption(id: "x", name: "New", summary: "", warning: nil, grade: .C, untested: true, runnable: true)
+    #expect(untested.menuTitle == "New (C, untested)")
+}
+
+@Test func thePresetCardSaysWhatEachRoleUses() throws {
+    let cat = TestCatalog.catalog.merging(ModelCatalog(presets: [
+        CatalogPreset(id: "split", name: "Split", summary: "A long summary that is shown in full on the card.",
+                      setup: ModelSetup(actor: TestCatalog.fast, planner: TestCatalog.slow, watcher: TestCatalog.blind),
+                      warning: "Mind the planner."),
+    ]))
+    let card = try #require(PresetDetail(presetID: "split", catalog: cat))
+    #expect(card.name == "Split" && card.summary == "A long summary that is shown in full on the card.")
+    #expect(card.warning == "Mind the planner.")
+    #expect(card.roles.map(\.role) == ["Actor", "Planner", "Watcher", "Safety"])
+    #expect(card.roles.map(\.model) == ["Fast", "Slow", "Blind", "Same as actor (Fast)"])
+    let plain = try #require(PresetDetail(presetID: "fast", catalog: cat))
+    #expect(plain.roles.map(\.model) == ["Fast", "No planner", "Same as actor (Fast)", "Same as actor (Fast)"])
+    #expect(PresetDetail(presetID: "gone", catalog: cat) == nil)
+}
+
+@Test func roleLabelsFollowTheChosenPreset() {
+    let cat = TestCatalog.catalog
+    for (preset, actor) in [("fast", "Fast"), ("slow", "Slow"), ("blind", "Blind")] {
+        let setup = AppSettings(presetID: preset).setup(catalog: cat)
+        #expect(SetupPicker.fallbackLabel(for: .actor, setup: setup, catalog: cat) == actor)
+        #expect(SetupPicker.fallbackLabel(for: .watcher, setup: setup, catalog: cat) == "Same as actor (\(actor))")
+    }
+}
+
+@Test func anUnsetPlannerReadsAsNoPlanner() {
+    // A setup without a planner runs no planner (LiveEnvironment.roleSessions skips it);
+    // the planner never falls back to the actor.
+    #expect(SetupPicker.fallbackLabel(for: .planner, setup: TestCatalog.fastSetup, catalog: TestCatalog.catalog) == "No planner")
+    let planned = ModelSetup(actor: TestCatalog.fast, planner: TestCatalog.slow)
+    #expect(SetupPicker.fallbackLabel(for: .planner, setup: planned, catalog: TestCatalog.catalog) == "Slow")
+}

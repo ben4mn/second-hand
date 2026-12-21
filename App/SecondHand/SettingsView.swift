@@ -47,25 +47,16 @@ struct SetupPane: View {
     var body: some View {
         Form {
             Section {
-                // Its own scroll area: with many presets the sections below stay close,
-                // and the saved preset is scrolled into view.
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 10) {
-                            ForEach(model.presetOptions) { p in
-                                PresetRow(option: p, selected: p.id == model.selectedPresetID) {
-                                    model.update { $0.selectPreset(p.id) }
-                                }
-                                .id(p.id)
-                            }
-                        }
-                        .padding(.vertical, 4)
+                // One pop-up, not a list: any number of presets fits, and the page
+                // keeps a single scroll area.
+                Picker("Preset", selection: Binding(get: { model.selectedPresetID ?? "" },
+                                                    set: { id in model.update { $0.selectPreset(id) } })) {
+                    ForEach(model.presetOptions.filter(\.runnable)) { p in
+                        Text(p.menuTitle).tag(p.id)
                     }
-                    .frame(minHeight: 120, maxHeight: 260)
-                    .onAppear {
-                        guard let id = model.selectedPresetID else { return }
-                        DispatchQueue.main.async { proxy.scrollTo(id, anchor: .center) }
-                    }
+                }
+                if let card = model.presetDetail {
+                    PresetCard(card: card)
                 }
             } header: {
                 Text("Model setup")
@@ -144,38 +135,37 @@ struct SetupPane: View {
     }
 }
 
-private struct PresetRow: View {
-    let option: PresetOption
-    let selected: Bool
-    let select: () -> Void
+/// The chosen preset in full: name, grade, summary, any warning, and each role's model.
+private struct PresetCard: View {
+    let card: PresetDetail
 
     var body: some View {
-        Button(action: select) {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
-                    .foregroundStyle(selected ? Color.accentColor : .secondary)
-                    .font(.body)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(option.name).font(.body.weight(.medium))
-                        GradeBadge(grade: option.grade, untested: option.untested)
-                        if !option.runnable {
-                            Text("Coming later").font(.caption2).padding(.horizontal, 5).padding(.vertical, 1)
-                                .background(.quaternary, in: Capsule())
-                        }
-                    }
-                    Text(option.summary).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    if let w = option.warning {
-                        Label(w, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(card.name).font(.body.weight(.medium))
+                GradeBadge(grade: card.grade, untested: card.untested)
+            }
+            Text(card.summary)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let w = card.warning {
+                Label(w, systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 3) {
+                ForEach(card.roles, id: \.role) { r in
+                    GridRow {
+                        Text(r.role).foregroundStyle(.secondary)
+                        Text(r.model)
                     }
                 }
-                Spacer()
             }
-            .contentShape(Rectangle())
+            .font(.caption)
         }
-        .buttonStyle(.plain)
-        .disabled(!option.runnable)
-        .opacity(option.runnable ? 1 : 0.55)
+        .padding(.vertical, 2)
     }
 }
 

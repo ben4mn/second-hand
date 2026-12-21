@@ -14,6 +14,8 @@ public struct SetupSnapshot: Hashable, Sendable {
     /// Where the screen goes while a task runs (`ScreenDestination`).
     public let screenLine: String
     public let usesCompatibleProvider: Bool
+    /// The Settings card for the chosen preset.
+    public let presetDetail: PresetDetail?
 
     public init(settings: AppSettings, catalog: ModelCatalog) {
         let setup = settings.setup(catalog: catalog)
@@ -29,6 +31,7 @@ public struct SetupSnapshot: Hashable, Sendable {
         screenLine = ScreenDestination.line(for: setup, compatibleBaseURL: settings.compatibleBaseURL,
                                             planWhileTalking: settings.voice.planWhileTalking)
         usesCompatibleProvider = setup.distinctChoices.contains { $0.provider == .openAICompatible }
+        presetDetail = PresetDetail(presetID: preset?.id, catalog: catalog)
     }
 
     /// True if going from `old` to `new` changes anything the snapshot reads: the preset,

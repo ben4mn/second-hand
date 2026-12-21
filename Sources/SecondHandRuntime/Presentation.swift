@@ -83,6 +83,51 @@ public struct PresetOption: Hashable, Sendable, Identifiable {
     public var runnable: Bool
 }
 
+extension PresetOption {
+    /// An item of the Settings preset pop-up: "Anthropic Fast (A)", "OpenAI (C, untested)".
+    public var menuTitle: String {
+        "\(name) (\(grade.rawValue)\(untested ? ", untested" : ""))"
+    }
+}
+
+/// The card under the Settings preset pop-up: everything about the chosen preset.
+public struct PresetDetail: Hashable, Sendable {
+    public struct Role: Hashable, Sendable {
+        public var role: String
+        public var model: String
+    }
+
+    public var name: String
+    public var summary: String
+    public var warning: String?
+    public var grade: ReadinessGrade
+    public var untested: Bool
+    /// Actor, planner, watcher and safety, with the model each uses.
+    public var roles: [Role]
+
+    public init?(presetID: String?, catalog: ModelCatalog) {
+        guard let id = presetID, let p = catalog.preset(id: id) else { return nil }
+        let graded = SetupGrader.grade(preset: p, catalog: catalog)
+        name = p.name
+        summary = p.summary
+        warning = p.warning
+        grade = graded.grade
+        untested = graded.untested
+        func title(_ c: ModelChoice) -> String { catalog.model(c)?.displayName ?? c.modelID }
+        let actor = title(p.setup.actor)
+        roles = ModelRole.allCases.map { role in
+            let model: String
+            switch (role, p.setup.explicitChoice(for: role)) {
+            case (.actor, _): model = actor
+            case (.planner, nil): model = "No planner"
+            case (_, nil): model = "Same as actor (\(actor))"
+            case (_, let c?): model = title(c)
+            }
+            return Role(role: role.rawValue.capitalized, model: model)
+        }
+    }
+}
+
 /// One entry of a per-role model menu.
 public struct ModelOption: Hashable, Sendable, Identifiable {
     public var choice: ModelChoice
@@ -130,7 +175,9 @@ public enum SetupPicker {
     }
 
     /// "Same as actor" / "Preset default" text for an unset role.
+    /// An unset planner means no planner (none runs); other unset roles use the actor.
     public static func fallbackLabel(for role: ModelRole, setup: ModelSetup, catalog: ModelCatalog) -> String {
+        if role == .planner, setup.planner == nil { return "No planner" }
         let c = setup.choice(for: role)
         let name = catalog.model(c)?.displayName ?? c.modelID
         return setup.explicitChoice(for: role) == nil && role != .actor ? "Same as actor (\(name))" : name

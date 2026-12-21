@@ -212,7 +212,8 @@ public actor Session {
         // The live context also names elements by identity, for the last-moment check.
         let deps = AgentDependencies(frames: c.frames, executor: hands, overlay: ObservingOverlay(inner: c.overlay, emit: emit),
                                      model: actor.session, safety: c.safety, context: c.context, clock: c.clock,
-                                     roles: roles, audit: c.audit, latch: latch, targets: c.context as? any TargetIdentifying)
+                                     roles: roles, audit: c.audit, latch: latch, targets: c.context as? any TargetIdentifying,
+                                     launcher: c.context as? any AppLauncher)
         let loop = AgentLoop(dependencies: deps, settings: options.agent)
         self.loop = loop
         latency = loop.latency

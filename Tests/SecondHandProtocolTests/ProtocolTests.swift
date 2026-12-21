@@ -92,6 +92,9 @@ let grammarCases: [GrammarCase] = [
     .init(line: "box 1,2,3,4", expected: .box(ActionRect(x: 1, y: 2, width: 3, height: 4))),
     .init(line: "label 5,6 \"Save\"", expected: .label(p(5, 6), text: "Save")),
     .init(line: "clear", expected: .clear),
+    .init(line: "open-app \"Calculator\"", expected: .openApp("Calculator")),
+    .init(line: "open-app \"Visual Studio Code\"", expected: .openApp("Visual Studio Code")),
+    .init(line: "open-app \"com.apple.calculator\"", expected: .openApp("com.apple.calculator")),
     // Tolerance
     .init(line: "  CLICK 1,2  ", expected: .click(at: p(1, 2), button: .left, count: 1)),
     .init(line: "- click 1,2", expected: .click(at: p(1, 2), button: .left, count: 1)),
@@ -120,6 +123,12 @@ func grammar(_ c: GrammarCase) {
     ("circle 1,2,-3", .invalidArguments),
     ("click 99999999999,1", .invalidArguments),
     ("clear now", .invalidArguments),
+    ("open-app Calculator", .invalidArguments),
+    ("open-app \"Calculator\" now", .invalidArguments),
+    ("open-app \"Calculator\" 10,10", .invalidArguments),
+    ("open-app", .invalidArguments),
+    ("open-app \"\"", .invalidArguments),
+    ("open-app \"  \"", .invalidArguments),
     ("I will now click the button.", .notACommand),
     ("Done.", .notACommand),
 ])
@@ -204,6 +213,17 @@ func invalidLines(_ line: String, _ kind: ParseIssue.Kind) {
     #expect(!end[1].textAlreadyStreamed)
 }
 
+/// `open-app` runs only once its line is complete.
+@Test func openAppWaitsForItsWholeLine() {
+    var parser = ActionStreamParser()
+    #expect(parser.feed("open-app \"Calcu").isEmpty)
+    #expect(parser.feed("lator\"").isEmpty, "the line is not complete yet")
+    #expect(parser.feed(" \n").map(\.command) == [.openApp("Calculator")])
+    var strict = ActionStreamParser()
+    #expect(strict.feed("open-app \"Calculator\" and then type\n").isEmpty)
+    #expect(strict.takeIssues().map(\.kind) == [.invalidArguments])
+}
+
 @Test func instantTypingOff() {
     var parser = ActionStreamParser(options: .init(instantTyping: false))
     #expect(parser.feed("type \"hel").isEmpty)
@@ -244,7 +264,7 @@ func randomKey(_ rng: inout SplitMix64) -> Key {
 }
 
 func randomCommand(_ rng: inout SplitMix64) -> Command {
-    switch Int.random(in: 0..<22, using: &rng) {
+    switch Int.random(in: 0..<23, using: &rng) {
     case 0: return .frame(FrameID(UInt64.random(in: 0...1_000_000, using: &rng)))
     case 1: return .move(to: randomPoint(&rng), speed: [nil, .instant, .fast, .smooth].randomElement(using: &rng)!)
     case 2: return .click(at: Bool.random(using: &rng) ? randomPoint(&rng) : nil, button: MouseButton.allCases.randomElement(using: &rng)!, count: Int.random(in: 1...3, using: &rng))
@@ -269,6 +289,7 @@ func randomCommand(_ rng: inout SplitMix64) -> Command {
     case 18: return .box(ActionRect(x: Int.random(in: 0...2000, using: &rng), y: Int.random(in: 0...2000, using: &rng), width: Int.random(in: 0...900, using: &rng), height: Int.random(in: 0...900, using: &rng)))
     case 19: return .label(randomPoint(&rng), text: randomString(&rng))
     case 20: return .clear
+    case 21: return .openApp("App " + randomString(&rng))
     default: return .type(String(repeating: "long text ", count: Int.random(in: 1...30, using: &rng)))
     }
 }

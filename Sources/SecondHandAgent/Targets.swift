@@ -187,3 +187,35 @@ struct RefusedTarget: Sendable {
         }
     }
 }
+
+/// An installed app that `open-app` can open.
+public struct LaunchableApp: Hashable, Sendable {
+    /// The name people see (the display name).
+    public var name: String
+    public var bundleID: String?
+    /// Where it is installed.
+    public var path: String?
+    public var isRunning: Bool
+    /// Second Hand itself.
+    public var isOwn: Bool
+
+    public init(name: String, bundleID: String? = nil, path: String? = nil, isRunning: Bool = false, isOwn: Bool = false) {
+        self.name = name
+        self.bundleID = bundleID
+        self.path = path
+        self.isRunning = isRunning
+        self.isOwn = isOwn
+    }
+}
+
+/// Starts apps for `open-app` (the runtime wires the workspace).
+public protocol AppLauncher: Sendable {
+    /// The installed apps whose display name or bundle name is `name` (ignoring case), or
+    /// whose bundle id is `name`, best first: running ones, then in the order of the standard
+    /// application folders. No near matches, no paths, no URLs.
+    func apps(named name: String) async -> [LaunchableApp]
+    /// Starts the app, or brings it to the front if it runs. False if that failed at once.
+    func open(_ app: LaunchableApp) async -> Bool
+    /// True while the app is the frontmost one and has a window on screen.
+    func isInFront(_ app: LaunchableApp) async -> Bool
+}

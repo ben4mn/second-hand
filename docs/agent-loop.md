@@ -70,6 +70,7 @@ model.events:
                   focus (see "See before you type") ─► else not run, rest of the turn dropped
         overlay.showIntent(cmd); executor.execute(cmd, mapper) ─► Receipt         [command→executed]
      .timing:  wait ─► sleep (capped);  wait-change ─► frames.waitForSettle(after: latest)  [action→settle]
+     .app:     open-app ─► launcher: resolve, safety, the person's input, open, wait until in front
      .overlay: overlay.draw(cmd, mapper)
      .user:    say ─► UI/TTS; ask/confirm ─► waitingForUser; done ─► remember done
   .textDelta ─► UI only;  .speech ─► audio out
@@ -339,6 +340,7 @@ Cost, in actor turns, for a model that looks:
 
 | Flow | Turns |
 |---|---|
+| Open an app with `open-app`, then type | 2 |
 | Spotlight, then the app, then type (panel focused 100 ms after cmd+space) | 4 (6 when the panel takes 1.5 s) |
 | Click a field, type, Return | 1 |
 | Click a field, select all, type the replacement | 1 |
@@ -346,6 +348,41 @@ Cost, in actor turns, for a model that looks:
 | Three lines into a document | 1 |
 
 The flows with a `done` after input add one watcher check.
+
+## Opening apps (`open-app`)
+
+`open-app "Name"` starts the named app, or brings it to the front if it runs. It uses no
+pointer and no keyboard; the loop runs it through `AppLauncher` (the runtime wires the
+workspace: `AppOpener`).
+
+- **The name.** An exact match, ignoring case, on an installed app's display name or bundle
+  name, or an exact bundle id. Installed means in the standard application folders (the
+  system's own apps and utilities, `/Applications` and its utilities, the person's own
+  `~/Applications`, the system's core services), or running, or known to LaunchServices by
+  that bundle id. No near matches, no file paths, no URLs, no documents. Of several apps
+  with the name, a running one comes first, then the folders' order; the note says which
+  one was opened. No match: it does not run, receipt `failed: No app named X is
+  installed.`, so the model can find another way.
+- **Safety.** Protected apps (`blockedBundleIDs`, the person's own additions included) and
+  Second Hand itself are refused like other protected targets: `blocked: <bundle id> is
+  protected; Second Hand does not operate it`. Nothing else needs a confirmation; it is not
+  a send and not a keyboard command. There is no stale check: nothing on the screen is its
+  target.
+- **The person's input.** It is a command like any other. It never runs while a prompt is
+  open. In the window after an answer it waits out the hold and the quiet periods and then
+  begins in the arbiter's locked step, so an action by the person re-plans. Otherwise Hands
+  watches from before it starts: input before or during the wait is a takeover, the wait
+  ends at once, and the run pauses (receipt `interrupted`).
+- **Running it.** The app is opened through the workspace, then the loop waits until it is
+  the frontmost app with a window on screen, up to `openAppWaitMs` (5 s). An app already in
+  front is not opened again and nothing is waited for. Receipts and notes: `ok` with the note
+  "Opened Calculator." (or "Calculator was already in front."; with several matches, "Several
+  apps are named X; this one is at <path> (it was running)." is added); `failed: Calculator
+  did not come to the front.` at the limit; `failed: Calculator could not be opened.` when the
+  workspace refuses at once.
+- **Afterwards**, success or not, there is no expected focus: the keyboard part of the turn
+  ends, and the next keys and typing wait for the next turn's frame (after the usual settle),
+  whose focus line names the app.
 
 ## Held input
 
@@ -472,7 +509,8 @@ waits `answerHoldMs` (400 ms) from the answer; the last-moment check of a keyboa
 waits up to `ownFocusWaitMs` (500 ms) for focus to leave Second Hand's own UI. After a click
 the next keyboard command waits up to `clickFocusWaitMs` (500 ms) for the focus to arrive;
 after Tab, and after Return in a document, the loop reads the focus again within
-`keyFocusWaitMs` (150 ms). An actor turn
+`keyFocusWaitMs` (150 ms). `open-app` waits up to `openAppWaitMs` (5 s) for the app to be in
+front with a window. An actor turn
 whose stream sends nothing for 20 s after the request goes out (`firstByteTimeoutMs`;
 120 s, `localFirstByteTimeoutMs`, for a loopback server), or goes quiet for 30 s once it
 has started (`streamIdleTimeoutMs`), is cancelled; the provider's backoff is not counted;

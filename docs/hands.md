@@ -156,6 +156,18 @@ number never compare equal). The agent uses it for the last-moment check of appr
 commands and for the keyboard-focus rules: keys and typing run only where the one expected
 focus is (docs/agent-loop.md, "See before you type").
 
+## Opening apps
+
+`AppOpener` serves `open-app` (the runtime adapts it to the agent's `AppLauncher` in
+`LiveContext`). `apps(named:)` finds installed apps by an exact display name or bundle name
+(ignoring case) or an exact bundle id, in `folders` order (`/System/Applications`, its
+Utilities, `/Applications`, its Utilities, `~/Applications`, `/System/Library/CoreServices`),
+plus running apps and LaunchServices' apps for that bundle id; running ones first. Names with
+a `/` or a `:` match nothing (no paths, no URLs). `open(_:)` uses
+`NSWorkspace.openApplication(at:configuration:)` with `activates`. `isInFront(_:)` is true
+while the app is the frontmost one and owns a normal-layer window on screen. It posts no
+events.
+
 ## Overlay
 
 `ScreenOverlay` → `OverlayController` → one `OverlayCanvas` (Core Animation layer

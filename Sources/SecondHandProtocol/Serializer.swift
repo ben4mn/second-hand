@@ -65,6 +65,8 @@ extension Command {
             return "label \(p) \(JSONString.encode(t))"
         case .clear:
             return "clear"
+        case .openApp(let name):
+            return "open-app \(JSONString.encode(name))"
         }
     }
 }

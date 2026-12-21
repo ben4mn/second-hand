@@ -18,6 +18,8 @@ import SecondHandCore
 ///   Command+Return (and Control or Option) in any element that takes text; plain Return
 ///   in a multi-line one whose title, description, placeholder or window title has a word
 ///   of `webMessagingWords` or the name of a listed messaging app.
+/// - `open-app` is refused for protected apps (the context names the app to open); it is
+///   never a send and never needs a confirmation.
 /// - Everything else is allowed. `release` is always allowed (letting go is safe).
 public struct DefaultSafetyPolicy: SafetyPolicy {
     /// Apps the agent never operates.
@@ -126,6 +128,13 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
 
     public func review(_ command: ParsedCommand, context: ActionContext, focus: FocusFacts?) -> SafetyVerdict {
         let cmd = command.command
+        if case .openApp = cmd {
+            // The context names the app to open (the loop resolves the name first).
+            if let bundle = context.frontmostBundleID, blockedBundleIDs.contains(bundle) {
+                return .block(reason: "\(bundle) is protected; Second Hand does not operate it")
+            }
+            return .allow
+        }
         guard cmd.isInput else { return .allow }
         if case .release = cmd { return .allow }
 

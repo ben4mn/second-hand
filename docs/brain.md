@@ -102,7 +102,10 @@ One `AgentLoop` actor per task. Each turn:
    before each chord or piece; a shortcut that may open a panel, a window or an app, and
    Return (except as a line break in a document), leaves no expected focus, so typing then
    waits for the next turn's frame (docs/agent-loop.md, "See before you type").
-7. After the turn, if input ran, wait briefly (600 ms) for a change and then for it
+7. `open-app "Name"` starts an app or brings it to the front, and waits until it is in
+   front with a window (no pointer, no keyboard); keys and typing after it wait for the next
+   turn (docs/agent-loop.md, "Opening apps").
+8. After the turn, if input ran, wait briefly (600 ms) for a change and then for it
    to settle (1.5 s total cap); the next turn starts as soon as the screen is quiet.
 
 ### Roles
@@ -225,6 +228,8 @@ time, with only six runs per mode; the 2.29x above is the simulated figure.
   Slack." The lists are data (`messagingApps`, `webMessagingApps`, `webMessagingWords`,
   `terminalApps`: Terminal, iTerm2, Warp, Ghostty, kitty, Alacritty, WezTerm), so the
   user's own additions can join them. With `--on-confirm deny` such a Return is refused.
+- **Blocks** `open-app` for the same protected apps (the loop resolves the name and passes
+  the app's bundle id as the context); the loop refuses Second Hand itself the same way.
 - `release` is always allowed.
 
 Streamed typing is reviewed per line: the first fragment that needs confirmation

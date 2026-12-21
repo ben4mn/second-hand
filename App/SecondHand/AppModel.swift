@@ -25,7 +25,8 @@ final class AppModel {
         case idle
         case running
         case passed(characters: Int)
-        case failed(String)
+        /// The plain words, and what Copy details puts on the clipboard (with the exit status).
+        case failed(String, details: String)
     }
 
     private(set) var settings: AppSettings
@@ -114,6 +115,8 @@ final class AppModel {
     @ObservationIgnored let isPreview: Bool
     /// `--render-screens`: the time the pill's clock reads, so every render shows the same.
     @ObservationIgnored private(set) var previewNow: Date?
+    /// `--render-screens`: "Key from a command" chosen with the field still empty.
+    @ObservationIgnored private(set) var previewEmptyKeyCommand = false
 
     init(store: any SettingsStore = UserDefaultsSettingsStore(), preview: Preview? = nil) {
         self.store = store
@@ -152,7 +155,8 @@ final class AppModel {
 
     /// Sets what a screen shows, for `--render-screens` only.
     func loadPreview(hud: HUDState = HUDState(), recent: RecentRuns = RecentRuns(), commandText: String = "",
-                     hotkeyAvailable: Bool = true, allowArmed: Bool = true, keyTest: KeyTestStatus = .idle) {
+                     hotkeyAvailable: Bool = true, allowArmed: Bool = true, keyTest: KeyTestStatus = .idle,
+                     emptyKeyCommand: Bool = false) {
         guard isPreview else { return }
         self.hud = hud
         self.recent = recent
@@ -160,6 +164,7 @@ final class AppModel {
         self.hotkeyAvailable = hotkeyAvailable
         self.allowArmed = allowArmed
         self.keyTest = keyTest
+        previewEmptyKeyCommand = emptyKeyCommand
         if let started = hud.startedAt { previewNow = started.addingTimeInterval(14) }
     }
 
@@ -248,9 +253,9 @@ final class AppModel {
                 let key = try await resolver.fetch(fresh: true)
                 self?.keyTest = .passed(characters: key.count)
             } catch let e as CommandKeyError {
-                self?.keyTest = .failed(e.message)
+                self?.keyTest = .failed(e.message, details: e.details)
             } catch {
-                self?.keyTest = .failed(String(describing: error))
+                self?.keyTest = .failed(String(describing: error), details: String(describing: error))
             }
         }
     }
@@ -405,8 +410,8 @@ final class AppModel {
     /// A failure that is a refused key from the active command: the result says to sign
     /// in again, and the cached key is dropped.
     private func noteFailure(_ message: String, in h: inout HUDState) {
-        guard activeKeyCommand != nil, KeyRefusal.provider(message: message, setup: setup) == .openAICompatible else { return }
-        h.keyFromCommand = true
+        guard let active = activeKeyCommand, KeyRefusal.provider(message: message, setup: setup) == .openAICompatible else { return }
+        h.keyCommand = active.command
         commandResolver()?.clear()
     }
 
@@ -495,9 +500,21 @@ final class AppModel {
 
     /// "Open Settings" on a result: Settings at the place where its key or key command is set.
     func openSettings(_ place: SettingsPlace) {
-        settingsTabRequest = place == .setup ? .setup : .keys
-        settingsTabRequestCount += 1
+        showSettingsTab(place == .setup ? .setup : .keys)
         onOpenSettings?()
+    }
+
+    /// Switches the open Settings window to `tab`.
+    func showSettingsTab(_ tab: SettingsTab) {
+        settingsTabRequest = tab
+        settingsTabRequestCount += 1
+    }
+
+    /// Puts the Test result's details (with the exit status) on the clipboard.
+    func copyKeyTestDetails() {
+        guard case .failed(_, let details) = keyTest else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(details, forType: .string)
     }
 
     /// The keys a preset would still need here, for the "Switch to ..." suggestion.
@@ -756,7 +773,7 @@ final class AppModel {
             } catch let e as ModelError {
                 let problem = ProviderProblem(e)?.forCommandKey(actorKeyFromCommand)
                 if problem == .commandKeyRefused { command?.clear() }
-                check = .failed(problem?.text ?? e.message)
+                check = .failed(problem?.text(commandTool: command.map { KeyCommandTool.name($0.command) }) ?? e.message)
             } catch {
                 check = .failed(String(describing: error))
             }

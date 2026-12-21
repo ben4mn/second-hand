@@ -262,6 +262,8 @@ extension View {
 struct KeySourceEditor<SavedKey: View>: View {
     let model: AppModel
     let host: String
+    /// The "Key" label's font, the same as the "Server address" label above it.
+    var labelFont: Font = .body.weight(.medium)
     @ViewBuilder var savedKey: () -> SavedKey
     @State private var useCommand = false
     @State private var command = ""
@@ -271,7 +273,7 @@ struct KeySourceEditor<SavedKey: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Key")
+                Text("Key").font(labelFont)
                 Spacer()
                 Picker("Key", selection: $useCommand) {
                     Text("Saved key").tag(false)
@@ -288,9 +290,9 @@ struct KeySourceEditor<SavedKey: View>: View {
                         .font(.body.monospaced())
                         .labelsHidden()
                         .onSubmit(test)
-                    Button("Test", action: test)
+                    Button("Test command", action: test)
                         .disabled(command.trimmingCharacters(in: .whitespaces).isEmpty || model.keyTest == .running)
-                        .help("Runs the command now and says whether it printed a key. The key is never shown.")
+                        .help("Runs the command now and says whether it printed a key. The key is never shown, and the server is not contacted.")
                         .fixedSize()
                 }
                 Text(Self.caption)
@@ -317,15 +319,22 @@ struct KeySourceEditor<SavedKey: View>: View {
                 Text("Running the command…").font(.caption).foregroundStyle(.secondary)
             }
         case .passed(let n):
-            NoticeLabel(text: "Got a key (\(n) characters)", symbol: "checkmark.circle.fill", tint: .success)
-        case .failed(let m):
-            NoticeLabel(text: m, symbol: "xmark.octagon.fill", tint: .failure)
+            NoticeLabel(text: "The command printed a key (\(n) characters). The server was not contacted.", symbol: "checkmark.circle.fill", tint: .success)
+        case .failed(let m, _):
+            HStack(alignment: .firstTextBaseline) {
+                NoticeLabel(text: m, symbol: "xmark.octagon.fill", tint: .failure)
+                Spacer(minLength: 8)
+                Button("Copy details") { model.copyKeyTestDetails() }
+                    .controlSize(.small)
+                    .help("Copy the message and the exit status")
+                    .fixedSize()
+            }
         }
     }
 
     private func load() {
         let saved = model.settings.keyCommand(forHost: host)
-        useCommand = saved != nil
+        useCommand = saved != nil || model.previewEmptyKeyCommand
         command = saved ?? ""
     }
 

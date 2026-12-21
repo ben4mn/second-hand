@@ -190,7 +190,7 @@ struct OnboardingView: View {
         let commandHost = model.server.flatMap { $0.needsKey ? $0.hostKey : nil }
         let others = needed.filter { commandHost == nil || $0 != .openAICompatible }
         return VStack(alignment: .leading, spacing: 14) {
-            Text("Model: \(model.actorName)").font(.callout).foregroundStyle(.secondary)
+            Text("Uses the model \(model.actorName).").font(.callout).foregroundStyle(.secondary)
             if model.needsServerURL {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Server address").font(.body.weight(.medium))
@@ -199,7 +199,7 @@ struct OnboardingView: View {
             }
             if let host = commandHost {
                 KeySourceEditor(model: model, host: host) {
-                    keyRow(.openAICompatible)
+                    keyRow(.openAICompatible, titled: false) // "Key" above names it
                     Text("Keys stay in your macOS Keychain.").font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -215,14 +215,16 @@ struct OnboardingView: View {
     /// A key for `p`, read from the same state as step 4 and the API Keys tab
     /// (`AppModel.keyRow`): a saved key says so, with Replace; none shows the paste field.
     @ViewBuilder
-    private func keyRow(_ p: ProviderKind) -> some View {
+    private func keyRow(_ p: ProviderKind, titled: Bool = true) -> some View {
         let row = model.keyRow(p)
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("\(p.shortName) key").font(.body.weight(.medium))
-                Spacer()
-                if row == .none, let url = p.keyHelpURL {
-                    Link("Get a key", destination: url).font(.caption)
+            if titled || (row == .none && p.keyHelpURL != nil) {
+                HStack {
+                    if titled { Text("\(p.shortName) key").font(.body.weight(.medium)) }
+                    Spacer()
+                    if row == .none, let url = p.keyHelpURL {
+                        Link("Get a key", destination: url).font(.caption)
+                    }
                 }
             }
             switch row {
@@ -264,8 +266,17 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Run a short test. Second Hand will open TextEdit and type \u{201C}hello\u{201D} using \(model.actorName). Move your mouse or press a key at any time to take over; press Esc twice to stop.")
                 .fixedSize(horizontal: false, vertical: true)
-            ReadinessBannerView(banner: model.banner, runAnyway: Binding(get: { model.runAnyway }, set: { model.runAnyway = $0 }))
-            if let notice = OnboardingCopy.testNotice(missingKeys: model.missingKeys, runHint: model.runHint, banner: model.banner) {
+            if model.banner.notTested, let line = OnboardingCopy.notTestedLine(missingKeys: model.missingKeys) {
+                // The check cannot run without the key either: say what comes first, once.
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    GradeBadge(grade: nil)
+                    Text(line).font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                ReadinessBannerView(banner: model.banner, runAnyway: Binding(get: { model.runAnyway }, set: { model.runAnyway = $0 }))
+            }
+            if !(model.banner.notTested && !model.missingKeys.isEmpty),
+               let notice = OnboardingCopy.testNotice(missingKeys: model.missingKeys, runHint: model.runHint, banner: model.banner) {
                 // Why "Run the test" is unavailable, once, and where to fix it.
                 NoticeLabel(text: notice, symbol: model.missingKeys.isEmpty ? "exclamationmark.triangle.fill" : "key.fill", tint: .attention)
             }

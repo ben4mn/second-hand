@@ -26,7 +26,7 @@ public enum ProviderProblem: String, Hashable, Sendable, CaseIterable {
     public var text: String {
         switch self {
         case .keyRefused: "The server refused the key. Check the key in Settings."
-        case .commandKeyRefused: "The server refused the key from your command. Sign in again with your tool, then try again."
+        case .commandKeyRefused: "The server refused the key from your command. Sign in with your tool again, then try again."
         case .rateLimited: "The model provider is limiting requests. Try again in a moment."
         case .providerTrouble: "The model provider is having trouble. Try again."
         case .timedOut: "The model did not answer in time."
@@ -37,6 +37,13 @@ public enum ProviderProblem: String, Hashable, Sendable, CaseIterable {
     /// The same problem for a key that came from a command (only a refused key differs).
     public func forCommandKey(_ fromCommand: Bool) -> ProviderProblem {
         fromCommand && self == .keyRefused ? .commandKeyRefused : self
+    }
+
+    /// `text`, naming the tool a refused key came from: "The server refused the key from
+    /// my-gateway-cli. Sign in with it again, then try again."
+    public func text(commandTool: String?) -> String {
+        guard self == .commandKeyRefused, let tool = commandTool, !tool.isEmpty else { return text }
+        return "The server refused the key from \(tool). Sign in with it again, then try again."
     }
 
     /// From a typed error: the message first (it holds the HTTP status), then the kind.
@@ -119,5 +126,13 @@ public enum KeyRefusal {
             return setup.choice(for: role).provider
         }
         return setup.actor.provider
+    }
+}
+
+/// The tool a key command runs: its first word, without the folder.
+public enum KeyCommandTool {
+    public static func name(_ command: String) -> String {
+        let first = command.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
+        return first.split(separator: "/").last.map(String.init) ?? first
     }
 }

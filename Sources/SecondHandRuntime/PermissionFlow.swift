@@ -188,11 +188,11 @@ public struct PermissionRowLook: Hashable, Sendable {
     public var help: String?
     public var showsReset: Bool
     public var action: Action?
-    /// The one main button: "Grant" before the system has asked, "Open Settings" after
+    /// The one main button: "Grant" before the system has asked, "Open System Settings" after
     /// (both start the grant), "Restart".
     public var actionTitle: String? {
         switch action {
-        case .grant?: asked ? "Open Settings" : "Grant"
+        case .grant?: asked ? "Open System Settings" : "Grant"
         case .restart?: "Restart"
         case nil: nil
         }
@@ -220,7 +220,7 @@ public struct PermissionRowLook: Hashable, Sendable {
             action = nil
             steps = ["1. Turn on Second Hand in System Settings.", "2. Come back here."]
             if flow.showsStaleHelp(now: now) {
-                help = "Still off? The switch may belong to an older build of Second Hand. Remove Second Hand from the list with the minus button and add it again, or press Reset."
+                help = "Still off? The switch may belong to an older build of Second Hand. Remove Second Hand from the list with the minus button and add it again, or press Reset this permission."
                 showsReset = true
             }
         case .restartNeeded:

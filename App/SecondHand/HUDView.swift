@@ -23,6 +23,12 @@ struct HUDView: View {
             if hud.isActive, voice.isListening, !voice.caption.isEmpty {
                 captionRow
             }
+            if let note = hud.result?.note {
+                Text(note) // how far to trust the result, before the summary
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let detail = hud.result?.detail {
                 Text(detail)
                     .font(.callout)
@@ -37,12 +43,19 @@ struct HUDView: View {
                     Spacer()
                     Button { model.copyResult() } label: { Label("Copy details", systemImage: "doc.on.doc") }
                         .help("Copy the message and the provider's own words")
-                    if let place = result.fixInSettings {
+                    if let place = result.fixInSettings, result.mainActionIsSettings {
                         Button { model.tryAgain() } label: { Label("Try again", systemImage: "arrow.clockwise") }
                             .help("Run the same task again")
                         Button { model.openSettings(place) } label: { Label("Open Settings", systemImage: "gearshape") }
                             .buttonStyle(.borderedProminent)
-                            .help(place == .setup ? "Open Settings at the key command" : "Open Settings at the API keys")
+                            .help("Open Settings at the API keys")
+                    } else if let place = result.fixInSettings {
+                        // The fix is outside the app (sign in with the tool): Try again stays first.
+                        Button { model.openSettings(place) } label: { Label("Open Settings", systemImage: "gearshape") }
+                            .help("Open Settings at the key command")
+                        Button { model.tryAgain() } label: { Label("Try again", systemImage: "arrow.clockwise") }
+                            .buttonStyle(.borderedProminent)
+                            .help("Run the same task again")
                     } else {
                         Button { model.tryAgain() } label: { Label("Try again", systemImage: "arrow.clockwise") }
                             .buttonStyle(.borderedProminent)
@@ -151,7 +164,7 @@ struct HUDView: View {
         case .waiting, .paused: .attention
         case .finished:
             switch hud.result?.kind {
-            case .done?: .success
+            case .done?: hud.result?.unchecked == true ? .primary : .success
             case .stopped?: .secondary
             default: .failure
             }

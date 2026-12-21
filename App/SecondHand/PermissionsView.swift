@@ -58,8 +58,6 @@ private struct PermissionRow: View {
     var onGrantStarted: () -> Void
     var onRestart: () -> Void
 
-    /// The trailing column: the status on one line and the row's one main button.
-    private static let trailingWidth: CGFloat = 196
 
     var body: some View {
         let look = center.look(permission)
@@ -77,11 +75,12 @@ private struct PermissionRow: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading) // the description takes the rest
+                // The status on one line and the row's one main button, as wide as they need.
                 VStack(alignment: .trailing, spacing: 6) {
                     status(look)
                     mainAction(look)
                 }
-                .frame(width: Self.trailingWidth, alignment: .trailing)
+                .fixedSize()
             }
             if !look.steps.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {

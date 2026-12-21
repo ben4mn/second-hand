@@ -110,9 +110,9 @@ Permissions, Welcome Guide, Show Audit Log and Quit.
 The global shortcut (default ⌥Space; a Carbon hot key, no extra permission) opens a
 non-activating panel, so the app you were in stays frontmost. It holds "What should I
 do?" (grows to four lines, then scrolls), the microphone button, Run, and below them the
-setup chip with its grade (click it to switch setup), one hint line, "Run anyway" for a
-grade F setup, "Check this setup" for a setup that is not tested yet, and the Settings
-gear.
+setup chip with its grade (click it to switch setup), one hint line ("Change setup" beside
+it for a weak setup), "Run anyway" for a grade F setup, "Not tested yet." with "Check this
+setup" for a setup that is not tested yet, and the Settings gear.
 
 - **Microphone** (⌘L while the bar is open): a small orb follows the level, the live
   transcript fills the field with the volatile tail dimmer, and the task runs when you
@@ -178,15 +178,18 @@ is under it, and takes the mouse only while your own pointer is over it
 (`PillMouseGate`); with a prompt, a pause or a result it always takes the mouse.
 
 **Results stay readable.** A finished run shows its headline ("Done", "Done, not
-checked" when the watcher gave no verdict, "Failed", "Timed out", "Did not start", "Stopped", "Stopped after an error")
+checked" when the watcher gave no verdict (a neutral symbol and "The agent says it finished.
+The check of the result did not run."), "Failed", "Timed out", "Did not start", "Stopped", "Stopped after an error")
 and the full summary or message. A provider failure says what happened and what to do
 (`ProviderProblem`): "The server refused the key. Check the key in Settings." (401, 403),
 "The model provider is limiting requests. Try again in a moment." (429), "The model
 provider is having trouble. Try again." (5xx, 529, overloaded), "The model did not answer
 in time.", "No connection to the model server." Copy details puts the headline, that line and the
 provider's own message on the clipboard. A failure stays until you close it or start a
-task, with Copy details and Try again; a refused or missing key adds "Open Settings" as the
-main button, at the API Keys tab or, for a key command, the Setup tab; any other result hides after 15 s, and the count stops
+task, with Copy details and Try again; a refused or missing saved key adds "Open Settings" as
+the main button, at the API Keys tab. A key from a command that was refused names the tool
+("The server refused the key from my-gateway-cli. Sign in with it again, then try again.");
+Try again stays the main button there, with Open Settings beside it; any other result hides after 15 s, and the count stops
 while the pointer is over the pill.
 
 ### Settings
@@ -199,8 +202,9 @@ each tab scrolls.
   model per role ("No planner" when it has none). For an OpenAI-compatible server the card
   has a "Server address" group: the address the setup uses ("Set by this setup" when the
   setup names its own, else the editable address, checked when you press Return) and, for
-  a server that needs a key, "Saved key" or "Key from a command" with the command, a Test
-  button and what Test found (see docs/model-setups.md, "Gateways with short-lived keys").
+  a server that needs a key, "Saved key" or "Key from a command" with the command, a "Test
+  command" button and what it found ("The command printed a key (43 characters). The server
+  was not contacted.", or "The command failed." with the tool's own words and Copy details) (see docs/model-setups.md, "Gateways with short-lived keys").
   Right under it, Readiness: the grade with what it rests on ("Tested: passed 20 of 20
   real test tasks (14 Dec 2026)", "Measured on this Mac ...", "Estimated from the model
   catalog"; a setup that failed most test tasks says so as its headline), "Check this
@@ -213,7 +217,8 @@ each tab scrolls.
   a planner).
 - **API Keys**: one row per provider, Keychain only, a key from the environment shown as
   such; "Key comes from a command" in place of the paste field while a key command is
-  active for the setup's server.
+  active for the setup's server, with a button to the Setup tab, and a footnote that says a
+  key from a command is kept in memory only.
 - **General**: the shortcut recorder (with a notice when another app owns it); Voice
   (listen when the bar opens, run when I stop talking, plan while I talk, end-of-speech
   pause, and a status line such as "Needs macOS 26"; where voice cannot be used the voice
@@ -224,7 +229,7 @@ each tab scrolls.
 ### Permissions and Restart
 
 One honest state per permission (`PermissionFlow`), each with one main button: Not granted
-(Grant, or Open Settings once the system has asked), Waiting for you
+(Grant, or Open System Settings once the system has asked), Waiting for you
 (a spinner, "1. Turn on Second Hand in System Settings. 2. Come back here." and Open
 System Settings; after 20 s a hint that the switch may belong to an older build, with
 "Reset this permission", which runs `tccutil reset` for this app and asks again), Granted,
@@ -249,7 +254,7 @@ any of the app's windows sees it; the floating panels refuse such events a secon
 
 ### Onboarding
 
-On first launch, four steps: Permissions; pick a setup (the list opens at the top, and
+On first launch, a window titled "Set up Second Hand" with four steps: Permissions; pick a setup (the list opens at the top, and
 scrolls to the saved setup only when it is not in the first screenful); connect it (named
 by what the setup needs, "Connect My Gateway" or "Add your Anthropic key": the server
 address when it uses an OpenAI-compatible server, a key per provider it needs, and for a

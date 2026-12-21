@@ -134,10 +134,11 @@ private func gatewayCatalog(baseURL: String? = nil) -> ModelCatalog {
     #expect(key("\(fakeKey)\nsecond line") == .failure(.notAKey), "a line break inside")
     #expect(key("Bearer \(fakeKey)") == .failure(.notAKey), "a space inside")
     #expect(key(fakeKey, status: 1, stderr: "error: not signed in\nrun my-gateway-cli login") == .failure(.failed(status: 1, stderr: "error: not signed in run my-gateway-cli login")))
+    #expect(CommandKeyError.failed(status: 1, stderr: "not signed in").details == "The command failed. It said: not signed in.\nExit status 1.")
     #expect(key("", status: 127, stderr: "zsh:1: command not found: my-gateway-cli") == .failure(.notFound))
     #expect(key("", status: 1, stderr: "bash: my-gateway-cli: command not found") == .failure(.notFound))
     #expect(CommandKeyError.notFound.message.contains("Use the full path to the command."))
-    let long = String(repeating: "e", count: 500)
+    let long = String(repeating: "error ", count: 100) // words, not a secret: only cut to 200
     if case .failure(.failed(_, let shown)) = key("", status: 2, stderr: long) { #expect(shown.count == 200) } else { Issue.record("not refused") }
     #expect(KeyCommandOutput.key(from: CommandOutput(status: 0, stdout: Data(fakeKey.utf8), stdoutTruncated: true), timeout: 10) == .failure(.tooLong))
     #expect(KeyCommandOutput.key(from: CommandOutput(status: -1, timedOut: true), timeout: 10) == .failure(.timedOut(seconds: 10)))
@@ -261,7 +262,7 @@ func aFailedCommandFailsTheRunWithItsOwnWords() async throws {
         _ = try await wrapped.makeComponents(for: gw)
         Issue.record("built")
     } catch let e as RuntimeError {
-        #expect(e.message == "The key command failed (exit status 1). It said: not signed in.")
+        #expect(e.message == "The command failed. It said: not signed in.", "the exit status is for Copy details only")
     }
     // A setup without the OpenAI-compatible provider does not run the command.
     let runner = FakeRunner(stdout: fakeKey)
@@ -290,8 +291,10 @@ func fetchRunsOffTheMainThreadAndFreshRunsAgain() async throws {
 }
 
 @Test func aRefusedKeyFromACommandSaysToSignInAgain() {
-    let r = RunResult(.failed("Could not start the actor model (gw/fast): HTTP 401: unauthorized"), keyFromCommand: true)
-    #expect(r.detail == "The server refused the key from your command. Sign in again with your tool, then try again.")
+    let r = RunResult(.failed("Could not start the actor model (gw/fast): HTTP 401: unauthorized"), keyCommand: "my-gateway-cli token")
+    #expect(r.detail == "The server refused the key from my-gateway-cli. Sign in with it again, then try again.")
+    #expect(KeyCommandTool.name("/usr/local/bin/my-gateway-cli token") == "my-gateway-cli")
+    #expect(KeyCommandTool.name("  my-gateway-cli") == "my-gateway-cli")
     let setup = ModelSetup(actor: ModelChoice(provider: .openAICompatible, modelID: "gw/fast"))
     #expect(KeyRefusal.provider(message: "HTTP 403: forbidden", setup: setup) == .openAICompatible)
 }
@@ -323,4 +326,24 @@ func theRealRunnerTrimsOutputAndStopsACommandThatHangs() throws {
     #expect(s.providersNeedingKeys(catalog: merged) == [.openAICompatible])
     s.setKeyCommand("my-gateway-cli token", forHost: "gateway.example.com")
     #expect(s.activeKeyCommand(catalog: merged)?.host == "gateway.example.com")
+}
+
+@Test func secretsInAToolsErrorOutputAreHiddenBeforeTheyAreShown() {
+    let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.c2lnbmF0dXJlLXRlc3Q"
+    let hex = String(repeating: "a1b2c3d4", count: 6)
+    #expect(SecretRedaction.hide("token \(jwt) expired") == "token [hidden] expired")
+    #expect(SecretRedaction.hide("session \(hex) invalid") == "session [hidden] invalid")
+    #expect(SecretRedaction.hide("key: \(fakeKey)abcdefghij rejected") == "key: [hidden] rejected", "base64url run of 20 or more")
+    #expect(SecretRedaction.hide("error: not signed in") == "error: not signed in", "plain words stay")
+    #expect(SecretRedaction.hide("short abc123def456") == "short abc123def456", "under 20 characters stays")
+
+    // Through the key extraction: the shown stderr never holds the token, even when cut at 200.
+    let padding = String(repeating: "x ", count: 95)
+    let out = CommandOutput(status: 1, stdout: Data(), stderr: Data("\(padding)Bearer \(jwt) and \(hex)".utf8))
+    guard case .failure(.failed(_, let shown)) = KeyCommandOutput.key(from: out, timeout: 10) else {
+        Issue.record("not refused")
+        return
+    }
+    #expect(!shown.contains("eyJ") && !shown.contains(hex) && !shown.contains(String(hex.prefix(12))))
+    #expect(!CommandKeyError.failed(status: 1, stderr: shown).details.contains("eyJ"), "nor in Copy details")
 }

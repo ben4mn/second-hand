@@ -149,6 +149,13 @@ struct CommandBarView: View {
                             .lineLimit(3)
                             .layoutPriority(1)
                             .help(hint)
+                        if banner.style != .none, model.missingKeys.isEmpty, model.serverProblem == nil {
+                            // The next step for a weak setup: another one.
+                            Button("Change setup") { showPresets = true }
+                                .controlSize(.small)
+                                .fixedSize()
+                                .help("Pick another setup")
+                        }
                     }
                 }
                 Spacer(minLength: 4)

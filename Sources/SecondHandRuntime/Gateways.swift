@@ -228,8 +228,8 @@ public enum CommandKeyError: Error, Hashable, Sendable, CustomStringConvertible 
         case .couldNotStart(let shell, let reason): ReadinessBanner.sentence("Could not start \(shell) to run the key command: \(reason)")
         case .timedOut(let s): "The key command did not finish within \(s) s, so it was stopped."
         case .notFound: "The shell could not find the key command. Use the full path to the command."
-        case .failed(let status, let stderr):
-            "The key command failed (exit status \(status))." + (stderr.isEmpty ? "" : " It said: \(ReadinessBanner.sentence(stderr))")
+        case .failed(_, let stderr):
+            "The command failed." + (stderr.isEmpty ? "" : " It said: \(ReadinessBanner.sentence(stderr))")
         case .empty: "The key command printed nothing."
         case .notAKey: "What the key command printed does not look like a key: it has a space or a line break inside."
         case .tooLong: "What the key command printed is too long to be a key."
@@ -237,6 +237,31 @@ public enum CommandKeyError: Error, Hashable, Sendable, CustomStringConvertible 
     }
 
     public var description: String { message }
+
+    /// The message and the technical detail (the exit status), for Copy details.
+    public var details: String {
+        if case .failed(let status, _) = self { return "\(message)\nExit status \(status)." }
+        return message
+    }
+}
+
+/// Hides what looks like a secret in a tool's error output before it is shown or copied:
+/// a dotted token (JWT-like), or a run of 20 or more characters from the base64,
+/// base64url or hex alphabets, becomes "[hidden]". A tool may print its token on stderr.
+public enum SecretRedaction {
+    public static let placeholder = "[hidden]"
+    private static let patterns: [NSRegularExpression] = [
+        "[A-Za-z0-9_-]{4,}\\.[A-Za-z0-9_-]{4,}\\.[A-Za-z0-9_-]{4,}", // header.payload.signature
+        "[A-Za-z0-9+/_=-]{20,}",
+    ].map { try! NSRegularExpression(pattern: $0) }
+
+    public static func hide(_ text: String) -> String {
+        var out = text
+        for p in patterns {
+            out = p.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: placeholder)
+        }
+        return out
+    }
 }
 
 public enum KeyCommandOutput {
@@ -251,8 +276,9 @@ public enum KeyCommandOutput {
         let stderr = String(decoding: output.stderr, as: UTF8.self)
         if output.status != 0 {
             if output.status == 127 || stderr.lowercased().contains("command not found") { return .failure(.notFound) }
-            let shown = stderr.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
-            return .failure(.failed(status: output.status, stderr: String(shown.prefix(stderrShown))))
+            // Secrets hidden before the cut, so half a token is never shown either.
+            let oneLine = stderr.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+            return .failure(.failed(status: output.status, stderr: String(SecretRedaction.hide(oneLine).prefix(stderrShown))))
         }
         if output.stdoutTruncated { return .failure(.tooLong) }
         let key = String(decoding: output.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)

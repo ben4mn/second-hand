@@ -74,7 +74,7 @@ import Testing
 
     let unverified = RunResult(.done(summary: "", verified: nil))
     #expect(unverified.headline == "Done, not checked" && unverified.detail == nil)
-    #expect(unverified.fullText == "Done, not checked")
+    #expect(unverified.fullText == "Done, not checked: The agent says it finished. The check of the result did not run.")
 
     let long = String(repeating: "provider said no. ", count: 20)
     let failed = RunResult(.failed(long))

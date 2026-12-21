@@ -87,8 +87,12 @@ struct SetupPane: View {
                 HStack(alignment: .firstTextBaseline) {
                     GradeBadge(grade: model.banner.chipGrade)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(model.banner.title).font(.headline).fixedSize(horizontal: false, vertical: true)
-                        if !model.banner.basis.isEmpty {
+                        // Not tested yet: the headline short, what to do under it, beside the button.
+                        Text(model.banner.notTested ? ReadinessBanner.notTestedShort : model.banner.title)
+                            .font(.headline).fixedSize(horizontal: false, vertical: true)
+                        if model.banner.notTested {
+                            Text(ReadinessBanner.notTestedAction).font(.caption).foregroundStyle(.secondary)
+                        } else if !model.banner.basis.isEmpty {
                             Text(model.banner.basis).font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -145,7 +149,7 @@ private struct ServerGroup: View {
             Text("Server address").font(.subheadline.weight(.semibold))
             ServerAddressField(model: model)
             if let server = model.server, server.needsKey {
-                KeySourceEditor(model: model, host: server.hostKey) {
+                KeySourceEditor(model: model, host: server.hostKey, labelFont: .subheadline.weight(.semibold)) {
                     Text(model.storedKeys.contains(.openAICompatible) ? "The key saved on the API Keys tab is used." : "Paste the key on the API Keys tab.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -256,8 +260,13 @@ struct KeysPane: View {
                     KeyRow(model: model, provider: p)
                 }
             } footer: {
-                Text("Keys are stored only in your macOS Keychain and sent only to that provider. They are never written to disk by Second Hand.")
-                    .font(.caption).foregroundStyle(.secondary)
+                if model.activeKeyCommand != nil {
+                    Text("Saved keys are stored only in your macOS Keychain and sent only to that provider. A key from a command is kept in memory only.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("Keys are stored only in your macOS Keychain and sent only to that provider. They are never written to disk by Second Hand.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
         .formStyle(.grouped)
@@ -296,11 +305,16 @@ private struct KeyRow: View {
             }
             if let command {
                 // In place of the paste field: the key is not kept anywhere to paste over.
-                VStack(alignment: .leading, spacing: 2) {
-                    Label("Key comes from a command", systemImage: "terminal").font(.callout)
-                    Text("Second Hand runs your command for \(command.host) when a task starts. Change it on the Setup tab.")
-                        .font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Label("Key comes from a command", systemImage: "terminal").font(.callout)
+                        Text("Second Hand runs your command for \(command.host) when a task starts.")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 8)
+                    Button("Change on the Setup Tab") { model.showSettingsTab(.setup) }
+                        .fixedSize()
                 }
             } else {
             HStack {

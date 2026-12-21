@@ -1,7 +1,6 @@
 import Foundation
 import SecondHandAgent
 import SecondHandCore
-import SecondHandInput
 import SecondHandProtocol
 
 // View logic shared by the app's views, kept here so it is unit-tested with
@@ -50,6 +49,9 @@ public struct ReadinessBanner: Hashable, Sendable {
 
     /// The headline of an untested setup, and what the hint and banner say for it.
     public static let notTestedTitle = "Not tested yet. Check this setup to see its speed and accuracy."
+    /// The same in two parts, where the headline and the line under it are apart.
+    public static let notTestedShort = "Not tested yet."
+    public static let notTestedAction = "Check this setup to see its speed and accuracy."
 
     /// `taskResults`: the preset's real test tasks, when the setup is the preset's own.
     public init(_ r: SetupReadiness, catalog: ModelCatalog, measuredAt: Date? = nil, taskResults: TaskResults? = nil) {
@@ -89,7 +91,7 @@ public struct ReadinessBanner: Hashable, Sendable {
                 messages.removeAll { $0.hasPrefix(repeated) }
                 if style == .caution, t.total > 0, Double(t.passed) / Double(t.total) < SetupGrader.taskPassB {
                     // The test result is the reason: the headline says it, once.
-                    title = "Failed most test tasks (\(t.passed) of \(t.total), \(HumanDate.format(t.date)))."
+                    title = "Passed \(t.passed) of \(t.total) test tasks (\(HumanDate.format(t.date))). It often fails."
                     basis = ""
                 } else {
                     basis = "Tested: passed \(t.passed) of \(t.total) real test tasks (\(HumanDate.format(t.date)))"
@@ -349,7 +351,13 @@ public enum OnboardingCopy {
     /// The last line of the test step: the shortcut, or why it does not work.
     public static func shortcutLine(_ hotkey: HotkeySpec, available: Bool) -> String {
         available ? "Afterwards, press \(hotkey.display) anywhere to give Second Hand a task."
-            : "\(hotkey.display) is not working: another app or macOS already uses it. Choose a different shortcut in Settings, General."
+            : "\(hotkey.display) is not working: another app or macOS uses it. Choose another shortcut in Settings."
+    }
+
+    /// Step 4's line for a setup not tested yet whose key is still missing: the check
+    /// cannot run either, so it says what to do first. Nil when a key is not missing.
+    public static func notTestedLine(missingKeys: [ProviderKind]) -> String? {
+        missingKeys.first.map { "\(ReadinessBanner.notTestedShort) Add the \($0.shortName) key first (step 3)." }
     }
 
     /// Why "Run the test" cannot start, once, and where to fix it. Nil when it can.
@@ -414,9 +422,9 @@ public struct HUDState: Hashable, Sendable {
     /// the user used the Mac during or just after a prompt, or the screen or focus changed
     /// before an approved action.
     public var lookedAgain: LookAgainReason?
-    /// The setup's key for the failing provider came from a command (a refused key then
-    /// reads "Sign in again with your tool").
-    public var keyFromCommand = false
+    /// The command line the setup's OpenAI-compatible key came from, when it failed with
+    /// a refused key from that provider (the result then names the tool).
+    public var keyCommand: String?
 
     public init() {}
 
@@ -513,19 +521,14 @@ public struct HUDState: Hashable, Sendable {
     /// A role call that failed ("watcher check failed: HTTP 529 ..."), in plain words:
     /// what did not happen, and the provider problem when it is one. Other warnings stay.
     public static func plainWarning(_ w: String) -> String {
-        for role in ModelRole.allCases {
-            let prefix = "\(role.rawValue) check failed: "
-            guard w.hasPrefix(prefix) else { continue }
-            let what = switch role {
-            case .watcher: "Could not check the result."
-            case .safety: "Could not get the safety review."
-            case .planner: "Could not get a plan."
-            case .actor: "The model did not answer."
-            }
-            let problem = ProviderProblem(message: String(w.dropFirst(prefix.count)))
-            return problem.map { "\(what) \($0.text)" } ?? what
+        guard let failure = LoopWording.roleCheckFailure(w) else { return ReadinessBanner.sentence(w) }
+        let what = switch failure.role {
+        case .watcher: "Could not check the result."
+        case .safety: "Could not get the safety review."
+        case .planner: "Could not get a plan."
+        case .actor: "The model did not answer."
         }
-        return ReadinessBanner.sentence(w)
+        return ProviderProblem(message: failure.message).map { "\(what) \($0.text)" } ?? what
     }
     /// The id to answer the prompt on screen with: the newest request, if it is the
     /// prompt shown. Nil while the shown prompt's own request has not arrived yet.
@@ -535,17 +538,15 @@ public struct HUDState: Hashable, Sendable {
     }
 
     /// The loop's line when it sends a failed or silent turn again
-    /// ("Model error (network); retrying").
-    public static func isRetryWarning(_ w: String) -> Bool {
-        w.hasPrefix("Model error (") && w.hasSuffix("; retrying")
-    }
+    /// ("Model error (network); retrying", `LoopWording`).
+    public static func isRetryWarning(_ w: String) -> Bool { LoopWording.isRetryWarning(w) }
 
     /// The pill's line while the model is retried.
     public static let retryingLine = "The model is slow. Trying again."
 
     /// The error the run is paused on, in plain words when it is a provider failure.
     public var pausedErrorText: String? {
-        pausedError.map { m in ProviderProblem(message: m).map { $0.forCommandKey(keyFromCommand).text } ?? m }
+        pausedError.map { m in ProviderProblem(message: m).map { $0.forCommandKey(keyCommand != nil).text(commandTool: keyCommand.map(KeyCommandTool.name)) } ?? m }
     }
 
     /// False for events `apply` ignores, so a UI can drop them before they reach the
@@ -571,7 +572,7 @@ public struct HUDState: Hashable, Sendable {
     /// How the run ended, once it has.
     public var result: RunResult? {
         guard case .finished(let o) = mode else { return nil }
-        return RunResult(o, pausedError: pausedError, keyFromCommand: keyFromCommand)
+        return RunResult(o, pausedError: pausedError, keyCommand: keyCommand)
     }
 
     /// Headline text.
@@ -636,7 +637,7 @@ public struct HUDState: Hashable, Sendable {
         case .paused: "pause.circle"
         case .finished:
             switch result?.kind {
-            case .done?: "checkmark.circle"
+            case .done?: result?.unchecked == true ? "questionmark.circle" : "checkmark.circle"
             case .stopped?: "stop.circle"
             default: "exclamationmark.triangle"
             }
@@ -683,16 +684,10 @@ public enum LookAgainReason: String, Hashable, Sendable {
     /// The last-moment check found the screen or the focus changed since the review.
     case screenChanged
 
-    /// From a receipt, nil for any other.
+    /// From a receipt, nil for any other (`LoopWording`).
     public init?(_ r: Receipt) {
-        guard case .failed(let reason) = r.outcome else { return nil }
-        if reason == InputExecutor.usedTheMacReason || reason.contains("after answering") {
-            self = .usedTheMac
-        } else if reason.contains("screen or focus changed") {
-            self = .screenChanged
-        } else {
-            return nil
-        }
+        guard let why = LoopWording.lookAgain(r.outcome) else { return nil }
+        self = why
     }
 
     /// The pill's line.
@@ -750,6 +745,16 @@ public struct RunResult: Hashable, Sendable {
     public var technical: String?
     /// The plain-word problem, when the failure is one.
     public var problem: ProviderProblem?
+    /// A line about how far to trust the result, above the detail: "The agent says it
+    /// finished. The check of the result did not run."
+    public var note: String?
+    /// Done, but the watcher's check of the result did not run (the pill's symbol is neutral).
+    public var unchecked: Bool { kind == .done && note != nil }
+
+    /// The result's main button: Try again, or Open Settings where the fix is the key in
+    /// Settings. A key from a command is fixed outside the app (sign in with the tool),
+    /// so Try again stays the main button there.
+    public var mainActionIsSettings: Bool { problem == .keyRefused || (problem == nil && fixInSettings == .apiKeys) }
 
     /// Where in Settings the user fixes this failure, when there is such a place: the
     /// API Keys tab for a refused or missing key, the Setup tab for a key command.
@@ -766,21 +771,23 @@ public struct RunResult: Hashable, Sendable {
     public static let hideAfterSeconds: TimeInterval = 15
 
     /// `pausedError` is the error the run was paused on when it stopped: that stop
-    /// reads as a failure. `keyFromCommand`: the key of the setup's failing provider came
-    /// from a command, so a refused key says to sign in again with that tool.
-    public init(_ outcome: SessionOutcome, pausedError: String? = nil, keyFromCommand: Bool = false) {
+    /// reads as a failure. `keyCommand`: the command the refused key came from, so the
+    /// result names the tool to sign in with again.
+    public init(_ outcome: SessionOutcome, pausedError: String? = nil, keyCommand: String? = nil) {
         func text(_ s: String) -> String? {
             let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
             return t.isEmpty ? nil : t
         }
         technical = nil
         problem = nil
+        note = nil
         switch outcome {
         case .done(let summary, let verified):
             kind = .done
             // nil: the result was not checked (no watcher verdict); false: the watcher said no.
             headline = verified == true ? "Done" : verified == nil ? "Done, not checked" : "Done, not confirmed"
             detail = text(summary)
+            if verified == nil { note = Self.uncheckedNote }
         case .failed(let m):
             kind = .failed
             headline = "Failed"
@@ -806,11 +813,14 @@ public struct RunResult: Hashable, Sendable {
         }
         // A provider failure says what happened and what to do; the message stays for Copy.
         if kind == .failed, let m = detail, let p = ProviderProblem(message: m) {
-            problem = p.forCommandKey(keyFromCommand)
+            let named = p.forCommandKey(keyCommand != nil)
+            problem = named
             technical = m
-            detail = p.forCommandKey(keyFromCommand).text
+            detail = named.text(commandTool: keyCommand.map(KeyCommandTool.name))
         }
     }
+
+    public static let uncheckedNote = "The agent says it finished. The check of the result did not run."
 
     /// A failure stays on screen until the user closes it or starts another task.
     public var staysUntilClosed: Bool { kind == .failed }
@@ -818,7 +828,8 @@ public struct RunResult: Hashable, Sendable {
     /// Headline and message, for Copy. A plain-word failure keeps the provider's own
     /// message on the lines after it.
     public var fullText: String {
-        let head = detail.map { "\(headline): \($0)" } ?? headline
+        let body = [note, detail].compactMap { $0 }.joined(separator: " ")
+        let head = body.isEmpty ? headline : "\(headline): \(body)"
         return technical.map { "\(head)\n\nDetails: \($0)" } ?? head
     }
 

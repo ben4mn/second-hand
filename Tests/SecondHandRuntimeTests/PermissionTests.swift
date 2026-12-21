@@ -61,7 +61,7 @@ private func at(_ s: TimeInterval) -> Date { t0.addingTimeInterval(s) }
     var f = PermissionFlow(.screenRecording, asked: true)
     var look = PermissionRowLook(f, now: at(0))
     #expect(look.statusText == "Not granted" && look.tone == .neutral && look.action == .grant && !look.showsProgress)
-    #expect(look.actionTitle == "Open Settings", "asked before: the one button opens the pane")
+    #expect(look.actionTitle == "Open System Settings", "asked before: the one button opens the pane")
     #expect(PermissionRowLook(PermissionFlow(.screenRecording, asked: false), now: at(0)).actionTitle == "Grant", "never asked: the system's own request")
     _ = f.grant(now: at(0))
     look = PermissionRowLook(f, now: at(1))

@@ -92,6 +92,22 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
         add("onboarding-step3-key-command", "Onboarding", "Step 3, gateway setup, key from a command") {
             Self.onboarding(Fixtures.gatewayModel(settings: Fixtures.gatewaySettings(keyCommand: true), keys: []), step: 2)
         }
+        add("onboarding-step3-key-command-empty", "Onboarding", "Step 3, key from a command chosen, field still empty") {
+            let m = Fixtures.gatewayModel(keys: [])
+            m.loadPreview(emptyKeyCommand: true)
+            return Self.onboarding(m, step: 2)
+        }
+        add("onboarding-step3-key-command-passed", "Onboarding", "Step 3, key from a command, Test command passed") {
+            let m = Fixtures.gatewayModel(settings: Fixtures.gatewaySettings(keyCommand: true), keys: [])
+            m.loadPreview(keyTest: .passed(characters: 43))
+            return Self.onboarding(m, step: 2)
+        }
+        add("onboarding-step3-key-command-failed", "Onboarding", "Step 3, key from a command, Test command failed") {
+            let m = Fixtures.gatewayModel(settings: Fixtures.gatewaySettings(keyCommand: true), keys: [])
+            let e = CommandKeyError.failed(status: 1, stderr: "error: not signed in. Run my-gateway-cli login first.")
+            m.loadPreview(keyTest: .failed(e.message, details: e.details))
+            return Self.onboarding(m, step: 2)
+        }
         add("onboarding-step4-no-key", "Onboarding", "Step 4, gateway key not saved yet") {
             Self.onboarding(Fixtures.gatewayModel(keys: []), step: 3)
         }
@@ -169,8 +185,14 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
             ("settings-setup-key-command", "Setup, gateway key from a command, not tested", .idle),
             ("settings-setup-key-command-passed", "Setup, gateway key from a command, Test passed", .passed(characters: 43)),
             ("settings-setup-key-command-failed", "Setup, gateway key from a command, Test failed",
-             .failed(CommandKeyError.failed(status: 1, stderr: "error: not signed in. Run my-gateway-cli login first.").message)),
+             .failed(CommandKeyError.failed(status: 1, stderr: "error: not signed in. Run my-gateway-cli login first.").message,
+                     details: CommandKeyError.failed(status: 1, stderr: "error: not signed in. Run my-gateway-cli login first.").details)),
         ]
+        add("settings-setup-key-command-empty", "Settings", "Setup, key from a command chosen, field still empty") {
+            let m = Fixtures.gatewayModel(keys: [])
+            m.loadPreview(emptyKeyCommand: true)
+            return Self.settings(m, tab: .setup, height: 980)
+        }
         for (name, state, test) in keyTests {
             add(name, "Settings", state) {
                 let m = Fixtures.gatewayModel(settings: Fixtures.gatewaySettings(keyCommand: true), keys: [])
@@ -253,7 +275,7 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
     }
 
     private static func onboarding(_ model: AppModel, step: Int) -> NSWindow {
-        WindowManager.makeWindow(id: "onboarding", title: "Welcome to Second Hand") {
+        WindowManager.makeWindow(id: "onboarding", title: "Set up Second Hand") {
             OnboardingView(model: model, onFinish: {}, onTestRun: { _ in }, initialStep: step).renderedActive()
         }
     }
@@ -445,7 +467,7 @@ private enum Fixtures {
         r.record(task: "Send the weekly report to the team", result: RunResult(.failed("HTTP 401: invalid_api_key: Incorrect API key provided")),
                  duration: 2, finishedAt: now.addingTimeInterval(-50 * 60))
         r.record(task: "Tidy the desktop into folders by kind", result: RunResult(.stopped), duration: 40, finishedAt: now.addingTimeInterval(-20 * 60))
-        r.record(task: longTask, result: RunResult(.done(summary: "Renamed 3 photos", verified: true)), duration: 10,
+        r.record(task: longTask, result: RunResult(.done(summary: "Renamed 3 photos", verified: true)), duration: 14,
                  finishedAt: now.addingTimeInterval(-4 * 60))
         r.record(task: "Open TextEdit and type hello", result: RunResult(.done(summary: "", verified: nil)), duration: 6, finishedAt: now)
         return r
@@ -509,7 +531,7 @@ private enum Fixtures {
         notChecked.apply(.finished(.done(summary: "Renamed IMG_0412, IMG_0413 and IMG_0415 to 2026-12-01, 2026-12-03 and 2026-12-03-2.", verified: nil)),
                          now: start.addingTimeInterval(14))
         var commandKeyRefused = HUDState(task: longTask, startedAt: start)
-        commandKeyRefused.keyFromCommand = true
+        commandKeyRefused.keyCommand = "my-gateway-cli token"
         commandKeyRefused.apply(.preparing, now: start)
         commandKeyRefused.apply(.finished(.failed("Could not start the actor model (gateway/fast-model): HTTP 401: token expired")),
                                 now: start.addingTimeInterval(2))

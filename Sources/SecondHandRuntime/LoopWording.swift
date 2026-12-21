@@ -1,0 +1,50 @@
+import Foundation
+import SecondHandCore
+import SecondHandProtocol
+
+/// Every piece of the agent loop's own wording the app reads, in one place.
+///
+/// The loop reports a retry, a failed role call and a command it dropped as text only
+/// (a warning, a receipt reason), not as typed events, so the pill matches these strings
+/// to say them in plain words. This coupling is accepted for now; `LoopWordingTests`
+/// fails when the loop's wording changes, so it cannot drift unseen.
+public enum LoopWording {
+    /// `AgentLoop` warns "Model error (<kind>); retrying" when it sends a failed or
+    /// silent turn again.
+    public static let retryPrefix = "Model error ("
+    public static let retrySuffix = "; retrying"
+
+    /// `AgentLoop` warns "<role> check failed: <message>" when a role call fails.
+    public static let roleCheckFailed = " check failed: "
+
+    /// The receipt of a command dropped because the user used the Mac while a prompt was
+    /// open or after answering (`AgentLoop.usedTheMac`, `InputExecutor.usedTheMacReason`).
+    public static let usedTheMacReason = "not run: the user clicked, typed or scrolled while the prompt was open or after answering"
+
+    /// The receipt of an approved command the last-moment check refused
+    /// (`AgentLoop.Replan.changed`).
+    public static let screenChangedReason = "not run: the screen or focus changed after it was approved"
+
+    public static func isRetryWarning(_ w: String) -> Bool {
+        w.hasPrefix(retryPrefix) && w.hasSuffix(retrySuffix)
+    }
+
+    /// The role and the provider's message of a failed role call, nil for any other warning.
+    public static func roleCheckFailure(_ w: String) -> (role: ModelRole, message: String)? {
+        for role in ModelRole.allCases {
+            let prefix = role.rawValue + roleCheckFailed
+            if w.hasPrefix(prefix) { return (role, String(w.dropFirst(prefix.count))) }
+        }
+        return nil
+    }
+
+    /// Why a dropped command makes the loop look again, nil for any other receipt.
+    public static func lookAgain(_ outcome: ReceiptOutcome) -> LookAgainReason? {
+        guard case .failed(let reason) = outcome else { return nil }
+        switch reason {
+        case usedTheMacReason: return .usedTheMac
+        case screenChangedReason: return .screenChanged
+        default: return nil
+        }
+    }
+}

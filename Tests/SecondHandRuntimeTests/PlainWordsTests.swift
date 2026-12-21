@@ -129,8 +129,10 @@ import Testing
     #expect(paused.headline == "Stopped after an error")
     #expect(paused.detail == ProviderProblem.rateLimited.text)
 
-    let fromCommand = RunResult(.failed("HTTP 401: unauthorized"), keyFromCommand: true)
-    #expect(fromCommand.detail == "The server refused the key from your command. Sign in again with your tool, then try again.")
+    let fromCommand = RunResult(.failed("HTTP 401: unauthorized"), keyCommand: "/opt/tools/my-gateway-cli token --profile work")
+    #expect(fromCommand.detail == "The server refused the key from my-gateway-cli. Sign in with it again, then try again.")
+    #expect(!fromCommand.mainActionIsSettings, "the fix is outside the app: Try again stays the main button")
+    #expect(RunResult(.failed("HTTP 401: unauthorized")).mainActionIsSettings, "a saved key is fixed in Settings")
 
     let other = RunResult(.failed("No screen frames arrived. Check the Screen Recording permission."))
     #expect(other.detail == "No screen frames arrived. Check the Screen Recording permission." && other.technical == nil)
@@ -234,7 +236,7 @@ import Testing
 @Test func theTestStepNamesAShortcutThatDoesNotWork() {
     #expect(OnboardingCopy.shortcutLine(.default, available: true) == "Afterwards, press ⌥Space anywhere to give Second Hand a task.")
     let failed = OnboardingCopy.shortcutLine(.default, available: false)
-    #expect(failed.hasPrefix("⌥Space is not working") && !failed.contains("press ⌥Space anywhere"))
+    #expect(failed == "⌥Space is not working: another app or macOS uses it. Choose another shortcut in Settings.")
 }
 
 @Test func theConnectStepIsNamedByWhatTheSetupNeeds() {
@@ -244,7 +246,7 @@ import Testing
 }
 
 @Test func usingTheMacAfterAnAnswerReadsInPlainWords() {
-    let dropped = Receipt(seq: 4, outcome: .failed(reason: "not run: the user clicked, typed or scrolled after answering"),
+    let dropped = Receipt(seq: 4, outcome: .failed(reason: LoopWording.usedTheMacReason),
                           startedAt: .now(), finishedAt: .now())
     #expect(HUDState.shows(.receipt(dropped)), "this receipt reaches the pill")
     #expect(!HUDState.shows(.receipt(Receipt(seq: 1, outcome: .ok, startedAt: .now(), finishedAt: .now()))))
@@ -267,7 +269,7 @@ import Testing
                           warning: "Experimental: passed 5 of 20 real test tasks. Needs an Ollama server.", taskResults: tasks)
     let cat = TestCatalog.catalog.merging(ModelCatalog(presets: [p]))
     let b = ReadinessBanner(SetupGrader.grade(preset: p, catalog: cat), catalog: cat, taskResults: tasks)
-    #expect(b.title == "Failed most test tasks (5 of 20, 14 Dec 2026).")
+    #expect(b.title == "Passed 5 of 20 test tasks (14 Dec 2026). It often fails.")
     #expect(b.basis.isEmpty && !b.messages.contains { $0.contains("5 of 20") }, "said once")
     #expect(PresetDetail(presetID: "local", catalog: cat)?.warning == "Needs an Ollama server.", "the card does not repeat it")
     #expect(PresetDetail.withoutTaskResults("Slow on big screens.", tasks) == "Slow on big screens.")
@@ -277,7 +279,7 @@ import Testing
 
 @Test func aKeyFailureSendsTheUserToWhereTheKeyIsSet() {
     #expect(RunResult(.failed("HTTP 401: bad key")).fixInSettings == .apiKeys)
-    #expect(RunResult(.failed("HTTP 401: bad key"), keyFromCommand: true).fixInSettings == .setup)
+    #expect(RunResult(.failed("HTTP 401: bad key"), keyCommand: "my-gateway-cli token").fixInSettings == .setup)
     #expect(RunResult(.failed("No API key for Anthropic. Add one in Settings, or set ANTHROPIC_API_KEY.")).fixInSettings == .apiKeys)
     #expect(RunResult(.failed("HTTP 529: overloaded")).fixInSettings == nil, "Try again is the way out")
     #expect(RunResult(.done(summary: "ok", verified: true)).fixInSettings == nil)
@@ -335,7 +337,11 @@ import Testing
 }
 
 @Test func aResultNobodyCheckedSaysSoAndAFailedCheckReadsPlainly() {
-    #expect(RunResult(.done(summary: "Typed it", verified: nil)).headline == "Done, not checked")
+    let unchecked = RunResult(.done(summary: "Typed it", verified: nil))
+    #expect(unchecked.headline == "Done, not checked" && unchecked.unchecked)
+    #expect(unchecked.note == "The agent says it finished. The check of the result did not run.")
+    #expect(unchecked.fullText == "Done, not checked: The agent says it finished. The check of the result did not run. Typed it")
+    #expect(!RunResult(.done(summary: "Typed it", verified: true)).unchecked)
     #expect(RunResult(.done(summary: "Typed it", verified: true)).headline == "Done")
     #expect(HUDState.plainWarning("watcher check failed: HTTP 529: overloaded_error: Overloaded")
             == "Could not check the result. The model provider is having trouble. Try again.")
@@ -363,4 +369,19 @@ import Testing
     s.compatibleBaseURL = "http://192.168.1.20:11434/v1"
     #expect(s.providersNeedingKeys(catalog: TestCatalog.catalog) == [.openAICompatible])
     #expect(s.liveConfiguration(catalog: TestCatalog.catalog).endpoints.openAICompatible?.requiresKey == true)
+}
+
+@Test func stepFourSaysToAddTheKeyBeforeAnyCheck() {
+    #expect(OnboardingCopy.notTestedLine(missingKeys: [.openAICompatible]) == "Not tested yet. Add the OpenAI-compatible key first (step 3).")
+    #expect(OnboardingCopy.notTestedLine(missingKeys: []) == nil, "with the key in place the usual line shows")
+    #expect(ReadinessBanner.notTestedShort + " " + ReadinessBanner.notTestedAction == ReadinessBanner.notTestedTitle)
+}
+
+@Test func anUncheckedDoneHasANeutralSymbol() {
+    var h = HUDState(task: "t")
+    h.apply(.finished(.done(summary: "ok", verified: nil)))
+    #expect(h.symbol == "questionmark.circle")
+    var v = HUDState(task: "t")
+    v.apply(.finished(.done(summary: "ok", verified: true)))
+    #expect(v.symbol == "checkmark.circle")
 }

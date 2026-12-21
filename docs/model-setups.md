@@ -298,8 +298,9 @@ example:
 my-gateway-cli token
 ```
 
-Second Hand runs it on your Mac and uses what it prints as the key. Test runs it now and
-says "Got a key (N characters)" or what went wrong; it never shows or copies the key. The
+Second Hand runs it on your Mac and uses what it prints as the key. "Test command" runs it
+now and says "The command printed a key (N characters). The server was not contacted." or
+"The command failed." with the tool's own words; it never shows or copies the key. The
 API Keys tab then says "Key comes from a command" for the OpenAI-compatible provider.
 
 - **Bound to one host.** The command is saved in the app's settings for the server host
@@ -313,13 +314,17 @@ API Keys tab then says "Key comes from a command" for the OpenAI-compatible prov
   around it removed.
 - **Refused output**: a non-zero exit status, nothing printed, or a space or line break
   inside (not a key). The message may quote the first 200 characters of stderr (tools
-  print "not signed in" there); stdout is never shown, logged, audited or put in an error.
+  print "not signed in" there), with anything that looks like a secret replaced by
+  "[hidden]" first (a dotted JWT-like token, or 20 or more characters from the base64,
+  base64url or hex alphabets); stdout is never shown, logged, audited or put in an error.
+  The exit status goes only into Copy details.
   A GUI app has a short PATH: when the shell cannot find the command, the message says
   "Use the full path to the command."
 - **Cached in memory for 5 minutes**, across tasks, so a task start does not wait on the
   command each time. The cache is dropped when the command text or the host changes, and
-  when the server refuses the key (401 or 403). The result then reads "The server refused
-  the key from your command. Sign in again with your tool, then try again."
+  when the server refuses the key (401 or 403). The result then names the tool (the
+  command's first word): "The server refused the key from my-gateway-cli. Sign in with it
+  again, then try again."
 - **Precedence**: an active command for the setup's host wins over the saved key and over
   `SH_OPENAI_COMPAT_API_KEY`. Run's preflight and "Check this setup" use the same command
   and the same cache.

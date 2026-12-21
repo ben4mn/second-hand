@@ -13,6 +13,8 @@ struct CommandBarView: View {
     var onOpenPermissions: () -> Void
     @FocusState private var focused: Bool
     @State private var showPresets = false
+    /// The user clicked the microphone while voice cannot run: say why.
+    @State private var explainVoice = false
 
     init(model: AppModel, onRun: @escaping (String) -> Void, onClose: @escaping () -> Void,
          onOpenSettings: @escaping () -> Void, onOpenPermissions: @escaping () -> Void) {
@@ -129,11 +131,12 @@ struct CommandBarView: View {
                 }
 
                 if let line = voiceLine {
-                    Label(line, systemImage: "waveform")
+                    Label(line.text, systemImage: line.symbol)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(2)
                         .truncationMode(.tail)
+                        .fixedSize(horizontal: false, vertical: true)
                 } else if let hint = model.runHint {
                     Label(hint, systemImage: banner.style == .blocked || !model.missingKeys.isEmpty ? "xmark.octagon" : "exclamationmark.triangle")
                         .font(.caption)
@@ -173,18 +176,22 @@ struct CommandBarView: View {
             && model.commandText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    /// When voice cannot run the button looks dimmed but still answers a click (or ⌘L)
+    /// with the reason, shown under the field: a disabled button would say nothing.
     private var micButton: some View {
-        Button { model.toggleListening() } label: {
+        Button {
+            if model.canUseVoice { model.toggleListening() } else { explainVoice = true }
+        } label: {
             Image(systemName: voice.isListening ? "mic.fill" : "mic")
                 .font(.title3)
-                .foregroundStyle(voice.isListening ? Color.red : Color.secondary)
+                .foregroundStyle(voice.isListening ? Color.red : Color.secondary.opacity(model.canUseVoice ? 1 : 0.45))
                 .frame(width: 22)
         }
         .buttonStyle(.borderless)
         .keyboardShortcut("l", modifiers: .command)
-        .disabled(!model.canUseVoice)
         .help(micHelp)
         .accessibilityLabel(voice.isListening ? "Stop listening" : "Talk")
+        .accessibilityHint(VoiceNotice.caption(model.voiceAvailability) ?? "")
     }
 
     private var micHelp: String {
@@ -192,12 +199,17 @@ struct CommandBarView: View {
         return voice.isListening ? "Stop listening (⌘L)" : "Talk instead of typing (⌘L)"
     }
 
-    /// Voice status under the field: downloading, listening, or why voice is off.
-    private var voiceLine: String? {
-        if let e = voice.error { return e }
-        if case .preparing = voice.availability { return voice.availability?.summary }
+    /// Voice status under the field: why voice is off (after a click on the mic),
+    /// downloading, or listening.
+    private var voiceLine: (text: String, symbol: String)? {
+        if explainVoice, !model.canUseVoice, let reason = VoiceNotice.caption(model.voiceAvailability) {
+            return (reason, "mic.slash")
+        }
+        if let e = voice.error { return (e, "waveform") }
+        if case .preparing = voice.availability, let s = voice.availability?.summary { return (s, "waveform") }
         if voice.isListening {
-            return model.settings.voice.runWhenUserStopsTalking ? "Listening. The task runs when you stop talking." : "Listening. Press Run when you are done."
+            return (model.settings.voice.runWhenUserStopsTalking ? "Listening. The task runs when you stop talking." : "Listening. Press Run when you are done.",
+                    "waveform")
         }
         return nil
     }

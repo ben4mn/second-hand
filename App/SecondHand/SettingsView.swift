@@ -273,36 +273,44 @@ private struct VoiceSection: View {
 
     var body: some View {
         Section {
+            if let notice = VoiceNotice.caption(model.voiceAvailability), !model.isListening {
+                Label(notice, systemImage: "mic.slash")
+                    .font(.callout)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             LabeledContent("Status") {
                 Label(status, systemImage: statusSymbol)
                     .foregroundStyle(supported ? Color.secondary : Color.orange)
                     .lineLimit(2)
                     .multilineTextAlignment(.trailing)
             }
-            Toggle("Listen when the command bar opens", isOn: Binding(get: { model.settings.voice.listenOnOpen },
-                                                                     set: { v in model.update { $0.voice.listenOnOpen = v } }))
-            Toggle("Run when I stop talking", isOn: Binding(get: { model.settings.voice.runWhenUserStopsTalking },
-                                                           set: { v in model.update { $0.voice.runWhenUserStopsTalking = v } }))
-            VStack(alignment: .leading, spacing: 2) {
-                Toggle("Plan while I talk", isOn: Binding(get: { model.settings.voice.planWhileTalking },
-                                                          set: { v in model.update { $0.voice.planWhileTalking = v } }))
-                Text("When you pause, starts screen capture and a planner call before the task is committed, so the task starts sooner. Only setups with a planner.")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Picker("End-of-speech pause", selection: Binding(get: { model.settings.voice.endPauseMs },
-                                                             set: { v in model.update { $0.voice.endPauseMs = v } })) {
-                ForEach(VoiceSettings.pauseChoices, id: \.self) { ms in
-                    Text(String(format: "%.1f s", Double(ms) / 1000)).tag(ms)
+            Group {
+                Toggle("Listen when the command bar opens", isOn: Binding(get: { model.settings.voice.listenOnOpen },
+                                                                         set: { v in model.update { $0.voice.listenOnOpen = v } }))
+                Toggle("Run when I stop talking", isOn: Binding(get: { model.settings.voice.runWhenUserStopsTalking },
+                                                               set: { v in model.update { $0.voice.runWhenUserStopsTalking = v } }))
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle("Plan while I talk", isOn: Binding(get: { model.settings.voice.planWhileTalking },
+                                                              set: { v in model.update { $0.voice.planWhileTalking = v } }))
+                    Text("When you pause, starts screen capture and a planner call before the task is committed, so the task starts sooner. Only setups with a planner.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Picker("End-of-speech pause", selection: Binding(get: { model.settings.voice.endPauseMs },
+                                                                 set: { v in model.update { $0.voice.endPauseMs = v } })) {
+                    ForEach(VoiceSettings.pauseChoices, id: \.self) { ms in
+                        Text(String(format: "%.1f s", Double(ms) / 1000)).tag(ms)
+                    }
                 }
             }
+            .disabled(!supported)
         } header: {
             Text("Voice")
         } footer: {
             Text("Press ⌘L in the command bar to talk. While a task runs, talk over the agent to redirect it, or say \"stop\". Speech is turned into text on this Mac: audio never leaves it, and neither audio nor what you said is saved or logged.")
                 .font(.caption).foregroundStyle(.secondary)
         }
-        .disabled(!supported)
         .onAppear { model.refreshVoiceAvailability() }
     }
 

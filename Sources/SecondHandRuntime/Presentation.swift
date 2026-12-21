@@ -490,3 +490,18 @@ public struct VoiceCaption: Hashable, Sendable {
         isSpeaking ? draft.text : (lastUtterance ?? "")
     }
 }
+
+/// Why the microphone does nothing, as a short caption the command bar shows when the
+/// user clicks it (or presses ⌘L), and the voice settings show at the top.
+public enum VoiceNotice {
+    /// Nil when voice can run, or while it is still being checked.
+    public static func caption(_ availability: VoiceAvailability?) -> String? {
+        switch availability {
+        case .needsNewerSystem?: "Voice needs macOS 26 or later. You can type the task instead."
+        case .unsupportedLocale(let id)?: "On-device speech does not support \(id) yet. You can type the task instead."
+        case .microphoneDenied?: VoiceAvailability.microphoneDenied.summary
+        case .unavailable(let reason)?: "Voice is off: \(reason)"
+        case .ready?, .needsDownload?, .preparing?, nil: nil
+        }
+    }
+}

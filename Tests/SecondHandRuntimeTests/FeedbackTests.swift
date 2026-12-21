@@ -207,3 +207,15 @@ import Testing
     #expect(ScreenDestination.line(for: mixed, compatibleBaseURL: "https://openrouter.ai/api/v1")
         == "Screen is sent to openrouter.ai, Gemini and Anthropic while a task runs")
 }
+
+// MARK: - Why voice is off
+
+@Test func voiceSaysWhyItIsOff() {
+    #expect(VoiceNotice.caption(.needsNewerSystem) == "Voice needs macOS 26 or later. You can type the task instead.")
+    #expect(VoiceNotice.caption(.unsupportedLocale("ga_IE")) == "On-device speech does not support ga_IE yet. You can type the task instead.")
+    #expect(VoiceNotice.caption(.microphoneDenied)?.hasPrefix("Microphone access is off.") == true)
+    #expect(VoiceNotice.caption(.unavailable("No microphone found")) == "Voice is off: No microphone found")
+    for ok: VoiceAvailability? in [.ready, .needsDownload, .preparing(progress: 0.5), nil] {
+        #expect(VoiceNotice.caption(ok) == nil, "nothing to explain when voice can run or is still being checked")
+    }
+}

@@ -38,11 +38,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             UISnapshot(model: model, delegate: self, directory: dir).run()
             return
         }
-        if !model.settings.onboardingDone { showOnboarding() }
+        watchPermissions()
+        // A restart (ours, or macOS's "Quit & Reopen" after a grant) comes back to the
+        // window it left, with fresh state.
+        let resume = ResumeStore()
+        if let point = resume.load() {
+            resume.clear()
+            switch point.window {
+            case .permissions: showPermissions()
+            case .onboarding: showOnboarding(step: point.step)
+            }
+        } else if !model.settings.onboardingDone {
+            showOnboarding()
+        }
     }
 
-    func showOnboarding() {
-        WindowManager.shared.showOnboarding(model: model) { [weak self] task in
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        WindowManager.shared.isTerminating = true // closing windows now keeps the resume point
+        return .terminateNow
+    }
+
+    /// Permission state is checked when the app becomes active and when the menu bar
+    /// menu opens (opening it does not activate the app), on top of the center's polls.
+    private func watchPermissions() {
+        let center = NotificationCenter.default
+        let permissions = model.permissions
+        center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { permissions.refresh() }
+        }
+        center.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { permissions.refresh() }
+        }
+        permissions.onStatusChange = { _, status in
+            WindowManager.shared.permissionStatusChanged(status, center: permissions)
+            if permissions.allNeededGranted { ResumeStore().clear() } // nothing left to come back for
+        }
+    }
+
+    func showOnboarding(step: Int = 0) {
+        WindowManager.shared.showOnboarding(model: model, step: step) { [weak self] task in
             guard let self else { return }
             // Not started (a permission is missing, say): the bar shows why, with the task kept.
             if !self.model.start(task) { self.commandBar.show(prefill: task) }
@@ -69,7 +103,8 @@ struct MenuContent: View {
             Button("Stop") { model.stop() }
             Divider()
         } else {
-            Text(RunPreflight.statusLine(missing: model.missingRunPermissions, setupName: model.setupName))
+            Text(RunPreflight.statusLine(missing: model.missingRunPermissions, restartNeeded: model.restartNeededForRun,
+                                         setupName: model.setupName))
         }
         Text(model.screenLine)
         if !model.hotkeyAvailable {
@@ -101,6 +136,7 @@ struct MenuContent: View {
         Divider()
         Button("Quit Second Hand") {
             model.stop()
+            ResumeStore().clear() // a quit by hand reopens nothing next time
             NSApp.terminate(nil)
         }
         .keyboardShortcut("q")

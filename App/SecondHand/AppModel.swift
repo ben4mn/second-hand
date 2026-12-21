@@ -35,7 +35,7 @@ final class AppModel {
     private(set) var check: CheckStatus = .idle
     /// "Run anyway" for a grade F setup; reset after each run.
     var runAnyway = false
-    let permissions: PermissionsModel
+    let permissions: PermissionCenter
     /// The command bar's text. Voice fills it while the user talks.
     var commandText = ""
     /// The microphone and the live caption (command bar).
@@ -88,7 +88,7 @@ final class AppModel {
         var catalog: ModelCatalog
         var storedKeys: Set<ProviderKind> = []
         var voiceAvailability: VoiceAvailability? = .ready
-        var permissions: [PermissionKind: PermissionState]
+        var permissions: PermissionCenter
     }
 
     /// True in `--render-screens` mode.
@@ -115,7 +115,7 @@ final class AppModel {
         catalogError = loadError
         snapshot = SetupSnapshot(settings: loaded, catalog: catalog)
         presetOptions = SetupPicker.presets(catalog)
-        permissions = preview.map { PermissionsModel(fixed: $0.permissions) } ?? PermissionsModel()
+        permissions = preview?.permissions ?? PermissionCenter(system: SystemPermissions(), asked: UserDefaultsAskedStore())
         if let preview {
             environmentKeys = []
             storedKeys = preview.storedKeys
@@ -243,21 +243,43 @@ final class AppModel {
     }
 
     /// Permissions a run needs that are missing, as of the last check (the command bar
-    /// opening, the app becoming active, or a press of Run).
+    /// or the menu opening, the app becoming active, a poll, or a press of Run).
     var missingRunPermissions: [RunPermission] { permissions.missingForRun }
+    /// Missing ones that are on in System Settings but need a restart to work here.
+    var restartNeededForRun: [RunPermission] { permissions.restartNeeded.compactMap(\.runPermission) }
 
-    /// The command bar's message when a run cannot start for lack of a permission.
-    var permissionNotice: String? { RunPreflight.message(missingRunPermissions) }
+    @ObservationIgnored private var settingsOpen = false
+    @ObservationIgnored private var settingsTab: SettingsTab = .setup
+
+    /// The Settings window opened or closed. Its Permissions tab says it updates live,
+    /// so it polls while that tab shows.
+    func settingsWindowVisible(_ on: Bool) {
+        settingsOpen = on
+        permissions.setLive(settingsOpen && settingsTab == .permissions, for: "settings")
+    }
+
+    func settingsTabChanged(_ tab: SettingsTab) {
+        settingsTab = tab
+        permissions.setLive(settingsOpen && settingsTab == .permissions, for: "settings")
+    }
+
+    /// The command bar's notice when a run cannot start for lack of a permission.
+    var permissionNotice: RunNotice? { RunPreflight.notice(missing: missingRunPermissions, restartNeeded: restartNeededForRun) }
 
     /// Starts a task on the real screen. Only the user starts runs (command bar, its
     /// microphone, onboarding test); nothing in the app starts one on its own. False if
     /// it did not start: the setup cannot run, or a permission is missing (checked now).
     @discardableResult
     func start(_ task: String) -> Bool {
-        guard session == nil, canRun(task) else { return false }
+        guard session == nil else { return false }
         permissions.refresh()
-        let missing = missingRunPermissions
-        guard missing.isEmpty else {
+        switch RunStartCheck.decide(task: task, isRunning: isRunning, banner: banner, runAnyway: runAnyway,
+                                    missingKeys: missingKeys, missingPermissions: missingRunPermissions) {
+        case .start:
+            break
+        case .notReady:
+            return false
+        case .missingPermissions(let missing):
             Log.app.info("Run not started: missing \(missing.map(\.rawValue).joined(separator: ", "), privacy: .public)")
             return false
         }

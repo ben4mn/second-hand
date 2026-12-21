@@ -91,12 +91,18 @@ struct OnboardingView: View {
             .padding(.vertical, 14)
         }
         .frame(width: Self.size.width, height: Self.size.height)
+        // Every needed permission just came through: on to the next step.
+        .onChange(of: model.permissions.allNeededGranted) { _, granted in
+            if granted, step == 0 { step = 1 }
+        }
     }
 
     private var permissionsStep: some View {
         VStack(alignment: .leading, spacing: 8) {
-            PermissionsView(model: model.permissions, embedded: true)
-            if !model.permissions.allGranted {
+            PermissionsView(center: model.permissions, embedded: true,
+                            onGrantStarted: { ResumeStore().save(ResumePoint(window: .onboarding, step: 0)) },
+                            onRestart: { AppRestart.relaunch(resume: ResumePoint(window: .onboarding, step: 0)) })
+            if !model.permissions.allNeededGranted {
                 Text("You can continue now and grant these later from the menu bar.")
                     .font(.caption).foregroundStyle(.secondary)
             }

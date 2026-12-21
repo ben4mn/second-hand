@@ -1,68 +1,149 @@
+import SecondHandRuntime
 import SwiftUI
 
+/// The permissions and their flow: not granted, waiting for you (with steps), granted
+/// but restart needed (with Restart), granted. Words use the primary or secondary text
+/// colour; the symbol carries the colour.
 struct PermissionsView: View {
-    let model: PermissionsModel
-    /// Inside another screen (onboarding): no title, no outer padding.
+    let center: PermissionCenter
+    /// Inside another screen (onboarding, the Settings tab): no title, no outer padding.
     var embedded = false
+    /// A grant began: the window remembers where to come back after a restart.
+    var onGrantStarted: () -> Void = {}
+    var onRestart: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             if !embedded {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Second Hand needs a few permissions")
+                    Text(center.allNeededGranted ? "Second Hand has what it needs" : "Second Hand needs a few permissions")
                         .font(.title2.bold())
-                    Text("Status updates live. Some changes take effect after you quit and reopen the app.")
+                    Text("Status updates while this window is open.")
                         .foregroundStyle(.secondary)
                 }
             }
 
             VStack(spacing: 0) {
-                ForEach(PermissionKind.allCases) { kind in
-                    PermissionRow(kind: kind, state: model.state(kind), model: model)
-                    if kind != PermissionKind.allCases.last { Divider() }
+                ForEach(AppPermission.allCases) { p in
+                    PermissionRow(permission: p, center: center, onGrantStarted: onGrantStarted, onRestart: onRestart)
+                    if p != AppPermission.allCases.last { Divider() }
                 }
             }
             .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
 
+            if let line = PermissionSummary.line(center) {
+                Label {
+                    Text(line).foregroundStyle(.primary)
+                } icon: {
+                    Image(systemName: center.restartNeeded.isEmpty ? "checkmark.seal.fill" : "arrow.clockwise.circle.fill")
+                        .foregroundStyle(center.restartNeeded.isEmpty ? Color.green : Color.orange)
+                }
+                .font(.callout.weight(.medium))
+                .fixedSize(horizontal: false, vertical: true)
+            }
+
             Text("Screen frames go only to the model provider you choose, using your own API key. Speech is turned into text on this Mac; audio never leaves it.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(embedded ? 0 : 24)
-        .frame(width: embedded ? nil : 520)
+        .frame(width: embedded ? nil : 580)
     }
 }
 
 private struct PermissionRow: View {
-    let kind: PermissionKind
-    let state: PermissionState
-    let model: PermissionsModel
+    let permission: AppPermission
+    let center: PermissionCenter
+    var onGrantStarted: () -> Void
+    var onRestart: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: kind.symbol)
-                .font(.title2)
-                .frame(width: 32)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(kind.title).font(.headline)
-                Text(kind.detail).font(.subheadline).foregroundStyle(.secondary)
+        let look = center.look(permission)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 12) {
+                Image(systemName: permission.symbol)
+                    .font(.title2)
+                    .frame(width: 32)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(permission.title).font(.headline)
+                    Text(permission.detail)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .layoutPriority(1)
+                Spacer(minLength: 8)
+                status(look)
+                switch look.action {
+                case .grant?:
+                    Button("Grant") {
+                        center.grant(permission)
+                        onGrantStarted()
+                    }
+                case .restart?:
+                    Button("Restart", action: onRestart)
+                        .buttonStyle(.borderedProminent)
+                case nil:
+                    EmptyView()
+                }
+                Button { center.openSettings(permission) } label: { Image(systemName: "gear") }
+                    .buttonStyle(.borderless)
+                    .help("Open \(permission.title) in System Settings")
+                    .accessibilityLabel("Open \(permission.title) in System Settings")
             }
-            Spacer()
-            Label(state.label, systemImage: state == .granted ? "checkmark.circle.fill" : "xmark.circle")
-                .labelStyle(.titleAndIcon)
-                .foregroundStyle(state == .granted ? .green : .secondary)
-                .font(.subheadline)
-            if state != .granted {
-                Button("Grant") { model.request(kind) }
+            if !look.steps.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(look.steps, id: \.self) { Text($0) }
+                }
+                .font(.callout)
+                .padding(.leading, 44)
             }
-            Button {
-                model.openSettings(kind)
-            } label: {
-                Image(systemName: "gear")
+            if let help = look.help {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Label {
+                        Text(help).foregroundStyle(.primary)
+                    } icon: {
+                        Image(systemName: "questionmark.circle").foregroundStyle(.orange)
+                    }
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Button("Reset") {
+                        let id = Bundle.main.bundleIdentifier ?? ""
+                        Task { await center.reset(permission, bundleID: id) }
+                    }
+                    .help("Clears Second Hand's \(permission.title) entry (tccutil reset) and asks again")
+                }
+                .padding(.leading, 44)
             }
-            .buttonStyle(.borderless)
-            .help("Open System Settings")
         }
         .padding(12)
+    }
+
+    private func status(_ look: PermissionRowLook) -> some View {
+        HStack(spacing: 6) {
+            if look.showsProgress {
+                ProgressView().controlSize(.small)
+            } else {
+                Image(systemName: look.symbol).foregroundStyle(tint(look.tone))
+            }
+            Text(look.statusText)
+                .foregroundStyle(look.tone == .neutral ? .secondary : .primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.trailing)
+        }
+        .font(.subheadline)
+        .frame(maxWidth: 190, alignment: .trailing)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func tint(_ tone: PermissionRowLook.Tone) -> Color {
+        switch tone {
+        case .neutral: .secondary
+        case .amber: .orange
+        case .green: .green
+        }
     }
 }

@@ -68,16 +68,26 @@ struct CommandBarView: View {
 
             if let notice = model.permissionNotice {
                 HStack(spacing: 8) {
-                    Label(notice, systemImage: "lock.shield")
-                        .font(.callout)
-                        .foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Label {
+                        Text(notice.text).foregroundStyle(.primary)
+                    } icon: {
+                        Image(systemName: notice.action == .restart ? "arrow.clockwise.circle.fill" : "lock.shield.fill")
+                            .foregroundStyle(.orange)
+                    }
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
-                    Button("Open Permissions", action: onOpenPermissions)
-                        .controlSize(.small)
+                    switch notice.action {
+                    case .openPermissions:
+                        Button("Open Permissions", action: onOpenPermissions)
+                    case .restart:
+                        Button("Restart") { AppRestart.relaunch(resume: nil) }
+                    }
                 }
+                .controlSize(.small)
                 .padding(8)
-                .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.orange.opacity(0.35)))
             }
 
             if showsRecent {

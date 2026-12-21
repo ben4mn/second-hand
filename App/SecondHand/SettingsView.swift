@@ -26,8 +26,10 @@ struct SettingsView: View {
                 .tabItem { Label("General", systemImage: "gearshape") }
                 .tag(SettingsTab.general)
             ScrollView {
-                PermissionsView(model: model.permissions)
-                    .frame(maxWidth: .infinity)
+                PermissionsView(center: model.permissions, embedded: true,
+                                onGrantStarted: { ResumeStore().save(ResumePoint(window: .permissions, step: 0)) },
+                                onRestart: { AppRestart.relaunch(resume: ResumePoint(window: .permissions, step: 0)) })
+                    .padding(20)
             }
             .tabItem { Label("Permissions", systemImage: "lock.shield") }
             .tag(SettingsTab.permissions)
@@ -35,6 +37,8 @@ struct SettingsView: View {
         // The window is resizable down to its minimum; each tab scrolls inside it.
         .frame(minWidth: WindowManager.settingsMinSize.width, maxWidth: .infinity,
                minHeight: WindowManager.settingsMinSize.height, maxHeight: .infinity)
+        .onAppear { model.settingsTabChanged(tab) }
+        .onChange(of: tab) { model.settingsTabChanged(tab) }
     }
 }
 

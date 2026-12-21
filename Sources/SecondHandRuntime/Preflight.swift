@@ -1,4 +1,5 @@
 import Foundation
+import SecondHandProtocol
 
 /// A permission a run cannot start without.
 public enum RunPermission: String, CaseIterable, Hashable, Sendable {
@@ -37,7 +38,51 @@ public enum RunPreflight {
 
     /// The menu bar's status line.
     public static func statusLine(missing: [RunPermission], setupName: String) -> String {
-        missing.isEmpty ? "Ready · \(setupName)" : "Needs permission: \(Phrase.list(missing.map(\.title)))"
+        statusLine(missing: missing, restartNeeded: [], setupName: setupName)
+    }
+
+    /// The menu bar's status line, telling a grant that needs a restart from one that is off.
+    public static func statusLine(missing: [RunPermission], restartNeeded: [RunPermission], setupName: String) -> String {
+        if missing.isEmpty { return "Ready · \(setupName)" }
+        let off = missing.filter { !restartNeeded.contains($0) }
+        if off.isEmpty { return "Restart to finish: \(Phrase.list(missing.map(\.title)))" }
+        return "Needs permission: \(Phrase.list(off.map(\.title)))"
+    }
+
+    /// The command bar's notice: what is still off (with "Open Permissions") comes first;
+    /// a grant that only needs a restart says so (with "Restart").
+    public static func notice(missing: [RunPermission], restartNeeded: [RunPermission]) -> RunNotice? {
+        guard !missing.isEmpty else { return nil }
+        let off = missing.filter { !restartNeeded.contains($0) }
+        if let text = message(off) { return RunNotice(text: text, action: .openPermissions) }
+        let verb = missing.count == 1 ? "is" : "are"
+        return RunNotice(text: "\(Phrase.list(missing.map(\.title))) \(verb) on. Restart Second Hand to use \(missing.count == 1 ? "it" : "them").",
+                         action: .restart)
+    }
+}
+
+/// A line in the command bar and the button beside it.
+public struct RunNotice: Hashable, Sendable {
+    public enum Action: Hashable, Sendable { case openPermissions, restart }
+    public var text: String
+    public var action: Action
+}
+
+/// Whether Run starts a task now.
+public enum RunStartCheck: Hashable, Sendable {
+    case start
+    /// The task is empty, a run is active, the setup may not run or a key is missing:
+    /// Run is disabled and the hint says why.
+    case notReady
+    /// A permission is missing (checked just before the start): the bar names it.
+    case missingPermissions([RunPermission])
+
+    public static func decide(task: String, isRunning: Bool, banner: ReadinessBanner, runAnyway: Bool,
+                              missingKeys: [ProviderKind], missingPermissions: [RunPermission]) -> RunStartCheck {
+        guard CommandBarLogic.canRun(task: task, isRunning: isRunning, banner: banner, runAnyway: runAnyway, missingKeys: missingKeys) else {
+            return .notReady
+        }
+        return missingPermissions.isEmpty ? .start : .missingPermissions(missingPermissions)
     }
 }
 

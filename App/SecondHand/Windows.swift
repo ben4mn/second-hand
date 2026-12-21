@@ -41,7 +41,7 @@ final class FloatingPanel: NSPanel {
 
 extension FloatingPanel {
     /// The command bar's panel with its view, sized to it (also used by `--render-screens`).
-    static func commandBar(_ view: CommandBarView) -> FloatingPanel {
+    static func commandBar<V: View>(_ view: V) -> FloatingPanel {
         let p = FloatingPanel(focusable: true)
         let host = NSHostingView(rootView: view)
         host.sizingOptions = [.intrinsicContentSize] // the panel follows the view's size from here on
@@ -51,7 +51,7 @@ extension FloatingPanel {
     }
 
     /// The HUD pill's panel with its view (also used by `--render-screens`).
-    static func hud(_ view: HUDView) -> FloatingPanel {
+    static func hud<V: View>(_ view: V) -> FloatingPanel {
         let p = FloatingPanel(focusable: true)
         p.level = .statusBar
         p.isMovableByWindowBackground = true
@@ -282,26 +282,57 @@ final class WindowManager {
     private var windows: [String: NSWindow] = [:]
     private var closeObservers: [String: NSObjectProtocol] = [:]
 
+    /// True once the app is quitting (ours, or macOS's "Quit & Reopen"): closing windows
+    /// then keeps the resume point.
+    var isTerminating = false
+
     func showSettings(model: AppModel) {
-        show("settings", title: "Second Hand Settings") { SettingsView(model: model) }
-        model.permissions.refresh() // its Permissions tab; the app becoming active checks again
+        show("settings", title: "Second Hand Settings", visible: { model.settingsWindowVisible($0) }) { SettingsView(model: model) }
+        model.permissions.refresh() // the app becoming active checks again
     }
 
-    func showOnboarding(model: AppModel, onTestRun: @escaping (String) -> Void) {
+    /// Onboarding at `step` (a restart comes back to the step it left).
+    func showOnboarding(model: AppModel, step: Int = 0, onTestRun: @escaping (String) -> Void) {
         let permissions = model.permissions
-        show("onboarding", title: "Welcome to Second Hand", visible: { permissions.setLive($0, for: "onboarding") }) {
+        show("onboarding", title: "Welcome to Second Hand", fresh: true, resumes: true,
+             visible: { permissions.setLive($0, for: "onboarding") }) {
             OnboardingView(model: model, onFinish: { [weak self] in self?.close("onboarding") },
                            onTestRun: { [weak self] task in
                                self?.close("onboarding")
                                onTestRun(task)
-                           })
+                           },
+                           initialStep: step)
         }
     }
 
     func showPermissions(model: AppModel) {
         let permissions = model.permissions
-        show("permissions", title: "Permissions", visible: { permissions.setLive($0, for: "permissions") }) {
-            PermissionsView(model: permissions)
+        let point = ResumePoint(window: .permissions, step: 0)
+        show("permissions", title: "Permissions", resumes: true, visible: { permissions.setLive($0, for: "permissions") }) {
+            PermissionsView(center: permissions, onGrantStarted: { ResumeStore().save(point) },
+                            onRestart: { AppRestart.relaunch(resume: point) })
+        }
+    }
+
+    /// Keeps a window that shows permissions in view while a grant is in progress (above
+    /// System Settings, beside it), and brings it forward when a row turns granted.
+    func permissionStatusChanged(_ status: PermissionStatus, center: PermissionCenter) {
+        for id in ["permissions", "onboarding", "settings"] {
+            guard let w = windows[id], w.isVisible else { continue }
+            if center.anyWaiting {
+                if w.level != .floating {
+                    w.level = .floating
+                    if let screen = w.screen ?? NSScreen.main {
+                        w.setFrameOrigin(PanelPlacement.besideSystemSettings(in: screen.visibleFrame, size: w.frame.size))
+                    }
+                }
+            } else if w.level == .floating {
+                w.level = .normal
+            }
+            if status == .granted || status == .restartNeeded {
+                w.orderFrontRegardless()
+                NSApp.activate()
+            }
         }
     }
 
@@ -335,8 +366,16 @@ final class WindowManager {
     func close(_ id: String) { windows[id]?.close() }
 
     /// `visible` hears true each time the window is shown and false when it closes.
-    private func show<V: View>(_ id: String, title: String, visible: (@MainActor @Sendable (Bool) -> Void)? = nil,
-                               @ViewBuilder content: () -> V) {
+    /// `fresh` rebuilds the window (a new start step). `resumes`: closing it by hand
+    /// drops the resume point (a restart then opens nothing).
+    private func show<V: View>(_ id: String, title: String, fresh: Bool = false, resumes: Bool = false,
+                               visible: (@MainActor @Sendable (Bool) -> Void)? = nil, @ViewBuilder content: () -> V) {
+        if fresh, let old = windows[id] {
+            if let o = closeObservers[id] { NotificationCenter.default.removeObserver(o) }
+            closeObservers[id] = nil
+            windows[id] = nil
+            old.close()
+        }
         visible?(true)
         if let w = windows[id] {
             w.makeKeyAndOrderFront(nil)
@@ -345,9 +384,11 @@ final class WindowManager {
         }
         let w = Self.makeWindow(id: id, title: title, content: content)
         windows[id] = w
-        if let visible {
-            closeObservers[id] = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { _ in
-                MainActor.assumeIsolated { visible(false) }
+        closeObservers[id] = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                visible?(false)
+                w.level = .normal
+                if resumes, self?.isTerminating == false { ResumeStore().clear() }
             }
         }
         w.makeKeyAndOrderFront(nil)

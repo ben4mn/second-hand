@@ -1,4 +1,5 @@
 import Foundation
+import SecondHandProtocol
 import Testing
 @testable import SecondHandRuntime
 
@@ -205,4 +206,31 @@ final class MemoryAsked: AskedStore, @unchecked Sendable {
     let visible = CGRect(x: 0, y: 0, width: 1440, height: 900)
     let p = PanelPlacement.besideSystemSettings(in: visible, size: CGSize(width: 520, height: 500))
     #expect(p == CGPoint(x: 1440 - 520 - 24, y: 200), "the right edge, centred top to bottom")
+}
+
+// MARK: - What the command bar and the menu say
+
+@Test func aGrantThatNeedsARestartIsNamedAsSuch() throws {
+    #expect(RunPreflight.notice(missing: [], restartNeeded: []) == nil)
+    let restart = try #require(RunPreflight.notice(missing: [.screenRecording], restartNeeded: [.screenRecording]))
+    #expect(restart.text == "Screen Recording is on. Restart Second Hand to use it." && restart.action == .restart)
+    let both = try #require(RunPreflight.notice(missing: [.screenRecording, .inputMonitoring], restartNeeded: [.screenRecording]))
+    #expect(both.text == "Second Hand needs Input Monitoring before it can run a task." && both.action == .openPermissions,
+            "what is still off comes first")
+    #expect(RunPreflight.statusLine(missing: [.screenRecording], restartNeeded: [.screenRecording], setupName: "x")
+        == "Restart to finish: Screen Recording")
+    #expect(RunPreflight.statusLine(missing: [.accessibility], restartNeeded: [], setupName: "x") == "Needs permission: Accessibility")
+}
+
+@Test func runStartsOnlyWhenEverythingIsReady() {
+    let cat = TestCatalog.catalog
+    let ok = ReadinessBanner(SetupGrader.grade(TestCatalog.fastSetup, catalog: cat), catalog: cat)
+    func decide(_ task: String = "open TextEdit", running: Bool = false, keys: [ProviderKind] = [], perms: [RunPermission] = []) -> RunStartCheck {
+        RunStartCheck.decide(task: task, isRunning: running, banner: ok, runAnyway: false, missingKeys: keys, missingPermissions: perms)
+    }
+    #expect(decide() == .start)
+    #expect(decide("  ") == .notReady)
+    #expect(decide(running: true) == .notReady)
+    #expect(decide(keys: [.anthropic]) == .notReady)
+    #expect(decide(perms: [.screenRecording]) == .missingPermissions([.screenRecording]), "checked last, just before the start")
 }

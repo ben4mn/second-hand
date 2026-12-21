@@ -55,6 +55,7 @@ public struct ReadinessBanner: Hashable, Sendable {
         title = "Cannot run"
         basis = reason
         messages = []
+        allNotes = []
     }
 
     /// Nothing measured or tested stands behind the grade: its C is a cap, not a result.

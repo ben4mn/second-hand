@@ -182,6 +182,10 @@ final class AppModel {
     var selectedPresetID: String? { snapshot.preset?.id }
     /// The Settings card for the chosen preset.
     var presetDetail: PresetDetail? { snapshot.presetDetail }
+    /// The model that sees the screen and acts, in the chosen setup.
+    var actorName: String { snapshot.actorName }
+    /// The chosen setup talks to an OpenAI-compatible server (its URL is needed).
+    var needsServerURL: Bool { snapshot.needsServerURL }
     /// "Screen is sent to Anthropic while a task runs" or "Screen stays on this Mac".
     var screenLine: String { snapshot.screenLine }
 
@@ -371,9 +375,8 @@ final class AppModel {
     /// pointer is not over the pill. A failure stays until it is closed or a task starts.
     private func scheduleHide() {
         hideTask?.cancel()
-        guard let result = hud.result, !result.staysUntilClosed else { return }
+        guard var countdown = ResultCountdown.forResult(hud.result, start: Date()) else { return } // a failure stays
         hideTask = Task { [weak self] in
-            var countdown = ResultCountdown(start: Date())
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(250))
                 guard let self, !Task.isCancelled else { return }
@@ -401,28 +404,41 @@ final class AppModel {
     }
 
     func stop() { Task { await session?.stop() } }
+    /// A pill button was pressed: the ones after which the agent goes on typing give the
+    /// keyboard back (`HUDAction.givesFocusBack`).
+    func pillPressed(_ action: HUDAction) {
+        if action.givesFocusBack { onPromptAnswered?() }
+    }
+
     func pause() {
-        onPromptAnswered?() // a click on the pill made it key; the agent types again after Resume
+        pillPressed(.pause) // a click on the pill made it key; the agent types again after Resume
         Task { await session?.pause() }
     }
 
     func resume() {
-        onPromptAnswered?()
+        pillPressed(.resume)
         Task { await session?.resume() }
+    }
+
+    /// Runs the failed task again (the failure pill's Try again).
+    func tryAgain() {
+        let task = hud.task
+        guard !task.isEmpty, !hud.isActive else { return }
+        if !start(task) { commandText = task } // not ready: the bar shows why
     }
     /// Allow is ignored until the gate arms it; Deny is never delayed.
     func confirm(_ approved: Bool) {
         if approved, !confirmationGate.mayAllow(now: Date()) { return }
         confirmationGate.noteAnswered()
         updateAllowArming()
-        onPromptAnswered?()
+        pillPressed(approved ? .allow : .deny)
         Task { await session?.confirm(approved) }
     }
 
     func answer(_ text: String) {
         confirmationGate.noteAnswered()
         updateAllowArming()
-        onPromptAnswered?()
+        pillPressed(.answer)
         Task { await session?.answer(text) }
     }
 

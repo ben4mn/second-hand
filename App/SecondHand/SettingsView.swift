@@ -75,7 +75,8 @@ struct SetupPane: View {
                 }
                 if model.usesCompatibleProvider {
                     LabeledContent("Server URL") {
-                        TextField("Server URL", text: $baseURL, prompt: Text(verbatim: RuntimeCatalog.localBaseURL.absoluteString))
+                        TextField("Server URL", text: $baseURL, prompt: Text(verbatim: RuntimeCatalog.localBaseURL.absoluteString), axis: .vertical)
+                            .lineLimit(1...3) // a long URL wraps instead of running out of the field
                             .labelsHidden() // in a Form the title would show as a second label
                             .multilineTextAlignment(.leading)
                             .textFieldStyle(.roundedBorder)
@@ -96,7 +97,8 @@ struct SetupPane: View {
                     Spacer()
                     checkButton
                 }
-                ReadinessBannerView(banner: model.banner, onUseRecommended: { id in model.update { $0.selectPreset(id) } })
+                ReadinessBannerView(banner: model.banner, onUseRecommended: { id in model.update { $0.selectPreset(id) } },
+                                    showsTitle: false) // the headline is in the row above
                 checkStatus
                 if model.banner.style == .none, !model.banner.allNotes.isEmpty {
                     ForEach(model.banner.allNotes, id: \.self) { n in
@@ -123,20 +125,7 @@ struct SetupPane: View {
         .help("Sends 10 drawn test screens to the actor model and times its clicks. Uses your API key; never touches your screen.")
     }
 
-    @ViewBuilder private var checkStatus: some View {
-        switch model.check {
-        case .idle:
-            if !model.missingKeys.isEmpty {
-                Text("Add the \(model.missingKeys[0].displayName) key in API Keys to run the check.").font(.caption).foregroundStyle(.secondary)
-            }
-        case .running:
-            Text("Checking: 10 test screens…").font(.caption).foregroundStyle(.secondary)
-        case .done(let grade, let summary):
-            HStack { GradeBadge(grade: grade); Text(summary).font(.caption) }
-        case .failed(let m):
-            Label(m, systemImage: "xmark.octagon").font(.caption).foregroundStyle(.red)
-        }
-    }
+    private var checkStatus: some View { CheckStatusLine(model: model) }
 }
 
 /// The chosen preset in full: name, grade, summary, any warning, and each role's model.
@@ -154,10 +143,7 @@ private struct PresetCard: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if let w = card.warning {
-                Label(w, systemImage: "exclamationmark.triangle")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
+                NoticeLabel(text: w, symbol: "exclamationmark.triangle.fill", tint: .orange)
             }
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 3) {
                 ForEach(card.roles, id: \.role) { r in
@@ -251,12 +237,12 @@ private struct KeyRow: View {
                 if needed { Text("used by this setup").font(.caption2).foregroundStyle(.secondary) }
                 Spacer()
                 if stored {
-                    Label("In Keychain", systemImage: "checkmark.seal.fill").font(.caption).foregroundStyle(.green)
+                    NoticeLabel(text: "In Keychain", symbol: "checkmark.seal.fill", tint: .green)
                 } else if model.hasEnvironmentKey(provider) {
-                    Label("From \(provider.environmentVariable)", systemImage: "terminal").font(.caption).foregroundStyle(.secondary)
+                    NoticeLabel(text: "From \(provider.environmentVariable)", symbol: "terminal", tint: .secondary)
                 } else {
-                    Label("Not set", systemImage: needed ? "exclamationmark.circle.fill" : "circle.dashed")
-                        .font(.caption).foregroundStyle(needed ? .red : .secondary)
+                    NoticeLabel(text: needed ? "Needed, not set" : "Not set", symbol: needed ? "exclamationmark.circle.fill" : "circle.dashed",
+                                tint: needed ? .red : .secondary)
                 }
             }
             HStack {
@@ -264,14 +250,25 @@ private struct KeyRow: View {
                     .labelsHidden()
                     .textFieldStyle(.roundedBorder)
                     .onSubmit(save)
-                Button("Save", action: save).disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
-                if stored {
-                    Button("Remove", role: .destructive) { model.removeKey(for: provider) }
+                // A fixed slot: Save sits at the same place in every row.
+                HStack(spacing: 8) {
+                    if stored {
+                        Button("Remove", role: .destructive) { model.removeKey(for: provider) }
+                    }
+                    Button("Save", action: save).disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
-                if let url = provider.keyHelpURL {
-                    Link(destination: url) { Image(systemName: "arrow.up.right.square") }
-                        .help("Get a \(provider.displayName) key")
+                .frame(width: 150, alignment: .trailing)
+                // The same slot in every row, so the buttons line up.
+                Group {
+                    if let url = provider.keyHelpURL {
+                        Link(destination: url) { Image(systemName: "arrow.up.right.square") }
+                            .help("Get a \(provider.displayName) key")
+                            .accessibilityLabel("Get a \(provider.displayName) key")
+                    } else {
+                        Color.clear
+                    }
                 }
+                .frame(width: 18)
             }
         }
         .padding(.vertical, 2)
@@ -291,16 +288,13 @@ private struct VoiceSection: View {
     var body: some View {
         Section {
             if let notice = VoiceNotice.caption(model.voiceAvailability), !model.isListening {
-                Label(notice, systemImage: "mic.slash")
-                    .font(.callout)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            LabeledContent("Status") {
-                Label(status, systemImage: statusSymbol)
-                    .foregroundStyle(supported ? Color.secondary : Color.orange)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.trailing)
+                // The reason, once (no separate status line saying the same).
+                NoticeLabel(text: notice, symbol: "mic.slash.fill", tint: .orange, font: .callout)
+            } else {
+                LabeledContent("Status") {
+                    NoticeLabel(text: status, symbol: statusSymbol, tint: supported ? .secondary : .orange, font: .body)
+                        .multilineTextAlignment(.trailing)
+                }
             }
             Group {
                 Toggle("Listen when the command bar opens", isOn: Binding(get: { model.settings.voice.listenOnOpen },
@@ -376,10 +370,7 @@ struct GeneralPane: View {
                 }
                 if let hotkeyError { Text(hotkeyError).font(.caption).foregroundStyle(.red) }
                 if !model.hotkeyAvailable, !recording {
-                    Label(HotkeyNotice.settingsMessage(model.settings.hotkey), systemImage: "exclamationmark.triangle")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
+                    NoticeLabel(text: HotkeyNotice.settingsMessage(model.settings.hotkey), symbol: "exclamationmark.triangle.fill", tint: .orange)
                 }
             }
 

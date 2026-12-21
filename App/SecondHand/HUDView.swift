@@ -30,6 +30,18 @@ struct HUDView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             }
+            if hud.result?.staysUntilClosed == true {
+                // Their own row, so the header keeps room for the task.
+                HStack {
+                    Spacer()
+                    Button { model.copyResult() } label: { Label("Copy", systemImage: "doc.on.doc") }
+                        .help("Copy the full message")
+                    Button { model.tryAgain() } label: { Label("Try again", systemImage: "arrow.clockwise") }
+                        .buttonStyle(.borderedProminent)
+                        .help("Run the same task again")
+                }
+                .controlSize(.small)
+            }
             switch hud.mode {
             case .waiting(.confirm(let reason)):
                 confirmRow(reason)
@@ -41,10 +53,7 @@ struct HUDView: View {
                 EmptyView()
             }
             if let w = hud.warning, hud.isActive {
-                Label(w, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .lineLimit(2)
+                NoticeLabel(text: w, symbol: "exclamationmark.triangle.fill", tint: .orange)
             }
         }
         .padding(.horizontal, 14)
@@ -72,11 +81,10 @@ struct HUDView: View {
                     .font(.callout.weight(.semibold))
                     .lineLimit(1)
                 if hud.subtitleIsCommand {
-                    Text(hud.subtitle)
-                        .font(.caption.monospaced())
+                    Text(hud.subtitle) // what it is doing, in plain words
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                        .truncationMode(.middle)
                 } else {
                     // The task: it wraps, so its meaning is never cut.
                     Text(hud.subtitle)
@@ -95,29 +103,32 @@ struct HUDView: View {
             }
             if hud.isActive {
                 if model.canUseVoice {
-                    Button { model.toggleListening() } label: {
+                    Button {
+                        model.pillPressed(.toggleMicrophone)
+                        model.toggleListening()
+                    } label: {
                         Image(systemName: model.isListening ? "mic.fill" : "mic.slash")
                     }
                     .tint(model.isListening ? .red : nil)
                     .help(model.isListening ? "Stop listening" : "Listen, so you can talk over the agent")
+                    .accessibilityLabel(model.isListening ? "Stop listening" : "Listen")
                 }
                 if hud.mode == .running {
                     Button { model.pause() } label: { Image(systemName: "pause.fill") }
                         .help("Pause")
+                        .accessibilityLabel("Pause")
                 }
                 Button(role: .destructive) { model.stop() } label: {
                     Label("Stop", systemImage: "stop.fill")
                 }
+                .buttonStyle(.borderedProminent) // white on red: readable
                 .tint(.red)
                 .help("Stop (or press Esc twice)")
             } else {
-                if hud.result?.staysUntilClosed == true {
-                    Button { model.copyResult() } label: { Label("Copy", systemImage: "doc.on.doc") }
-                        .help("Copy the full message")
-                }
                 Button { model.dismissHUD() } label: { Image(systemName: "xmark") }
                     .buttonStyle(.borderless)
                     .help("Close")
+                    .accessibilityLabel("Close")
             }
         }
         .buttonStyle(.bordered)
@@ -172,11 +183,14 @@ struct HUDView: View {
                 .font(.callout)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer()
-            Button("Deny") { answerConfirmation(false) }
+            Button { answerConfirmation(false) } label: { Label("Deny", systemImage: "xmark") }
+                .buttonStyle(.bordered)
                 .keyboardShortcut(.cancelAction)
-            Button("Allow") { answerConfirmation(true) }
+                .help("Deny (Esc)")
+            Button { answerConfirmation(true) } label: { Label("Allow", systemImage: "checkmark") }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
+                .help("Allow (Return)")
                 .disabled(!model.allowArmed) // half a second after the prompt appears; never right after an answer
         }
         .controlSize(.regular)
@@ -200,7 +214,7 @@ struct HUDView: View {
                     .textFieldStyle(.roundedBorder)
                     .onSubmit(sendAnswer)
                 Button("Answer", action: sendAnswer)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.bordered) // the standard disabled look while the field is empty
                     .disabled(answer.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
@@ -217,13 +231,12 @@ struct HUDView: View {
 
     private func pausedRow(_ p: PauseInfo) -> some View {
         HStack(spacing: 8) {
+            // The headline says why it paused, and Stop is in the header: once each.
             switch p {
-            case .userTookOver: Text("You took over. Resume when you're done?")
-            case .requested: Text("Paused. Resume?")
-            case .error(let m): Text(m).lineLimit(2)
+            case .userTookOver, .requested: Text("Resume when you're ready.")
+            case .error(let m): Text(m).fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
-            Button("Stop") { model.stop() }
             Button("Resume") { model.resume() }
                 .buttonStyle(.borderedProminent)
         }

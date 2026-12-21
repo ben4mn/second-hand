@@ -23,7 +23,7 @@ import Testing
     #expect(h.mode == .running)
     h.apply(.command(ParsedCommand(seq: 1, frame: FrameID(1), sourceLine: "click 1,1",
                                    command: .click(at: ActionPoint(1, 1), button: .left, count: 1))))
-    #expect(h.subtitle == "click 1,1")
+    #expect(h.subtitle == "Clicking")
     h.apply(.finished(.stopped))
     #expect(h.subtitle == "rename the photos", "a finished pill names the task again")
     #expect(HUDState().subtitle == "Starting…")
@@ -268,4 +268,52 @@ import Testing
     #expect(h.subtitleIsCommand, "a command: one monospaced line")
     h.apply(.finished(.stopped))
     #expect(!h.subtitleIsCommand)
+}
+
+// MARK: - Plain words in the HUD
+
+private func parsed(_ c: Command, _ line: String = "x") -> ParsedCommand { ParsedCommand(seq: 1, frame: FrameID(1), sourceLine: line, command: c) }
+
+@Test func theHUDSaysWhatTheAgentDoesInPlainWords() {
+    #expect(HUDState.describe(parsed(.click(at: ActionPoint(812, 96), button: .left, count: 1), "click 812,96")) == "Clicking")
+    #expect(HUDState.describe(parsed(.click(at: nil, button: .left, count: 2))) == "Double-clicking")
+    #expect(HUDState.describe(parsed(.click(at: nil, button: .right, count: 1))) == "Right-clicking")
+    #expect(HUDState.describe(parsed(.type("hello"))) == "Typing")
+    #expect(HUDState.describe(parsed(.typeDelta("he"))) == "Typing")
+    #expect(HUDState.describe(parsed(.scroll(dy: 3, dx: 0, at: nil))) == "Scrolling")
+    #expect(HUDState.describe(parsed(.drag(from: ActionPoint(1, 1), to: ActionPoint(2, 2)))) == "Dragging")
+    #expect(HUDState.describe(parsed(.move(to: ActionPoint(1, 1), speed: nil))) == "Moving the pointer")
+    #expect(HUDState.describe(parsed(.waitChange(timeoutMs: nil))) == "Waiting for the screen")
+    #expect(HUDState.describe(parsed(.wait(ms: 500))) == "Waiting")
+    #expect(HUDState.describe(parsed(.key([])))  == "Pressing keys")
+}
+
+@Test func nothingStaleShowsWhileTheAgentWaitsOnTheUser() {
+    var h = HUDState(task: "send the report")
+    h.apply(.started(task: "send the report"))
+    h.apply(.command(parsed(.click(at: ActionPoint(1, 1), button: .left, count: 1))))
+    #expect(h.subtitle == "Clicking" && h.subtitleIsCommand)
+    for wait: SessionEvent in [.prompt(.confirm("Send?")), .prompt(.question("Which?")), .paused(.userTookOver(.mouse)), .paused(.requested)] {
+        var w = h
+        w.apply(wait)
+        #expect(w.subtitle == "send the report" && !w.subtitleIsCommand, "the task, not the last command")
+    }
+}
+
+// MARK: - Focus and hiding
+
+@Test func everyPillButtonThatLetsTheAgentGoOnGivesFocusBack() {
+    for a: HUDAction in [.allow, .deny, .answer, .pause, .resume, .toggleMicrophone] {
+        #expect(a.givesFocusBack, "\(a): the agent types again next, so the pill lets go of the keyboard")
+    }
+    for a: HUDAction in [.stop, .close, .copy, .tryAgain] { #expect(!a.givesFocusBack) }
+}
+
+@Test func onlyResultsThatDoNotStayGetACountdown() {
+    let t0 = Date(timeIntervalSince1970: 0)
+    #expect(ResultCountdown.forResult(RunResult(.done(summary: "", verified: true)), start: t0) != nil)
+    #expect(ResultCountdown.forResult(RunResult(.stopped), start: t0) != nil)
+    #expect(ResultCountdown.forResult(RunResult(.failed("x")), start: t0) == nil, "a failure stays until closed")
+    #expect(ResultCountdown.forResult(RunResult(.stopped, pausedError: "e"), start: t0) == nil)
+    #expect(ResultCountdown.forResult(nil, start: t0) == nil)
 }

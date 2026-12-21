@@ -41,7 +41,9 @@ struct CommandBarView: View {
                         .frame(width: 26)
                 }
                 ZStack(alignment: .leading) {
-                    TextField(voice.isListening ? "Listening…" : "What should I do?", text: $model.commandText)
+                    // Grows to four lines, then scrolls: the user can read what Run will do.
+                    TextField(voice.isListening ? "Listening…" : "What should I do?", text: $model.commandText, axis: .vertical)
+                        .lineLimit(1...4)
                         .textFieldStyle(.plain)
                         .font(.title2)
                         .focused($focused)
@@ -92,6 +94,11 @@ struct CommandBarView: View {
 
             if showsRecent {
                 VStack(alignment: .leading, spacing: 0) {
+                    Text("Recent")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 2)
                     ForEach(model.recent.latest()) { run in
                         RecentRunRow(run: run) {
                             model.useRecent(run)
@@ -124,12 +131,13 @@ struct CommandBarView: View {
                         .lineLimit(2)
                         .truncationMode(.tail)
                         .fixedSize(horizontal: false, vertical: true)
+                } else if model.check == .running {
+                    CheckStatusLine(model: model)
                 } else if let hint = model.runHint {
-                    Label(hint, systemImage: banner.style == .blocked || !model.missingKeys.isEmpty ? "xmark.octagon" : "exclamationmark.triangle")
-                        .font(.caption)
-                        .foregroundStyle(banner.style == .blocked || !model.missingKeys.isEmpty ? Color.red : Color.orange)
+                    let blocking = banner.style == .blocked || !model.missingKeys.isEmpty
+                    NoticeLabel(text: hint, symbol: blocking ? "xmark.octagon.fill" : "exclamationmark.triangle.fill",
+                                tint: blocking ? .red : .orange)
                         .lineLimit(3)
-                        .fixedSize(horizontal: false, vertical: true)
                         .help(hint)
                 }
                 Spacer(minLength: 4)
@@ -138,12 +146,19 @@ struct CommandBarView: View {
                         .toggleStyle(.checkbox)
                         .controlSize(.small)
                 }
+                if model.banner.untested, model.missingKeys.isEmpty, model.check != .running {
+                    // The hint asks for the readiness check: run it from here.
+                    Button("Check setup") { model.runCheck() }
+                        .controlSize(.small)
+                        .help("Sends 10 drawn test screens to the actor model and times its clicks. Never touches your screen.")
+                }
                 Text("esc to close")
                     .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                 Button(action: onOpenSettings) { Image(systemName: "gearshape") }
                     .buttonStyle(.borderless)
                     .help("Settings")
+                    .accessibilityLabel("Settings")
             }
         }
         .padding(.horizontal, 18)
@@ -216,7 +231,7 @@ struct CommandBarView: View {
 }
 
 /// The setup chip's popover: the presets in their own scroll area (any number fits),
-/// and "Setup Settings…" pinned below them.
+/// a legend for the grades, and a way to Settings pinned below them.
 struct PresetMenu: View {
     let model: AppModel
     var onPick: () -> Void
@@ -238,6 +253,7 @@ struct PresetMenu: View {
                                     .fixedSize(horizontal: false, vertical: true)
                                 Spacer(minLength: 16)
                                 GradeBadge(grade: p.grade, untested: p.untested)
+                                    .frame(width: 84, alignment: .leading) // chips line up
                             }
                             .padding(.horizontal, 8).padding(.vertical, 5)
                             .contentShape(Rectangle())
@@ -248,8 +264,15 @@ struct PresetMenu: View {
             }
             .frame(maxHeight: 320)
             .fixedSize(horizontal: false, vertical: true)
+            .scrollIndicators(.visible) // a long list shows that it scrolls
             Divider().padding(.vertical, 4)
-            Button("Setup Settings…", action: onOpenSettings)
+            Text(GradeBadge.legend)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 8)
+            Divider().padding(.vertical, 4)
+            Button("Change models in Settings…", action: onOpenSettings)
                 .buttonStyle(.plain)
                 .padding(.horizontal, 8).padding(.bottom, 4)
         }

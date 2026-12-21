@@ -104,3 +104,31 @@ func pumpDropsIgnoredEventsAndBatchesTheRestInOrder() async throws {
     let batches = await got.batches.count
     #expect(batches < expected.count / 10, "\(batches) main-actor updates for \(expected.count) events")
 }
+
+// MARK: - What the chosen setup needs
+
+@Test func theChosenSetupSaysWhatItNeeds() {
+    let gateway = ModelChoice(provider: .openAICompatible, modelID: "gw")
+    let cat = TestCatalog.catalog.merging(ModelCatalog(
+        models: [CatalogModel(provider: .openAICompatible, modelID: "gw", displayName: "Gateway", vision: true, firstTokenMs: 500, grounding: .B)],
+        presets: [CatalogPreset(id: "gw", name: "Gateway", summary: "", setup: ModelSetup(actor: gateway))]))
+    var remote = AppSettings(presetID: "gw")
+    remote.compatibleBaseURL = "https://gateway.example.com/v1"
+    let r = SetupSnapshot(settings: remote, catalog: cat)
+    #expect(r.providersNeedingKeys == [.openAICompatible] && r.needsServerURL && r.actorName == "Gateway")
+    let local = SetupSnapshot(settings: AppSettings(presetID: "gw"), catalog: cat)
+    #expect(local.providersNeedingKeys.isEmpty && local.needsServerURL, "a loopback server: the URL, and no key")
+    let cloud = SetupSnapshot(settings: AppSettings(presetID: "fast"), catalog: cat)
+    #expect(cloud.providersNeedingKeys == [.anthropic] && !cloud.needsServerURL && cloud.actorName == "Fast")
+}
+
+@Test func readinessSaysPlainlyWhetherItWasTestedMeasuredOrEstimated() {
+    let cat = TestCatalog.catalog
+    let tested = SetupSnapshot(settings: AppSettings(presetID: "fast"), catalog: cat).banner
+    #expect(tested.basis == "Tested: passed 10 of 10 real test tasks (2026-12-14)")
+    let estimated = SetupSnapshot(settings: AppSettings(presetID: "slow"), catalog: cat).banner
+    #expect(estimated.basis == "Estimated from the model catalog; not tested")
+    var custom = AppSettings(presetID: "fast")
+    custom.setOverride(TestCatalog.slow, for: .watcher)
+    #expect(SetupSnapshot(settings: custom, catalog: cat).banner.basis.hasPrefix("Estimated"), "the preset's tests do not cover a changed setup")
+}

@@ -31,6 +31,29 @@ struct GradeBadge: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(untested ? "Grade \(grade.rawValue), untested" : "Grade \(grade.rawValue)")
+        .help(GradeBadge.legend)
+    }
+
+    /// What the grades mean, for the tooltip and the legend line.
+    static let legend = "A: ready. B: ready, a little slower. C: may be slow or miss clicks. F: cannot drive the screen. Untested: its speed and click accuracy have not been measured yet."
+}
+
+/// A notice that stays readable: the words in the primary text colour, the meaning in
+/// the symbol and its colour.
+struct NoticeLabel: View {
+    let text: String
+    let symbol: String
+    let tint: Color
+    var font: Font = .caption
+
+    var body: some View {
+        Label {
+            Text(text).foregroundStyle(.primary)
+        } icon: {
+            Image(systemName: symbol).foregroundStyle(tint)
+        }
+        .font(font)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -56,20 +79,24 @@ struct SetupChip: View {
     }
 }
 
-/// Yellow banner for grade C, red block for grade F (with "Run anyway").
+/// Yellow banner for grade C, red block for grade F (with "Run anyway"). The words use
+/// the primary colour; the symbol and the border carry the colour.
 struct ReadinessBannerView: View {
     let banner: ReadinessBanner
     var runAnyway: Binding<Bool>?
     var onUseRecommended: ((String) -> Void)?
+    /// False where the headline already shows just above (the Settings Readiness row).
+    var showsTitle = true
 
     var body: some View {
         if banner.style != .none {
             VStack(alignment: .leading, spacing: 6) {
-                Label(banner.title, systemImage: banner.style == .blocked ? "xmark.octagon.fill" : "exclamationmark.triangle.fill")
-                    .font(.callout.weight(.semibold))
-                    .foregroundStyle(banner.style == .blocked ? Color.red : Color.orange)
+                if showsTitle {
+                    NoticeLabel(text: banner.title, symbol: banner.style == .blocked ? "xmark.octagon.fill" : "exclamationmark.triangle.fill",
+                                tint: banner.style == .blocked ? .red : .orange, font: .callout.weight(.semibold))
+                }
                 ForEach(banner.messages.prefix(3), id: \.self) { m in
-                    Text(m).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text(m).font(.caption).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
                 }
                 HStack {
                     if let rec = banner.recommendation, let use = onUseRecommended {
@@ -90,6 +117,32 @@ struct ReadinessBannerView: View {
                         in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder((banner.style == .blocked ? Color.red : Color.yellow).opacity(0.45)))
+        }
+    }
+}
+
+/// The readiness check's state, one line: why it cannot run, running, the result, or the error.
+struct CheckStatusLine: View {
+    let model: AppModel
+
+    var body: some View {
+        switch model.check {
+        case .idle:
+            if let p = model.missingKeys.first {
+                Text("Add the \(p.displayName) key to run the check.").font(.caption).foregroundStyle(.secondary)
+            }
+        case .running:
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text("Checking: 10 test screens…").font(.caption).foregroundStyle(.secondary)
+            }
+        case .done(let grade, let summary):
+            HStack(alignment: .firstTextBaseline) {
+                GradeBadge(grade: grade)
+                Text(summary).font(.caption).fixedSize(horizontal: false, vertical: true)
+            }
+        case .failed(let m):
+            NoticeLabel(text: m, symbol: "xmark.octagon.fill", tint: .red)
         }
     }
 }

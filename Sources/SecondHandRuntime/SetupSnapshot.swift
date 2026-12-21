@@ -16,6 +16,8 @@ public struct SetupSnapshot: Hashable, Sendable {
     public let usesCompatibleProvider: Bool
     /// The Settings card for the chosen preset.
     public let presetDetail: PresetDetail?
+    /// The model that sees the screen and acts.
+    public let actorName: String
 
     public init(settings: AppSettings, catalog: ModelCatalog) {
         let setup = settings.setup(catalog: catalog)
@@ -24,7 +26,8 @@ public struct SetupSnapshot: Hashable, Sendable {
         self.setup = setup
         self.preset = preset
         self.readiness = readiness
-        banner = ReadinessBanner(readiness, catalog: catalog, measuredAt: settings.measured(for: setup)?.measuredAt)
+        banner = ReadinessBanner(readiness, catalog: catalog, measuredAt: settings.measured(for: setup)?.measuredAt,
+                                 taskResults: preset.flatMap { $0.setup == setup ? $0.taskResults : nil })
         providersNeedingKeys = settings.providersNeedingKeys(catalog: catalog)
         let presetName = preset?.name ?? "Custom"
         name = settings.roleOverrides.isEmpty ? presetName : "\(presetName) (custom)"
@@ -32,7 +35,11 @@ public struct SetupSnapshot: Hashable, Sendable {
                                             planWhileTalking: settings.voice.planWhileTalking)
         usesCompatibleProvider = setup.distinctChoices.contains { $0.provider == .openAICompatible }
         presetDetail = PresetDetail(presetID: preset?.id, catalog: catalog)
+        actorName = catalog.model(setup.actor)?.displayName ?? setup.actor.modelID
     }
+
+    /// The setup talks to an OpenAI-compatible server: its URL is needed.
+    public var needsServerURL: Bool { usesCompatibleProvider }
 
     /// True if going from `old` to `new` changes anything the snapshot reads: the preset,
     /// role overrides, the OpenAI-compatible server, the measured checks, or "Plan while

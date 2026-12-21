@@ -34,7 +34,8 @@ public struct ReadinessBanner: Hashable, Sendable {
 
     public var allowsRunAnyway: Bool { style == .blocked }
 
-    public init(_ r: SetupReadiness, catalog: ModelCatalog, measuredAt: Date? = nil) {
+    /// `taskResults`: the preset's real test tasks, when the setup is the preset's own.
+    public init(_ r: SetupReadiness, catalog: ModelCatalog, measuredAt: Date? = nil, taskResults: TaskResults? = nil) {
         grade = r.grade
         untested = r.untested
         switch r.grade {
@@ -52,14 +53,21 @@ public struct ReadinessBanner: Hashable, Sendable {
         if messages.isEmpty, style != .none { messages = r.warnings.map(\.message) }
         allNotes = r.warnings.map(\.message)
         recommendation = r.recommendedPresetID.flatMap { catalog.preset(id: $0) }
+        // The measured or tested fact first, saying plainly which it is.
         switch r.basis {
         case .catalog:
-            basis = "Estimated from the model catalog"
+            if let t = taskResults {
+                basis = "Tested: passed \(t.passed) of \(t.total) real test tasks (\(t.date))"
+                let repeated = "Passed \(t.passed) of \(t.total) test tasks"
+                messages.removeAll { $0.hasPrefix(repeated) }
+            } else {
+                basis = "Estimated from the model catalog; not tested"
+            }
         case .measured:
             if let d = measuredAt {
-                basis = "Measured \(d.formatted(date: .abbreviated, time: .shortened))"
+                basis = "Measured on this Mac \(d.formatted(date: .abbreviated, time: .shortened))"
             } else {
-                basis = "Measured by the readiness check"
+                basis = "Measured on this Mac by the readiness check"
             }
         }
     }
@@ -338,19 +346,23 @@ public struct HUDState: Hashable, Sendable {
         }
     }
 
-    /// The line under the headline: the command running now, else the task.
+    /// The line under the headline: what the agent is doing now, in plain words, else
+    /// the task. While it waits on the user (a prompt, a pause) or has finished, the
+    /// task: the last command would be stale.
     public var subtitle: String {
         switch mode {
-        case .finished: task
+        case .finished, .waiting, .paused: task
         default: currentCommand ?? (task.isEmpty ? "Starting…" : task)
         }
     }
 
-    /// True when `subtitle` is a command (one monospaced line); false when it is the
+    /// True when `subtitle` is what the agent is doing (one line); false when it is the
     /// task, which wraps so it is never cut.
     public var subtitleIsCommand: Bool {
-        if case .finished = mode { return false }
-        return currentCommand != nil
+        switch mode {
+        case .preparing, .running: currentCommand != nil
+        default: false
+        }
     }
 
     /// The agent's latest `say` line while the run is active (the HUD wraps it to three
@@ -389,13 +401,37 @@ public struct HUDState: Hashable, Sendable {
         return String(format: "%d:%02d", s / 60, s % 60)
     }
 
-    /// A short human description of a command for the pill.
+    /// What the agent is doing, in plain words, for the pill (never the raw command).
     public static func describe(_ c: ParsedCommand) -> String {
         switch c.command {
-        case .typeDelta: return "Typing"
-        default:
-            let line = c.sourceLine.trimmingCharacters(in: .whitespaces)
-            return line.count > 48 ? String(line.prefix(47)) + "…" : line
+        case .click(_, let button, let count):
+            if button == .right { return "Right-clicking" }
+            return count >= 3 ? "Triple-clicking" : count == 2 ? "Double-clicking" : "Clicking"
+        case .type, .typeDelta: return "Typing"
+        case .key: return "Pressing keys"
+        case .scroll: return "Scrolling"
+        case .drag: return "Dragging"
+        case .move: return "Moving the pointer"
+        case .hold: return "Holding down"
+        case .release: return "Letting go"
+        case .wait: return "Waiting"
+        case .waitChange: return "Waiting for the screen"
+        case .point, .circle, .arrow, .box, .label: return "Pointing something out"
+        case .clear: return "Clearing its marks"
+        default: return "Working"
+        }
+    }
+}
+
+/// The pill's buttons. The ones after which the agent goes on typing give the
+/// keyboard back, so its keys never land in the pill.
+public enum HUDAction: Hashable, Sendable {
+    case allow, deny, answer, pause, resume, toggleMicrophone, stop, close, copy, tryAgain
+
+    public var givesFocusBack: Bool {
+        switch self {
+        case .allow, .deny, .answer, .pause, .resume, .toggleMicrophone: true
+        case .stop, .close, .copy, .tryAgain: false
         }
     }
 }
@@ -485,6 +521,12 @@ public struct ResultCountdown: Hashable, Sendable {
         self.seconds = seconds
         self.graceAfterHover = graceAfterHover
         last = start
+    }
+
+    /// The countdown for a result that hides on its own; nil for one that stays.
+    public static func forResult(_ result: RunResult?, start: Date) -> ResultCountdown? {
+        guard let result, !result.staysUntilClosed else { return nil }
+        return ResultCountdown(start: start)
     }
 
     /// Moves the count to `now`. True when the result should hide.

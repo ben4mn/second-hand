@@ -15,7 +15,7 @@ import Testing
     let cat = TestCatalog.catalog
     let a = ReadinessBanner(SetupGrader.grade(TestCatalog.fastSetup, catalog: cat), catalog: cat)
     #expect(a.grade == .A && a.style == .none && !a.allowsRunAnyway && a.mayRun(runAnyway: false))
-    #expect(a.basis == "Estimated from the model catalog")
+    #expect(a.basis == "Estimated from the model catalog; not tested")
 
     let c = ReadinessBanner(SetupGrader.grade(ModelSetup(actor: TestCatalog.slow), catalog: cat), catalog: cat)
     #expect(c.grade == .C)
@@ -227,7 +227,7 @@ private func cmd(_ line: String, _ c: Command, seq: Int = 1) -> ParsedCommand {
     h.apply(.state(.acting))
     h.apply(.command(cmd("click 10,10", .click(at: ActionPoint(10, 10), button: .left, count: 1))))
     #expect(h.title == "Working")
-    #expect(h.currentCommand == "click 10,10")
+    #expect(h.currentCommand == "Clicking", "plain words, never the raw command")
     h.apply(.command(cmd("type \"hello\"", .typeDelta("he"), seq: 2)))
     #expect(h.currentCommand == "Typing")
     #expect(h.commandCount == 2)
@@ -266,7 +266,7 @@ private func cmd(_ line: String, _ c: Command, seq: Int = 1) -> ParsedCommand {
     #expect(SessionOutcome.done(summary: "", verified: nil).summary == "Done (not verified)", "no answer from the check is not a yes")
     #expect(SessionOutcome.done(summary: "", verified: true).summary == "Done")
     let long = String(repeating: "x", count: 80)
-    #expect(HUDState.describe(cmd("type \"\(long)\"", .type(long))).count == 48)
+    #expect(HUDState.describe(cmd("type \"\(long)\"", .type(long))) == "Typing")
 }
 
 // MARK: - Readiness check probes

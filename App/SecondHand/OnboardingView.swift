@@ -8,7 +8,9 @@ struct OnboardingView: View {
     var onFinish: () -> Void
     var onTestRun: (String) -> Void
     @State private var step: Int
-    @State private var key = ""
+    /// One field per provider (a setup can need more than one key).
+    @State private var keys: [ProviderKind: String] = [:]
+    @State private var serverURL = ""
 
     static let testTask = "open TextEdit and type hello"
     static let titles = ["Permissions", "Pick a setup", "Add your key", "Try it"]
@@ -68,6 +70,7 @@ struct OnboardingView: View {
                     .padding(.horizontal, 24)
                     .padding(.vertical, 16)
                 }
+                .scrollIndicators(.visible) // a long list shows that it scrolls
                 // The saved preset is in view when the list is long (a user preset is last).
                 .onAppear { showSelectedPreset(proxy) }
                 .onChange(of: step) { showSelectedPreset(proxy) }
@@ -78,13 +81,15 @@ struct OnboardingView: View {
             HStack {
                 if step > 0 { Button("Back") { step -= 1 } }
                 Spacer()
-                Button("Skip setup") { finish() }.buttonStyle(.borderless)
                 if step < titles.count - 1 {
+                    Button("Skip setup") { finish() }.buttonStyle(.borderless)
                     Button("Continue") { step += 1 }
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
                 } else {
-                    Button("Done") { finish() }.keyboardShortcut(.defaultAction)
+                    Button("Done") { finish() }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
                 }
             }
             .padding(.horizontal, 24)
@@ -143,33 +148,51 @@ struct OnboardingView: View {
                 .buttonStyle(.plain)
                 .id(p.id)
             }
+            Text(GradeBadge.legend).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Text("You can change models per role later in Settings.").font(.caption).foregroundStyle(.secondary)
         }
     }
 
-    @ViewBuilder private var keyStep: some View {
+    /// Exactly what the chosen setup needs: a key for each provider it uses, and the
+    /// server's URL when it uses an OpenAI-compatible server.
+    private var keyStep: some View {
         let needed = model.providersNeedingKeys
-        if needed.isEmpty {
-            Label("This setup runs on a local server and needs no key.", systemImage: "checkmark.circle")
-        } else {
-            VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: 14) {
+            Text("\(model.setupName) runs on \(model.actorName).").font(.callout)
+            if model.needsServerURL {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Server URL").font(.body.weight(.medium))
+                    TextField("Server URL", text: $serverURL, prompt: Text(verbatim: RuntimeCatalog.localBaseURL.absoluteString), axis: .vertical)
+                        .lineLimit(1...3)
+                        .textFieldStyle(.roundedBorder)
+                        .labelsHidden()
+                        .onSubmit { model.update { $0.compatibleBaseURL = serverURL } }
+                    Text("Ollama, LM Studio, vLLM or OpenRouter. A server on this Mac needs no key.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                .onAppear { serverURL = model.settings.compatibleBaseURL }
+            }
+            if needed.isEmpty {
+                NoticeLabel(text: "This setup needs no API key.", symbol: "checkmark.circle.fill", tint: .green, font: .callout)
+            } else {
                 ForEach(needed) { p in
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             Text(p.displayName).font(.body.weight(.medium))
                             Spacer()
                             if model.storedKeys.contains(p) {
-                                Label("Saved in Keychain", systemImage: "checkmark.seal.fill").foregroundStyle(.green).font(.caption)
+                                NoticeLabel(text: "In Keychain", symbol: "checkmark.seal.fill", tint: .green)
                             } else if let url = p.keyHelpURL {
                                 Link("Get a key", destination: url).font(.caption)
                             }
                         }
                         HStack {
-                            SecureField("Paste your \(p.displayName) key", text: $key)
+                            SecureField("\(p.displayName) key", text: binding(p), prompt: Text(model.storedKeys.contains(p) ? "Replace key" : "Paste key"))
+                                .labelsHidden()
                                 .textFieldStyle(.roundedBorder)
-                                .onSubmit { if model.saveKey(key, for: p) { key = "" } }
-                            Button("Save") { if model.saveKey(key, for: p) { key = "" } }
-                                .disabled(key.trimmingCharacters(in: .whitespaces).isEmpty)
+                                .onSubmit { save(p) }
+                            Button("Save") { save(p) }
+                                .disabled((keys[p] ?? "").trimmingCharacters(in: .whitespaces).isEmpty)
                         }
                     }
                 }
@@ -178,23 +201,44 @@ struct OnboardingView: View {
         }
     }
 
+    private func binding(_ p: ProviderKind) -> Binding<String> {
+        Binding(get: { keys[p] ?? "" }, set: { keys[p] = $0 })
+    }
+
+    private func save(_ p: ProviderKind) {
+        if model.saveKey(keys[p] ?? "", for: p) { keys[p] = "" }
+    }
+
     private var testStep: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Run a short test. Second Hand will open TextEdit and type “hello”. Move your mouse or press a key at any time to take over; press Esc twice to stop.")
+            Text("Run a short test. Second Hand will open TextEdit and type \u{201C}hello\u{201D} using \(model.actorName). Move your mouse or press a key at any time to take over; press Esc twice to stop.")
                 .fixedSize(horizontal: false, vertical: true)
             ReadinessBannerView(banner: model.banner, runAnyway: Binding(get: { model.runAnyway }, set: { model.runAnyway = $0 }))
-            if let hint = model.runHint, model.banner.style == .none {
-                Label(hint, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+            if let p = model.missingKeys.first {
+                // Why "Run the test" is unavailable, once, and where to fix it.
+                NoticeLabel(text: "Add the \(p.displayName) key in step 3 first (Back).", symbol: "key.fill", tint: .orange)
+            } else if let hint = model.runHint, model.banner.style == .none {
+                NoticeLabel(text: hint, symbol: "exclamationmark.triangle.fill", tint: .orange)
             }
-            Button {
-                model.update { $0.onboardingDone = true }
-                onTestRun(Self.testTask)
-            } label: {
-                Label("Run the test", systemImage: "play.fill")
+            HStack(spacing: 10) {
+                Button {
+                    model.update { $0.onboardingDone = true }
+                    onTestRun(Self.testTask)
+                } label: {
+                    Label("Run the test", systemImage: "play.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(!model.canRun(Self.testTask))
+                if model.banner.untested, model.missingKeys.isEmpty {
+                    // The banner asks for the readiness check: here it is.
+                    Button { model.runCheck() } label: { Label("Check this setup", systemImage: "stopwatch") }
+                        .controlSize(.large)
+                        .disabled(model.check == .running || !model.missingKeys.isEmpty)
+                        .help("Sends 10 drawn test screens to the actor model and times its clicks. Uses your API key; never touches your screen.")
+                }
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .disabled(!model.canRun(Self.testTask))
+            if model.missingKeys.isEmpty { CheckStatusLine(model: model) }
             Text("Afterwards, press \(model.settings.hotkey.display) anywhere to give Second Hand a task.")
                 .font(.caption).foregroundStyle(.secondary)
         }

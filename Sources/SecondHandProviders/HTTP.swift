@@ -109,25 +109,40 @@ enum HTTPErrorMapper {
 /// response body starts are retried; once a stream is open, errors go to the caller.
 /// Copies share one `URLSession` (and its connections).
 struct StreamingHTTPClient: Sendable {
-    let session: URLSession
     let environment: ProviderEnvironment
+    private let connection: Connection
     private let warmed = Once()
 
     init(environment: ProviderEnvironment) {
         self.environment = environment
-        session = URLSession(configuration: environment.configuration)
+        connection = Connection(configuration: environment.configuration)
+    }
+
+    /// The `URLSession` requests go out on now.
+    var session: URLSession { connection.current }
+
+    /// Drops `failed` (a connection that stalled or timed out) for a fresh `URLSession`, so
+    /// the resend and every session sharing this client do not reuse a half-open
+    /// connection. Nothing happens if it was replaced already.
+    func replace(_ failed: URLSession) { connection.replace(failed) }
+
+    /// Network errors that suggest the connection itself is broken.
+    static func suggestsDeadConnection(_ e: URLError) -> Bool {
+        [.timedOut, .networkConnectionLost].contains(e.code)
     }
 
     /// Opens `request` and returns the body stream of a 2xx response. `onRetry` hears of
     /// each backoff before it starts. Throws `ModelError` (never a raw error); a final
     /// failure keeps the server's `retry-after`.
-    func open(_ request: URLRequest, secrets: [String],
+    func open(_ request: URLRequest, secrets: [String], trace: RequestTrace? = nil,
               onRetry: @Sendable (ModelError, Double) async -> Void = { _, _ in }) async throws -> URLSession.AsyncBytes {
         var attempt = 0
         while true {
             try checkCancelled()
             let failure: ModelError
             var retryAfter: Double?
+            let session = self.session
+            trace?.sent(on: session)
             do {
                 let (bytes, response) = try await session.bytes(for: request)
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -145,6 +160,7 @@ struct StreamingHTTPClient: Sendable {
                 throw e
             } catch let e as URLError {
                 failure = HTTPErrorMapper.error(e, secrets: secrets)
+                if Self.suggestsDeadConnection(e) { replace(session) } // the retry goes out on a fresh connection
             } catch is CancellationError {
                 throw ModelError(kind: .cancelled, message: "Cancelled")
             } catch {
@@ -175,6 +191,44 @@ struct StreamingHTTPClient: Sendable {
 
     private func checkCancelled() throws {
         if Task.isCancelled { throw ModelError(kind: .cancelled, message: "Cancelled") }
+    }
+}
+
+/// The `URLSession` of one client, replaced when its connection fails.
+private final class Connection: Sendable {
+    private let configuration: URLSessionConfiguration
+    private let session: Mutex<URLSession>
+
+    init(configuration: URLSessionConfiguration) {
+        self.configuration = configuration
+        session = Mutex(URLSession(configuration: configuration))
+    }
+
+    var current: URLSession { session.withLock { $0 } }
+
+    func replace(_ failed: URLSession) {
+        let old: URLSession? = session.withLock { s in
+            guard s === failed else { return nil }
+            s = URLSession(configuration: configuration)
+            return failed
+        }
+        old?.finishTasksAndInvalidate() // requests still on it finish; nothing new goes out on it
+        if old != nil { Log.providers.info("replaced a stalled connection") }
+    }
+}
+
+/// What one request is doing, for the session that sent it: the `URLSession` it went out
+/// on and when it last made progress.
+final class RequestTrace: Sendable {
+    private let state = Mutex<(session: URLSession?, lastProgress: ContinuousClock.Instant)>((nil, .now))
+    func sent(on session: URLSession) { state.withLock { $0 = (session, .now) } }
+    func progressed() { state.withLock { $0.lastProgress = .now } }
+    /// The `URLSession` of a request that has made no progress for `seconds`.
+    func stalledSession(after seconds: Double) -> URLSession? {
+        state.withLock { s in
+            guard let session = s.session, ContinuousClock.now - s.lastProgress >= .milliseconds(Int(seconds * 1000)) else { return nil }
+            return session
+        }
     }
 }
 

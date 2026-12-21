@@ -59,7 +59,12 @@ error).
   for one host the same client, so the actor, planner, watcher and safety sessions share
   one connection instead of opening up to four. `start` sends a HEAD to the API host to
   open the connection early (`prewarm`), once per client. Without sharing each session
-  has its own `URLSession`, as before.
+  has its own `URLSession`, as before. A shared connection must not become a shared
+  failure: when a request times out or loses its connection, or is interrupted after
+  making no progress for `staleConnectionSeconds` (15 s; the agent's stall limits are
+  longer), the client's `URLSession` is replaced (the old one finishes its requests and
+  takes no new ones), so the resend and every other role on that host start a fresh
+  connection.
 - **Keys.** Read from the Keychain by account (`KeychainKeyResolver`) at `start`,
   kept in memory only for the session. The runtime's factory for a task wraps its
   resolver in `OnceKeyResolver`, so the key check and every role's `start` cost one

@@ -257,3 +257,62 @@ func aTasksRoleSessionsShareOneClientPerHostAndPrewarmItOnce() async throws {
     #expect(!caps("http://gpu-box.local:11434/v1").isLocal, "another machine on the network is not loopback")
     #expect(!ProviderSessionFactory(catalog: anthropicModels, keys: keys).capabilities(for: ModelChoice(provider: .anthropic, modelID: "claude-sonnet-5-5")).isLocal)
 }
+
+// MARK: - A stalled connection is replaced
+
+private func sharedPair(_ stub: StubHost, staleAfter: Double) throws -> (actor: AnthropicSession, watcher: AnthropicSession, factory: ProviderSessionFactory) {
+    var options = SessionOptions()
+    options.staleConnectionSeconds = staleAfter
+    let factory = ProviderSessionFactory(catalog: anthropicModels, keys: keys, environment: stub.environment(),
+                                         endpoints: ProviderEndpoints(anthropic: AnthropicOptions(baseURL: stub.baseURL)),
+                                         sessionOptions: options).sharingConnections()
+    let actor = try #require(try factory.makeSession(for: ModelChoice(provider: .anthropic, modelID: "claude-sonnet-5-5")) as? AnthropicSession)
+    let watcher = try #require(try factory.makeSession(for: ModelChoice(provider: .anthropic, modelID: "claude-haiku-5-5")) as? AnthropicSession)
+    return (actor, watcher, factory)
+}
+
+/// Review finding: one shared connection can be a shared failure. After a stall, the
+/// actor's resend and the other roles get a fresh connection for the host.
+@Test(.timeLimit(.minutes(1)))
+func aStalledRequestGetsTheHostAFreshConnection() async throws {
+    let stub = StubHost([StubResponse(chunks: [Data("event: ping\ndata: {\"type\":\"ping\"}\n\n".utf8)], holdAfterFirst: 60)])
+    let (actor, watcher, _) = try sharedPair(stub, staleAfter: 0.05)
+    let before = try #require(http(actor))
+    #expect(http(watcher) === before)
+    var reader = EventReader(actor)
+    try await actor.start(config())
+    try await watcher.start(config(role: .watcher))
+    try await actor.send(TurnInput(userText: "go"))
+    try await Task.sleep(nanoseconds: 200_000_000) // the stream has gone quiet
+    await actor.interrupt()
+    #expect(await reader.turn().finish?.1 == .interrupted)
+    let after = try #require(http(actor))
+    #expect(after !== before, "the stalled connection is dropped")
+    #expect(http(watcher) === after, "the other roles on the host use the fresh one too")
+}
+
+@Test(.timeLimit(.minutes(1)))
+func aQuickInterruptKeepsTheConnection() async throws {
+    let stub = StubHost([StubResponse(chunks: [Data("event: ping\ndata: {\"type\":\"ping\"}\n\n".utf8)], holdAfterFirst: 60)])
+    let (actor, _, _) = try sharedPair(stub, staleAfter: 30)
+    let before = try #require(http(actor))
+    var reader = EventReader(actor)
+    try await actor.start(config())
+    try await actor.send(TurnInput(userText: "go"))
+    await actor.interrupt() // the user talked over it: nothing wrong with the connection
+    _ = await reader.turn()
+    #expect(http(actor) === before)
+}
+
+@Test(.timeLimit(.minutes(1)))
+func aTimeoutBeforeTheStreamRetriesOnAFreshConnection() async throws {
+    let stub = StubHost([StubResponse(error: URLError(.timedOut)), .sse(try fixture("anthropic-stream"))])
+    let (actor, watcher, _) = try sharedPair(stub, staleAfter: 30)
+    let before = try #require(http(actor))
+    var reader = EventReader(actor)
+    try await actor.start(config())
+    try await actor.send(TurnInput(userText: "go"))
+    #expect(await reader.turn().finish?.1 == .completed)
+    #expect(stub.requests.count == 2)
+    #expect(http(actor) !== before && http(watcher) === http(actor), "the retry went out on a fresh connection")
+}

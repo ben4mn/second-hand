@@ -37,6 +37,9 @@ public enum PauseInfo: Hashable, Sendable {
     case requested
     /// The loop paused on an error (provider failure, turn limit).
     case error(String)
+    /// What the agent was about to act on is no longer there (another app in front, the
+    /// field lost focus): the words say what to do, then Resume. Not an error.
+    case targetChanged(String)
 }
 
 /// How a session ended. Maps one to one onto the CLI's exit codes.

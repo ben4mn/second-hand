@@ -237,6 +237,7 @@ struct HUDView: View {
             switch p {
             case .userTookOver, .requested: Text("Resume when you're ready.")
             case .error(let m): Text(hud.pausedErrorText ?? m).fixedSize(horizontal: false, vertical: true)
+            case .targetChanged(let m): Text(m).fixedSize(horizontal: false, vertical: true) // what to do, then Resume
             }
             Spacer()
             Button("Resume") { model.resume() }

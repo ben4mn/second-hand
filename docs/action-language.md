@@ -89,6 +89,13 @@ pixel). Lengths (circle radius, box size) scale the same way.
 
 Overlay commands never click.
 
+Two rules the agent applies to typing (the language itself is unchanged):
+
+- After Return in a turn, nothing more is typed in that turn: what Return did is not on
+  the frame the model planned from, so the rest of the turn waits for a new frame.
+- A line break in `type "..."` is a Return: the text is typed up to it, the line break is
+  pressed as Return, and the rule above applies to the rest.
+
 ### Keys
 
 A chord is `mod+mod+key`. Modifiers (canonical order `cmd+ctrl+opt+shift+fn`):

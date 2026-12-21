@@ -152,6 +152,9 @@ public struct ConfirmationGate: Hashable, Sendable {
     /// The user answered (either way): Allow waits for the next prompt.
     public mutating func noteAnswered() { answered = true }
 
+    /// The loop refused that answer as too soon: the prompt stays, and Allow works again.
+    public mutating func reopen() { answered = false }
+
     /// When Allow starts to work for the prompt on screen; nil after an answer.
     public var armsAt: Date? {
         guard !answered, let shownAt else { return nil }

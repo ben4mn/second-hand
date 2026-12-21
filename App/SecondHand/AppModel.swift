@@ -822,11 +822,27 @@ final class AppModel {
             case .holdMouse: onAnswerHold?()
             case .relinquishFocus: onPromptAnswered?()
             case .confirm(let id, let approved):
-                Task { [session] in await session?.confirm(id: id, approved: approved, source: .userInterface) }
+                Task { [weak self, session] in
+                    let result = await session?.confirm(id: id, approved: approved, source: .userInterface)
+                    if result == .tooSoon { self?.reopenPrompt() }
+                }
             case .answer(let id, let text):
-                Task { [session] in await session?.answer(id: id, text: text, source: .userInterface) }
+                Task { [weak self, session] in
+                    let result = await session?.answer(id: id, text: text, source: .userInterface)
+                    if result == .tooSoon { self?.reopenPrompt() }
+                }
             }
         }
+    }
+
+    /// The loop refused an answer as too soon after the previous one (the second click of
+    /// a double-click): the prompt stays open, and nothing else happens.
+    private func reopenPrompt() {
+        var h = hud
+        h.reopenPrompt()
+        setHUD(h)
+        confirmationGate.reopen()
+        updateAllowArming()
     }
 
     // MARK: Voice

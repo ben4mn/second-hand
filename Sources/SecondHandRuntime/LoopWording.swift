@@ -25,6 +25,14 @@ public enum LoopWording {
     /// (`AgentLoop.Replan.changed`).
     public static let screenChangedReason = "not run: the screen or focus changed after it was approved"
 
+    /// Every dropped command's reason starts with this.
+    public static let notRun = "not run: "
+    /// The rest of a turn dropped after one command was refused: "not run: dropped because <why>".
+    public static let droppedBecause = "dropped because "
+    /// Why a typing command was refused: keyboard focus moved somewhere the model has not
+    /// seen ("keyboard focus moved to <app, element>, which you have not seen").
+    public static let focusMovedPrefix = "keyboard focus moved to "
+
     public static func isRetryWarning(_ w: String) -> Bool {
         w.hasPrefix(retryPrefix) && w.hasSuffix(retrySuffix)
     }
@@ -44,7 +52,12 @@ public enum LoopWording {
         switch reason {
         case usedTheMacReason: return .usedTheMac
         case screenChangedReason: return .screenChanged
-        default: return nil
+        default:
+            // Built with the place it moved to, so matched by its start.
+            if reason.hasPrefix(notRun + focusMovedPrefix) || reason.hasPrefix(notRun + droppedBecause + focusMovedPrefix) {
+                return .focusMoved
+            }
+            return nil
         }
     }
 }

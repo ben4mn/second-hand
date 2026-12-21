@@ -107,8 +107,9 @@ actor FakeVoiceTarget: VoiceTarget {
     var question: PromptID?
     func setQuestion(_ id: PromptID?) { question = id }
     func pendingQuestionID() -> PromptID? { question }
-    func answer(id: PromptID, text: String, source: AnswerSource) {
+    func answer(id: PromptID, text: String, source: AnswerSource) -> AnswerResult {
         calls.append("answer:\(id == question ? "pending" : "other"):\(source.rawValue):\(text)")
+        return id == question ? .accepted : .notPending
     }
     func stop() { calls.append("stop") }
     func discard() { calls.append("discard") }

@@ -47,3 +47,49 @@ func theLoopsFailedRoleCallWarningIsTheOneThePillReads() async throws {
     let failed = try #require(warnings.compactMap(LoopWording.roleCheckFailure).first, "\(warnings)")
     #expect(failed.role == .watcher && failed.message == "HTTP 503")
 }
+
+// MARK: - Focus moved, a target pause, an answer too soon
+
+/// The loop builds the focus receipts in place, so the test pins the loop's own source.
+@Test func theLoopsFocusMovedReceiptIsTheOneThePillReads() throws {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let loop = try String(contentsOf: root.appending(path: "Sources/SecondHandAgent/AgentLoop.swift"), encoding: .utf8)
+    #expect(loop.contains("why: \"\(LoopWording.focusMovedPrefix)\\(Self.focusLine(now)), which you have not seen\""))
+    #expect(loop.contains(".failed(reason: \"\(LoopWording.notRun)\\(why); look at the new frame first\")"))
+    #expect(loop.contains(".failed(reason: \"\(LoopWording.notRun)\(LoopWording.droppedBecause)\\(why)\")"))
+    // As the loop's own tests see them.
+    for reason in ["not run: keyboard focus moved to Spotlight, text field \"Spotlight Search\", which you have not seen; look at the new frame first",
+                   "not run: dropped because keyboard focus moved to Chat, text field, which you have not seen"] {
+        #expect(LoopWording.lookAgain(.failed(reason: reason)) == .focusMoved, "\(reason)")
+    }
+    #expect(LookAgainReason.focusMoved.line == "Focus moved, so I looked again.")
+    #expect(LoopWording.lookAgain(.failed(reason: "not run: a reason added later")) == nil, "unknown wording shows nothing")
+}
+
+@Test func aTargetPauseReadsAsAPauseWithResumeNotAnError() {
+    let words = "The target app is not in front. Click it, then Resume."
+    #expect(AgentLoop.targetChangedMessage(.app) == words)
+    var h = HUDState(task: "t")
+    h.apply(.started(task: "t"))
+    h.apply(.paused(.targetChanged(words)))
+    #expect(h.title == "Paused" && h.pausedError == nil && h.symbol == "pause.circle")
+    h.apply(.finished(.stopped))
+    #expect(h.result?.kind == .stopped, "stopping from it is not a failure")
+}
+
+@Test func anAnswerTooSoonKeepsThePromptOpen() {
+    let a = PromptRequest(id: PromptID(), prompt: .confirm("Send it?"))
+    var h = HUDState(task: "t")
+    h.apply(.promptRequest(a))
+    h.noteAnswered()
+    #expect(h.answerablePromptID == nil)
+    h.reopenPrompt() // the loop said .tooSoon: the prompt stays and waits
+    #expect(h.answerablePromptID == a.id)
+    var g = ConfirmationGate()
+    let t0 = Date(timeIntervalSince1970: 100)
+    g.promptShown(a.id, at: t0)
+    g.noteAnswered()
+    #expect(g.armsAt == nil)
+    g.reopen()
+    #expect(g.armsAt == t0.addingTimeInterval(ConfirmationGate.armDelay))
+}

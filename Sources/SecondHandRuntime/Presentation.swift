@@ -630,6 +630,10 @@ public struct HUDState: Hashable, Sendable {
     /// The user answered a prompt in the pill.
     public mutating func noteAnswered() { answersGiven += 1 }
 
+    /// The loop refused the answer as too soon after the last one (`AnswerResult.tooSoon`):
+    /// the prompt stays up, answerable with its own id again.
+    public mutating func reopenPrompt() { requestArrivedAfter = answersGiven }
+
     /// Where a failure message came from, for the run's result.
     public func failureSource(of message: String) -> RunResult.Source {
         if let keyCommandFailure { return .keyCommand(keyCommandFailure) }
@@ -688,6 +692,7 @@ public struct HUDState: Hashable, Sendable {
         case .paused(.userTookOver): "Paused, you took over"
         case .paused(.requested): "Paused"
         case .paused(.error): "Paused on an error"
+        case .paused(.targetChanged): "Paused"
         case .finished: result?.headline ?? ""
         }
     }
@@ -784,6 +789,8 @@ public enum LookAgainReason: String, Hashable, Sendable {
     case usedTheMac
     /// The last-moment check found the screen or the focus changed since the review.
     case screenChanged
+    /// Keyboard focus moved somewhere the model has not seen before it typed.
+    case focusMoved
 
     /// From a receipt, nil for any other (`LoopWording`).
     public init?(_ r: Receipt) {
@@ -796,6 +803,7 @@ public enum LookAgainReason: String, Hashable, Sendable {
         switch self {
         case .usedTheMac: "You used the Mac, so I looked again."
         case .screenChanged: "The screen changed, so I looked again."
+        case .focusMoved: "Focus moved, so I looked again."
         }
     }
 }

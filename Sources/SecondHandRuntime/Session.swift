@@ -242,13 +242,15 @@ public actor Session {
                 switch reason {
                 case .userInterrupt(let kind): info = pauseRequested ? .requested : .userTookOver(kind)
                 case .error(let m): info = .error(m)
-                // Shown as its text with Resume (the HUD's error row); the text says what to do.
-                case .targetChanged(let m): info = .error(m)
+                // Its own pause: the words say what to do, with Resume, not an error look.
+                case .targetChanged(let m): info = .targetChanged(m)
                 }
                 pauseRequested = false
                 if options.pausePolicy == .end {
-                    if case .error(let m) = info { return .failed(m) }
-                    return .stopped
+                    switch info {
+                    case .error(let m), .targetChanged(let m): return .failed(m) // the CLI says why it ended
+                    case .userTookOver, .requested: return .stopped
+                    }
                 }
                 await drain()
                 // A stop (or the timeout) during the drain found no pause to end.
@@ -277,6 +279,7 @@ public actor Session {
         case .userTookOver: "The user used the mouse or keyboard and has handed control back. Look at the screen again before you continue."
         case .requested: "The user paused the task and has now resumed it. Look at the screen again before you continue."
         case .error: nil
+        case .targetChanged: "The user brought the target back and resumed. Look at the screen again before you continue."
         }
     }
 

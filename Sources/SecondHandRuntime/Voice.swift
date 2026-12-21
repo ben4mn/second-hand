@@ -103,9 +103,10 @@ public protocol VoiceTarget: AnyObject, Sendable {
     /// The question waiting for an answer now, nil when none is (a confirmation is
     /// never one: voice never approves).
     func pendingQuestionID() async -> PromptID?
-    /// Answers the question `id`; ignored unless that question is the one pending.
-    /// Voice passes `.voice`.
-    func answer(id: PromptID, text: String, source: AnswerSource) async
+    /// Answers the question `id`; ignored unless that question is the one pending
+    /// (`AnswerResult.notPending`). Voice passes `.voice`.
+    @discardableResult
+    func answer(id: PromptID, text: String, source: AnswerSource) async -> AnswerResult
     /// Answers whatever question is pending. Kept for older callers; the controller
     /// answers by id.
     func answer(_ text: String) async

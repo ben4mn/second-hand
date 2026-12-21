@@ -320,6 +320,28 @@ func voiceCanNeverApproveAConfirmation() async throws {
     #expect(await env.recording?.records.isEmpty == true)
 }
 
+/// The app still answers typed questions with `answer(_:)`, which voice uses too. An answer
+/// that is the utterance that just ended is spoken; any other came from the HUD.
+@Test(.timeLimit(.minutes(3)))
+func aTypedAnswerWithoutAnIDExcusesTheTypingButASpokenOneDoesNot() async throws {
+    for spoken in [false, true] {
+        let hands = HoldingHands()
+        let env = FakeEnvironment(turns: [[.action("ask \"Which file?\"\n")], [.action("done \"opened\"\n")]], executor: hands)
+        let session = makeSession(env, policy: .end)
+        let rec = EventRecorder(session)
+        let legacy: any LegacyAnswers = session
+        async let outcome = session.run(task: "open it")
+        #expect(await rec.waitFor { $0.promptRequest != nil } != nil)
+        await hands.userTakesOver(.keyboard) // the event tap sees keys go down while the user answers
+        try await Task.sleep(for: .milliseconds(50))
+        if spoken { await session.noteVoice(.utteranceEnded(Utterance(text: "notes.txt"))) }
+        await legacy.answer("notes.txt")
+        let result = await outcome
+        #expect(result == (spoken ? .stopped : .done(summary: "opened", verified: nil)),
+                spoken ? "keys while the user spoke are a takeover" : "the keys typed the answer")
+    }
+}
+
 @Test(.timeLimit(.minutes(3)))
 func theCallsWithoutAnIDStillAnswerWhateverIsPending() async throws {
     let safety = ScriptedModelSession(turns: [[.action("CONFIRM\nsends")]])

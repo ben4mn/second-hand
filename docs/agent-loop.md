@@ -125,7 +125,9 @@ it with the prompt (`AgentUpdate.question(_:id:)`, `.confirmationNeeded(reason:i
   nothing.
 - `answer(_:)` and `confirm(_:)` without an id still answer whatever is pending, as they
   always did. They are deprecated (on `AgentLoop` and `Session`). `confirm(_:)` counts as
-  answered in the HUD; `answer(_:)`, which voice also uses, counts as spoken.
+  answered in the HUD. `AgentLoop.answer(_:)` counts as spoken; `Session.answer(_:)`,
+  which voice also uses, counts as spoken when the text is the utterance voice reported
+  just before (`noteVoice`), and as answered in the HUD otherwise.
 - Voice answers a question only (`VoiceTarget.answer`). An answer, by voice or with the
   confirmation's own id, never approves a confirmation.
 

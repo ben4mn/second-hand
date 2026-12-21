@@ -58,6 +58,8 @@ public actor Session {
     private var teardownDone = false
     /// A task was handed to the loop (a discarded warm session has no latency to report).
     private var ranTask = false
+    /// The last utterance voice reported, so an answer that repeats it counts as spoken.
+    private var lastUtterance: (text: String, at: ContinuousClock.Instant)?
     /// When `run` was called (system clock), for the task stages.
     private var requestedAt: MonotonicInstant?
     /// Run requested → components up and the first frame ready.
@@ -387,11 +389,16 @@ public actor Session {
     }
 
     /// Answers whatever question is pending. Voice answers questions this way
-    /// (`VoiceTarget`), so the answer counts as spoken: mouse or keyboard input during the
-    /// wait is a takeover. A typed HUD answer should use `answer(id:text:source:)`.
+    /// (`VoiceTarget`) right after the utterance ended (`noteVoice`): an answer that is that
+    /// utterance counts as spoken, so mouse or keyboard input during the wait is a
+    /// takeover. Any other answer came from the HUD (`.userInterface`).
     @available(*, deprecated, message: "Pass the id from .promptRequest: answer(id:text:source:)")
     public func answer(_ text: String) async {
-        await loop?.answer(text)
+        guard let loop, let id = await loop.pendingPromptID else { return }
+        let said = lastUtterance
+        lastUtterance = nil
+        let spoken = said.map { $0.text == text.trimmingCharacters(in: .whitespacesAndNewlines) && ContinuousClock.now - $0.at < .seconds(2) } ?? false
+        await loop.answer(id: id, text: text, source: spoken ? .voice : .userInterface)
     }
 
     /// The agent loop's state (idle before the loop exists).
@@ -558,6 +565,9 @@ extension Session: VoiceTarget {
 
     public func noteVoice(_ event: VoiceEvent) async {
         guard used, outcome == nil, !event.isAudio else { return }
+        if case .utteranceEnded(let u) = event {
+            lastUtterance = (u.text.trimmingCharacters(in: .whitespacesAndNewlines), ContinuousClock.now)
+        }
         emit(.voice(event))
     }
 

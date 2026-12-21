@@ -187,7 +187,9 @@ actor SessionCore {
 
     private func run(id: Int, request: URLRequest) async {
         do {
-            let bytes = try await http.open(request, secrets: secrets)
+            let bytes = try await http.open(request, secrets: secrets) { [weak self] error, wait in
+                await self?.retrying(id: id, error, after: wait)
+            }
             var parser = SSEParser()
             var decoder = wire.makeDecoder()
             var done = false
@@ -211,6 +213,14 @@ actor SessionCore {
                 fail(id: id, ModelError(kind: .network, message: Redactor.redact("\(error)", secrets: secrets)))
             }
         }
+    }
+
+    /// The request is sent again after a backoff: tell the consumer (it is not output).
+    private func retrying(id: Int, _ error: ModelError, after seconds: Double) {
+        guard turnOpen, id == turnID else { return }
+        let safe = ModelError(kind: error.kind, message: Redactor.redact(error.message, secrets: secrets), retryable: error.retryable,
+                              retryAfter: error.retryAfter)
+        continuation.yield(.retrying(safe, afterSeconds: seconds))
     }
 
     /// Applies decoded events. Returns true when the turn is over.
@@ -255,7 +265,8 @@ actor SessionCore {
 
     private func fail(id: Int, _ error: ModelError) {
         guard turnOpen, id == turnID else { return }
-        let safe = ModelError(kind: error.kind, message: Redactor.redact(error.message, secrets: secrets), retryable: error.retryable)
+        let safe = ModelError(kind: error.kind, message: Redactor.redact(error.message, secrets: secrets), retryable: error.retryable,
+                              retryAfter: error.retryAfter)
         continuation.yield(.error(safe))
         finish(id: id, reason: .error)
     }

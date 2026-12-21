@@ -244,3 +244,16 @@ func aTasksRoleSessionsShareOneClientPerHostAndPrewarmItOnce() async throws {
     #expect(try once.apiKey(for: openAI) == nil)
     #expect(base.reads == 3, "a missing key is looked up again (it may have been added)")
 }
+
+@Test func loopbackServersAreMarkedLocal() {
+    func caps(_ url: String) -> ProviderCapabilities {
+        let f = ProviderSessionFactory(catalog: anthropicModels, keys: keys,
+                                       endpoints: ProviderEndpoints(openAICompatible: OpenAICompatibleOptions(baseURL: URL(string: url)!)))
+        return f.capabilities(for: ModelChoice(provider: .openAICompatible, modelID: "m"))
+    }
+    #expect(caps("http://localhost:11434/v1").isLocal, "a cold model load on this machine may take long")
+    #expect(caps("http://127.0.0.1:1234/v1").isLocal)
+    #expect(caps("http://[::1]:8080/v1").isLocal)
+    #expect(!caps("http://gpu-box.local:11434/v1").isLocal, "another machine on the network is not loopback")
+    #expect(!ProviderSessionFactory(catalog: anthropicModels, keys: keys).capabilities(for: ModelChoice(provider: .anthropic, modelID: "claude-sonnet-5-5")).isLocal)
+}

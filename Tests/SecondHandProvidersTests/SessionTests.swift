@@ -200,6 +200,23 @@ func rateLimitIsRetriedHonoringRetryAfter() async throws {
     #expect(events.finish?.1 == .completed)
     #expect(stub.requests.count == 3)
     #expect(sleeps.all == [2, 1], "retry-after first, then exponential backoff (0.5 × 2)")
+    // Each backoff is announced, so the agent does not count it as waiting for a reply.
+    let retries = events.compactMap { e -> (ModelError.Kind, Double)? in if case .retrying(let err, let s) = e { (err.kind, s) } else { nil } }
+    #expect(retries.map(\.0) == [.rateLimited, .provider] && retries.map(\.1) == [2, 1])
+    let firstText = events.firstIndex { if case .actionText = $0 { true } else { false } } ?? -1
+    let lastRetry = events.lastIndex { if case .retrying = $0 { true } else { false } } ?? Int.max
+    #expect(lastRetry < firstText)
+}
+
+@Test(.timeLimit(.minutes(1)))
+func aRateLimitThatRunsOutOfRetriesKeepsItsRetryAfter() async throws {
+    let stub = StubHost([.status(429, body: #"{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}"#, headers: ["retry-after": "3"])])
+    let s = AnthropicSession(options: AnthropicOptions(baseURL: stub.baseURL), keys: keys, environment: stub.environment(retry: .none))
+    var reader = EventReader(s)
+    try await s.start(config())
+    try await s.send(TurnInput(userText: "go"))
+    let e = try #require(await reader.turn().errors.first)
+    #expect(e.kind == .rateLimited && e.retryAfter == 3, "the agent waits as long before it sends the turn again")
 }
 
 @Test(.timeLimit(.minutes(1)))

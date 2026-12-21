@@ -62,8 +62,26 @@ public struct ProviderSessionFactory: Sendable {
         }
     }
 
+    /// The base URL sessions for `provider` talk to.
+    public func baseURL(for provider: ProviderKind) -> URL? {
+        switch provider {
+        case .anthropic: endpoints.anthropic.baseURL
+        case .openAI: endpoints.openAI.baseURL
+        case .gemini: endpoints.gemini.baseURL
+        case .openAICompatible: endpoints.openAICompatible?.baseURL
+        }
+    }
+
+    /// True for a loopback host (this machine): `localhost`, `127.x.x.x`, `::1`.
+    public static func isLoopback(_ url: URL?) -> Bool {
+        guard var host = url?.host()?.lowercased() else { return false }
+        if host.hasPrefix("[") && host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
+        return host == "localhost" || host == "::1" || host.hasPrefix("127.")
+    }
+
     public func capabilities(for choice: ModelChoice) -> ProviderCapabilities {
         var caps = Self.defaultCapabilities(choice.provider)
+        caps.isLocal = Self.isLoopback(baseURL(for: choice.provider))
         if let m = catalog.model(choice) {
             switch m.coordinateSpace {
             case .pixels: caps.preferredCoordinates = .pixels

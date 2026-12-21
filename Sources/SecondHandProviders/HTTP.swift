@@ -118,9 +118,11 @@ struct StreamingHTTPClient: Sendable {
         session = URLSession(configuration: environment.configuration)
     }
 
-    /// Opens `request` and returns the body stream of a 2xx response.
-    /// Throws `ModelError` (never a raw error).
-    func open(_ request: URLRequest, secrets: [String]) async throws -> URLSession.AsyncBytes {
+    /// Opens `request` and returns the body stream of a 2xx response. `onRetry` hears of
+    /// each backoff before it starts. Throws `ModelError` (never a raw error); a final
+    /// failure keeps the server's `retry-after`.
+    func open(_ request: URLRequest, secrets: [String],
+              onRetry: @Sendable (ModelError, Double) async -> Void = { _, _ in }) async throws -> URLSession.AsyncBytes {
         var attempt = 0
         while true {
             try checkCancelled()
@@ -149,9 +151,12 @@ struct StreamingHTTPClient: Sendable {
                 failure = ModelError(kind: .network, message: Redactor.redact("\(error)", secrets: secrets))
             }
             if failure.kind == .cancelled || Task.isCancelled { throw ModelError(kind: .cancelled, message: "Cancelled") }
-            guard failure.retryable, attempt < environment.retry.maxRetries else { throw failure }
+            var failed = failure
+            failed.retryAfter = retryAfter
+            guard failure.retryable, attempt < environment.retry.maxRetries else { throw failed }
             let wait = environment.retry.delay(attempt: attempt, retryAfter: retryAfter)
             Log.providers.info("retrying after \(failure.kind.rawValue, privacy: .public), attempt \(attempt + 1, privacy: .public), wait \(wait, privacy: .public)s")
+            await onRetry(failed, wait)
             do { try await environment.sleep(wait) } catch { throw ModelError(kind: .cancelled, message: "Cancelled") }
             attempt += 1
         }

@@ -864,6 +864,59 @@ struct AgentLoopTests {
         #expect(await rig.actor.interrupts >= 1)
     }
 
+    private let rateLimited = ModelError(kind: .rateLimited, message: "HTTP 429: rate_limit_error: slow down", retryable: true)
+
+    /// Review finding: the watchdog cut the HTTP client's own backoff. Only time on a sent
+    /// request counts.
+    @Test(.timeLimit(.minutes(1)))
+    func backoffBeforeTheStreamOpensDoesNotCountTowardsTheFirstByteLimit() async throws {
+        let rig = Rig(turns: [[.init(event: .retrying(rateLimited, afterSeconds: 8), afterMs: 500),
+                               .init(event: .actionText("done \"ok\"\n"), afterMs: 8000 + 15_000)]])
+        #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil), "23.5 s after send, but only 15 s on the wire")
+        #expect(await rig.actor.interrupts == 0)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aStallAfterABackoffReportsTheProvidersError() async throws {
+        // The resend after the backoff hangs.
+        let rig = Rig(turns: [[.init(event: .retrying(rateLimited, afterSeconds: 8), afterMs: 500), .init(event: .actionText("done\n"), afterMs: 600_000)],
+                              VM.turn(["done \"ok\""])])
+        let updates = rig.loop.updates
+        let warned = Task {
+            for await u in updates {
+                if case .warning(let m) = u { return m }
+                if case .turnFinished(2, _) = u { return "" }
+            }
+            return ""
+        }
+        let start = rig.clock.now()
+        #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
+        #expect(await warned.value == "Model error (rateLimited); retrying", "the real error, not a bare timeout")
+        let retryAt = try #require(await rig.actor.sentAt.last)
+        #expect(retryAt.seconds(since: start) * 1000 >= 500 + 8000 + 20_000)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aRetryHonoursTheProvidersRetryAfter() async throws {
+        var error = rateLimited
+        error.retryAfter = 5
+        let rig = Rig(turns: [[.init(event: .error(error), afterMs: 100), .init(event: .turnFinished(TokenUsage(), .error), afterMs: 0)],
+                              VM.turn(["done \"ok\""])])
+        #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
+        let sent = await rig.actor.sentAt
+        try #require(sent.count == 2)
+        #expect(sent[1].seconds(since: sent[0]) * 1000 >= 5000, "not after 0.5 s")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aLocalServerGetsTheLongerFirstByteLimit() async throws {
+        #expect(AgentSettings().localFirstByteTimeoutMs == 120_000)
+        let rig = Rig(turns: [VM.turn(ttftMs: 90_000, ["done \"loaded\""])],
+                      actorCapabilities: ProviderCapabilities(maxImageLongSide: 1440, isLocal: true))
+        #expect(await rig.loop.run(task: "x") == .done(summary: "loaded", verified: nil), "a cold model load on this machine")
+        #expect(await rig.actor.interrupts == 0)
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func aSlowButSteadyStreamIsNotCutShort() async throws {
         let rig = Rig(turns: [VM.turn(ttftMs: 15_000, msPerLine: 50_000, ["say \"one\"", "say \"two\"", "done \"slow\""])])

@@ -28,10 +28,13 @@ public struct ProviderCapabilities: Hashable, Sendable {
     /// (`ModelCoordinateSpace.resizedPixels`). The agent maps pointer coordinates
     /// against `modelPictureSize(for:)` instead of the size it sent.
     public var modelImageResize: ImageResizeRule?
+    /// The model runs on this machine (a loopback server, e.g. Ollama on localhost): a
+    /// cold model load can take long before the first byte.
+    public var isLocal: Bool
 
     public init(liveVideo: LiveVideo? = nil, liveAudioIn: Bool = false, audioOut: Bool = false,
                 preferredCoordinates: CoordinateSpace = .pixels, maxImageLongSide: Int = 1568,
-                supportsPromptCaching: Bool = false, modelImageResize: ImageResizeRule? = nil) {
+                supportsPromptCaching: Bool = false, modelImageResize: ImageResizeRule? = nil, isLocal: Bool = false) {
         self.liveVideo = liveVideo
         self.liveAudioIn = liveAudioIn
         self.audioOut = audioOut
@@ -39,6 +42,7 @@ public struct ProviderCapabilities: Hashable, Sendable {
         self.maxImageLongSide = maxImageLongSide
         self.supportsPromptCaching = supportsPromptCaching
         self.modelImageResize = modelImageResize
+        self.isLocal = isLocal
     }
 
     /// The picture size the model's coordinates refer to, for a picture sent at `sent`.
@@ -172,11 +176,14 @@ public struct ModelError: Error, Hashable, Sendable {
     public var message: String
     /// True if retrying the same request may succeed.
     public var retryable: Bool
+    /// The server's `retry-after`, in seconds, when it gave one.
+    public var retryAfter: Double?
 
-    public init(kind: Kind, message: String, retryable: Bool = false) {
+    public init(kind: Kind, message: String, retryable: Bool = false, retryAfter: Double? = nil) {
         self.kind = kind
         self.message = message
         self.retryable = retryable
+        self.retryAfter = retryAfter
     }
 }
 
@@ -192,6 +199,10 @@ public enum ModelEvent: Hashable, Sendable {
     /// The turn ended. Always sent once per `send`, also after `interrupt()` or an error.
     case turnFinished(TokenUsage, StopReason)
     case error(ModelError)
+    /// The request failed before its stream opened (`error`, e.g. HTTP 429) and is sent
+    /// again after `afterSeconds`. No output; the turn is still open. The agent does not
+    /// count the backoff as waiting for a reply.
+    case retrying(ModelError, afterSeconds: Double)
 }
 
 /// Brain: one conversation with one model, implemented by every provider.

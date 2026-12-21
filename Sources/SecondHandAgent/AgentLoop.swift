@@ -263,8 +263,12 @@ public struct AgentSettings: Hashable, Sendable {
     /// request is cancelled and the turn fails with a retryable error (resent if no input
     /// ran). 0 turns the limit off.
     public var firstByteTimeoutMs: Int = 20_000
+    /// `firstByteTimeoutMs` for an actor on this machine (`ProviderCapabilities.isLocal`):
+    /// a cold model load can take a long time.
+    public var localFirstByteTimeoutMs: Int = 120_000
     /// Actor turns: the longest gap between two stream events once the first arrived.
-    /// Handled like `firstByteTimeoutMs`. 0 turns the limit off.
+    /// Handled like `firstByteTimeoutMs`. 0 turns the limit off. Neither limit counts the
+    /// provider's own backoff before a resend (`ModelEvent.retrying`).
     public var streamIdleTimeoutMs: Int = 30_000
     /// After an `.interrupted` receipt, the longest wait for the matching `UserInterrupt`
     /// (it says which kind). Input is already released by then.
@@ -867,7 +871,8 @@ public actor AgentLoop {
                   attempt < settings.maxTurnRetries, !stopRequested else { return r }
             attempt += 1
             updateContinuation.yield(.warning("Model error (\(e.kind.rawValue)); retrying"))
-            await pause(ms: 500 * attempt)
+            // At least as long as the server asked for (`retry-after`).
+            await pause(ms: max(500 * attempt, Int((e.retryAfter ?? 0) * 1000)))
         }
     }
 
@@ -1030,7 +1035,7 @@ public actor AgentLoop {
     /// `firstByteTimeoutMs` of `send`, or no event for `streamIdleTimeoutMs` after that,
     /// cancels the request (`streamStalled`). Runs on the loop's clock.
     private func watchStream(turn number: Int, sentAt: MonotonicInstant, pulse: StreamPulse, finished: Flag) -> Task<Void, Never> {
-        let first = settings.firstByteTimeoutMs, idle = settings.streamIdleTimeoutMs
+        let first = actorCaps.isLocal ? settings.localFirstByteTimeoutMs : settings.firstByteTimeoutMs, idle = settings.streamIdleTimeoutMs
         guard first > 0 || idle > 0 else { return Task {} }
         return Task { [weak self, clock = dependencies.clock] in
             while !Task.isCancelled, !finished.value {
@@ -1042,10 +1047,13 @@ public actor AgentLoop {
                     continue
                 }
                 let limit = last == nil ? first : idle
-                let deadline = (last ?? sentAt).nanoseconds &+ UInt64(limit) * 1_000_000
+                // Waiting for the first event counts only from when the request was last sent:
+                // the provider's backoff before a resend is not waiting for a reply.
+                let since = last ?? max(sentAt, pulse.resentAt ?? sentAt)
+                let deadline = since.nanoseconds &+ UInt64(limit) * 1_000_000
                 let now = clock.now().nanoseconds
                 if now >= deadline {
-                    await self?.streamStalled(turn: number, firstEvent: last == nil, afterMs: limit)
+                    await self?.streamStalled(turn: number, firstEvent: last == nil, afterMs: limit, providerError: pulse.lastRetryError)
                     return
                 }
                 do { try await clock.agentSleep(nanoseconds: deadline - now) } catch { return }
@@ -1056,11 +1064,18 @@ public actor AgentLoop {
     /// The actor's stream went quiet: cancel the request and fail the turn with a
     /// retryable error. `runTurnWithRetries` resends it if no input ran; otherwise the
     /// loop pauses as on any provider error in the middle of a turn.
-    private func streamStalled(turn number: Int, firstEvent: Bool, afterMs ms: Int) async {
+    private func streamStalled(turn number: Int, firstEvent: Bool, afterMs ms: Int, providerError: ModelError?) async {
         guard let t = turn, t.number == number, t.abort == nil, !t.modelFinished.value, !stopRequested else { return }
-        let seconds = ms % 1000 == 0 ? "\(ms / 1000)" : String(format: "%.1f", Double(ms) / 1000)
-        let message = firstEvent ? "No reply from the model within \(seconds) s" : "The model stopped sending for \(seconds) s"
-        t.error = ModelError(kind: .network, message: message, retryable: true)
+        if firstEvent, var e = providerError {
+            // The request failed before (e.g. HTTP 429) and its resend went unanswered: say what
+            // the provider said, not just that it timed out.
+            e.retryable = true
+            t.error = e
+        } else {
+            let seconds = ms % 1000 == 0 ? "\(ms / 1000)" : String(format: "%.1f", Double(ms) / 1000)
+            let message = firstEvent ? "No reply from the model within \(seconds) s" : "The model stopped sending for \(seconds) s"
+            t.error = ModelError(kind: .network, message: message, retryable: true)
+        }
         await abortTurn(.stalled)
     }
 
@@ -1076,6 +1091,11 @@ public actor AgentLoop {
         }
         defer { sink.finish() }
         while let e = await channel.next() {
+            if case .retrying(let error, let seconds) = e {
+                // Not a reply: the provider waits, then sends the request again.
+                pulse.backoff(until: MonotonicInstant(nanoseconds: clock.now().nanoseconds &+ UInt64(max(0, seconds) * 1_000_000_000)), error: error)
+                continue
+            }
             pulse.beat(clock.now())
             switch e {
             case .actionText(let t):
@@ -1084,7 +1104,7 @@ public actor AgentLoop {
             case .textDelta(let t):
                 if !sawToken { sawToken = true; sink.yield(.firstToken(clock.now())) }
                 sink.yield(.thought(t))
-            case .speech:
+            case .speech, .retrying:
                 break
             case .error(let m):
                 sink.yield(.error(m))
@@ -1827,12 +1847,24 @@ private final class TurnState {
     }
 }
 
-/// When the actor's stream last sent anything (nil: nothing yet). Written by the reader,
-/// read by the stream watchdog.
+/// When the actor's stream last sent anything (nil: nothing yet), and the provider's last
+/// backoff before a resend. Written by the reader, read by the stream watchdog.
 private final class StreamPulse: Sendable {
-    private let state = Mutex<MonotonicInstant?>(nil)
-    var last: MonotonicInstant? { state.withLock { $0 } }
-    func beat(_ at: MonotonicInstant) { state.withLock { $0 = at } }
+    private struct State {
+        var last: MonotonicInstant?
+        var resentAt: MonotonicInstant?
+        var retryError: ModelError?
+    }
+    private let state = Mutex(State())
+    var last: MonotonicInstant? { state.withLock { $0.last } }
+    /// When the request goes out again after the newest backoff.
+    var resentAt: MonotonicInstant? { state.withLock { $0.resentAt } }
+    /// Why the provider backed off last.
+    var lastRetryError: ModelError? { state.withLock { $0.retryError } }
+    func beat(_ at: MonotonicInstant) { state.withLock { $0.last = at } }
+    func backoff(until: MonotonicInstant, error: ModelError) {
+        state.withLock { $0.resentAt = until; $0.retryError = error }
+    }
 }
 
 /// A thread-safe one-way flag.

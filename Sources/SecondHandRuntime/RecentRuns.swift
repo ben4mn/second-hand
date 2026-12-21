@@ -75,6 +75,28 @@ public struct RecentRuns: Hashable, Sendable {
     public var taskHistory: [String] { latest(limit: Self.capacity).map(\.task) }
 }
 
+/// Which key presses in the command bar step through earlier tasks.
+public enum HistoryKey {
+    public enum Action: Hashable, Sendable { case older, newer, passThrough }
+
+    /// `kVK_UpArrow`, `kVK_DownArrow`.
+    public static let upArrow: UInt16 = 126
+    public static let downArrow: UInt16 = 125
+
+    /// Plain Up and Down only. They pass through while the field has marked text (an
+    /// input method is composing, and its candidate list needs the arrows), with a
+    /// modifier (Shift-Up selects), and for the agent's own keys. `hasModifiers` leaves
+    /// out the function and numeric-pad flags that arrow keys always carry.
+    public static func action(keyCode: UInt16, hasModifiers: Bool, hasMarkedText: Bool, isOurs: Bool) -> Action {
+        guard !hasModifiers, !hasMarkedText, !isOurs else { return .passThrough }
+        switch keyCode {
+        case upArrow: return .older
+        case downArrow: return .newer
+        default: return .passThrough
+        }
+    }
+}
+
 /// Up and Down in the command bar step through earlier tasks, like a shell history:
 /// Up from the user's own text recalls the newest task, Down past the newest brings
 /// the user's text back. Editing a recalled task makes it the user's text.

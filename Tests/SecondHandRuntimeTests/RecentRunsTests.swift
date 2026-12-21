@@ -84,3 +84,16 @@ private func record(_ runs: inout RecentRuns, _ task: String, _ outcome: Session
     var empty = TaskHistoryCursor()
     #expect(empty.older(current: "x", history: []) == nil)
 }
+
+@Test func upAndDownLeaveTextCompositionAlone() {
+    let up = HistoryKey.upArrow, down = HistoryKey.downArrow
+    #expect(up == 126 && down == 125, "kVK_UpArrow and kVK_DownArrow")
+    #expect(HistoryKey.action(keyCode: up, hasModifiers: false, hasMarkedText: false, isOurs: false) == .older)
+    #expect(HistoryKey.action(keyCode: down, hasModifiers: false, hasMarkedText: false, isOurs: false) == .newer)
+    #expect(HistoryKey.action(keyCode: up, hasModifiers: false, hasMarkedText: true, isOurs: false) == .passThrough,
+            "an input method's candidate list gets the arrows while text is being composed")
+    #expect(HistoryKey.action(keyCode: up, hasModifiers: true, hasMarkedText: false, isOurs: false) == .passThrough, "Shift-Up selects")
+    #expect(HistoryKey.action(keyCode: up, hasModifiers: false, hasMarkedText: false, isOurs: true) == .passThrough,
+            "the agent's keys are not the user's history (and the input guard drops them)")
+    #expect(HistoryKey.action(keyCode: 0, hasModifiers: false, hasMarkedText: false, isOurs: false) == .passThrough)
+}

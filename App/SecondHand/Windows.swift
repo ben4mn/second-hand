@@ -1,5 +1,4 @@
 import AppKit
-import Carbon.HIToolbox
 import SecondHandRuntime
 import SwiftUI
 
@@ -135,15 +134,17 @@ final class CommandBarController {
         keyMonitor = nil
     }
 
-    /// Plain Up and Down in the bar step through earlier tasks, like a shell history.
+    /// Plain Up and Down in the bar step through earlier tasks, like a shell history
+    /// (`HistoryKey` decides; marked text from an input method passes through).
     private func handleKey(_ event: NSEvent) -> NSEvent? {
         guard let panel, event.window === panel, panel.isKeyWindow else { return event }
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.numericPad, .function])
-        guard modifiers.isEmpty else { return event }
-        switch Int(event.keyCode) {
-        case kVK_UpArrow: return model.recallOlderTask() ? nil : event
-        case kVK_DownArrow: return model.recallNewerTask() ? nil : event
-        default: return event
+        let marked = (panel.firstResponder as? NSTextInputClient)?.hasMarkedText() ?? false
+        switch HistoryKey.action(keyCode: event.keyCode, hasModifiers: !modifiers.isEmpty, hasMarkedText: marked,
+                                 isOurs: SyntheticInput.refuses(event.cgEvent)) {
+        case .older: return model.recallOlderTask() ? nil : event
+        case .newer: return model.recallNewerTask() ? nil : event
+        case .passThrough: return event
         }
     }
 }

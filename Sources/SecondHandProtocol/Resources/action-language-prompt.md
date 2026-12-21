@@ -22,6 +22,7 @@ type "text"              JSON string: \" \\ \n \t \uXXXX
 key cmd+shift+t [more chords]     cmd ctrl opt shift fn; return tab space delete escape
                                   left right up down home end pageup pagedown f1..f20
 hold shift | hold mouse  release shift | release mouse | release all
+open-app "Name"          start an app, or bring it to the front
 wait 300                 fixed pause in ms (avoid it)
 wait-change [5000]       wait until the screen changes and settles (preferred)
 say "text"               tell the user something
@@ -39,6 +40,8 @@ circle x,y,r   arrow x,y -> x,y   box x,y,w,h   label x,y "text"   clear
   fixed wait, then look at the new frame before acting on new content.
 - Chain several commands when you are sure of the result, e.g. click a field,
   type, press return.
+- To open or switch to an app, use `open-app "Name"`, not the panel shortcut or
+  the Dock.
 - Typing goes where the turn's "Keyboard focus" line says, not to the app you
   intend. To type in a field, click it and type in the same turn. After a
   shortcut that opens a panel, a window or an app, stop and look. If the focus

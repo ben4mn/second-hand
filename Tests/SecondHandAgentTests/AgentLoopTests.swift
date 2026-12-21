@@ -122,7 +122,7 @@ struct AgentLoopTests {
         #expect(outcome == .done(summary: "filled", verified: true))
         let ran = cmds(await rig.hands.records).filter { if case .click = $0 { true } else { false } }
         #expect(ran == [.click(at: ActionPoint(100, 100), button: .left, count: 1), .click(at: ActionPoint(100, 140), button: .left, count: 1)])
-        #expect(await rig.screen.reactions >= 2, "the screen did react to the first click and the typing")
+        #expect(rig.screen.reactions >= 2, "the screen did react to the first click and the typing")
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -1085,6 +1085,41 @@ struct AgentLoopTests {
 
     enum SpeedScript { case form, spotlight, spotlightOnePerTurn }
 
+    /// Element identities for the speed proof, so the focus rules cost what they cost: keyboard
+    /// focus reaches a clicked field 30 ms after the click, and the next field 20 ms after Tab.
+    final class FormFocus: TargetIdentifying, @unchecked Sendable {
+        private let lock = NSLock()
+        private var clock: VirtualClock?
+        private var index = 0
+        private var focused: TargetIdentity
+        static func field(_ i: Int) -> TargetIdentity {
+            TargetIdentity(pid: 7, frontmostPID: 7, element: TargetToken("field-\(i)"), window: TargetToken("note"), appName: "Notes",
+                           roleDescription: "text field", bundleID: "com.apple.Notes", role: "AXTextField", windowTitle: "Note",
+                           parent: TargetToken("form"), takesText: true)
+        }
+        init() { focused = Self.field(0) }
+        func use(_ clock: VirtualClock) { lock.withLock { self.clock = clock } }
+        func identity(at point: CGPoint?) async -> TargetIdentity? {
+            lock.withLock { point == nil ? focused : Self.field(index) }
+        }
+        /// Follows what Hands runs.
+        func ran(_ c: ParsedCommand) {
+            let ms: Int?
+            switch c.command {
+            case .click: ms = 30
+            case .key(let chords) where chords.contains { $0.key == .named(.tab) }: ms = 20
+            default: ms = nil
+            }
+            guard let ms else { return }
+            let next: Int = lock.withLock { if case .key = c.command { index += 1 }; return index }
+            guard let clock = lock.withLock({ self.clock }) else { return }
+            Task { [self] in
+                try? await clock.sleep(ms: ms)
+                lock.withLock { focused = Self.field(next) }
+            }
+        }
+    }
+
     /// Runs a scripted task, then a turn that says done, with the same model timing, prompts
     /// and picture sizes in both modes. Returns virtual milliseconds and the inputs that ran.
     /// - `form`: fill a form in one chained turn (click a field, wait, type, Tab, type, click
@@ -1109,7 +1144,10 @@ struct AgentLoopTests {
             [VM.turn(["key cmd+space", "wait-change"]), VM.turn(["type \"Notes\"", "wait-change"]), VM.turn(["key return", "wait-change"]),
              VM.turn(["key cmd+n", "wait-change"]), VM.turn(["type \"Groceries\""]), done]
         }
-        let rig = Rig(turns: turns, settings: s, safety: AllowAll())
+        // Element identities make the focus rules' waits real (the click-focus wait, the Tab settle).
+        let focus = FormFocus()
+        let rig = Rig(turns: turns, settings: s, safety: AllowAll(), targets: focus) { clock, _ in focus.use(clock) }
+        await rig.hands.setOnExecute { c in focus.ran(c) }
         let start = rig.clock.now()
         let outcome = await rig.loop.run(task: "Start a note called Groceries")
         let ms = rig.clock.ms(since: start)
@@ -1130,7 +1168,9 @@ struct AgentLoopTests {
     @Test(.timeLimit(.minutes(2)))
     /// The 2x bar held for a chain through Spotlight (cmd+space, type, Return, cmd+n, type in
     /// one turn: 2.03x). Typing after such a shortcut now waits for a new frame, so that chain
-    /// is not a legal one any more; the legal chains measure 1.7x to 1.8x (review 4).
+    /// is not a legal one any more. With element identities, so the click-focus wait and the
+    /// Tab settle are paid, the legal chains measure 1.6x to 1.8x (review 5); the bars sit a
+    /// little below.
     func speedProofStreamingWithSettleBeatsClassic() async throws {
         let streaming = await scriptedTask(.streaming, .form)
         let classic = await scriptedTask(.classic, .form)
@@ -1139,20 +1179,21 @@ struct AgentLoopTests {
         #expect(streaming.inputs == 5 && classic.inputs == 5)
         let ratio = classic.ms / streaming.ms
         print("speed proof (chained form): streaming \(Int(streaming.ms)) ms, classic \(Int(classic.ms)) ms, ratio \(String(format: "%.2f", ratio))x")
-        #expect(ratio >= 1.5, "streaming \(streaming.ms) ms vs classic \(classic.ms) ms = \(ratio)x")
+        // Measured with the focus rules' waits (review 5): 1.82x.
+        #expect(ratio >= 1.7, "streaming \(streaming.ms) ms vs classic \(classic.ms) ms = \(ratio)x")
 
         let sp = await scriptedTask(.streaming, .spotlight)
         let cp = await scriptedTask(.classic, .spotlight)
         #expect(sp.inputs == 5 && cp.inputs == 5)
         let ratioP = cp.ms / sp.ms
         print("speed proof (Spotlight, a turn after each shortcut): streaming \(Int(sp.ms)) ms, classic \(Int(cp.ms)) ms, ratio \(String(format: "%.2f", ratioP))x")
-        #expect(ratioP >= 1.5, "Spotlight: \(ratioP)x")
+        #expect(ratioP >= 1.6, "Spotlight: \(ratioP)x") // measured 1.72x
 
         let s1 = await scriptedTask(.streaming, .spotlightOnePerTurn)
         let c1 = await scriptedTask(.classic, .spotlightOnePerTurn)
         let ratio1 = c1.ms / s1.ms
         print("speed proof (one action per turn): streaming \(Int(s1.ms)) ms, classic \(Int(c1.ms)) ms, ratio \(String(format: "%.2f", ratio1))x")
-        #expect(ratio1 >= 1.2, "one action per turn: \(ratio1)x")
+        #expect(ratio1 >= 1.5, "one action per turn: \(ratio1)x") // measured 1.63x
     }
 }
 

@@ -56,10 +56,16 @@ public struct AXTarget: Hashable, Sendable {
     /// The text an empty field shows, and the window's title (for the send rule).
     public var placeholder: String?
     public var windowTitle: String?
+    /// The element's parent element.
+    public var parent: AXRef?
+    /// The element takes typed text: a text field, text area, search field or combo box, or an
+    /// element with a settable value and a selected-text range. Nil if unknown.
+    public var takesText: Bool?
 
     public init(pid: Int32? = nil, frontmostPID: Int32? = nil, element: AXRef? = nil, window: AXRef? = nil, isOwnProcess: Bool = false,
                 appName: String? = nil, roleDescription: String? = nil, title: String? = nil, windowNumber: Int? = nil,
-                bundleID: String? = nil, role: String? = nil, frame: CGRect? = nil, placeholder: String? = nil, windowTitle: String? = nil) {
+                bundleID: String? = nil, role: String? = nil, frame: CGRect? = nil, placeholder: String? = nil, windowTitle: String? = nil,
+                parent: AXRef? = nil, takesText: Bool? = nil) {
         self.pid = pid
         self.frontmostPID = frontmostPID
         self.element = element
@@ -74,6 +80,8 @@ public struct AXTarget: Hashable, Sendable {
         self.frame = frame
         self.placeholder = placeholder
         self.windowTitle = windowTitle
+        self.parent = parent
+        self.takesText = takesText
     }
 }
 
@@ -198,14 +206,26 @@ public struct SystemAXBackend: AXBackend {
         let app = running?.localizedName ?? front?.localizedName
         let title = string(element, kAXTitleAttribute).flatMap { $0.isEmpty ? nil : $0 } ?? string(element, kAXDescriptionAttribute)
         let window = self.element(element, kAXWindowAttribute)
+        let role = string(element, kAXRoleAttribute)
         return AXTarget(pid: owner, frontmostPID: frontmost, element: AXRef(element), window: window.map(AXRef.init),
                         isOwnProcess: owner == own, appName: app,
                         roleDescription: string(element, kAXRoleDescriptionAttribute), title: title.map { String($0.prefix(80)) },
                         windowNumber: window == nil ? owner.flatMap(Self.frontWindowNumber) : nil,
                         bundleID: running?.bundleIdentifier ?? (owner == frontmost ? front?.bundleIdentifier : nil),
-                        role: string(element, kAXRoleAttribute), frame: frame(element),
+                        role: role, frame: frame(element),
                         placeholder: string(element, "AXPlaceholderValue").map { String($0.prefix(80)) },
-                        windowTitle: window.flatMap { string($0, kAXTitleAttribute) }.map { String($0.prefix(80)) })
+                        windowTitle: window.flatMap { string($0, kAXTitleAttribute) }.map { String($0.prefix(80)) },
+                        parent: self.element(element, kAXParentAttribute).map(AXRef.init), takesText: takesText(element, role: role))
+    }
+
+    /// A text field, text area, search field or combo box, or an element with a settable value
+    /// and a selected-text range.
+    private func takesText(_ e: AXUIElement, role: String?) -> Bool {
+        if let role, ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXSecureTextField"].contains(role) { return true }
+        var settable = DarwinBoolean(false)
+        guard AXUIElementIsAttributeSettable(e, kAXValueAttribute as CFString, &settable) == .success, settable.boolValue else { return false }
+        var range: CFTypeRef?
+        return AXUIElementCopyAttributeValue(e, kAXSelectedTextRangeAttribute as CFString, &range) == .success && range != nil
     }
 
     public func related(_ a: AXRef, _ b: AXRef) -> Bool? {

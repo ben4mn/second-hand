@@ -305,3 +305,38 @@ private func typing(_ t: String) -> ParsedCommand { ParsedCommand(seq: 1, frame:
     #expect(policy.isMessagingOrTerminal("com.hnc.DiscordCanary"))
     #expect(!policy.isMessagingOrTerminal("com.apple.TextEdit"))
 }
+
+
+// MARK: - Review 5
+
+@Test func onlyKnownDocumentEditorsKeepTypingAfterReturn() {
+    let policy = DefaultSafetyPolicy()
+    let table: [(String, Bool)] = [
+        ("com.apple.TextEdit", true), ("com.apple.Notes", true), ("com.apple.Stickies", true), ("com.apple.iWork.Pages", true),
+        ("com.microsoft.Word", true), ("com.barebones.bbedit", true), ("com.sublimetext.4", true), ("com.coteditor.CotEditor", true),
+        ("md.obsidian", true), ("net.shinyfrog.bear", true), ("pro.writer.mac", true), ("com.ulyssesapp.mac", true),
+        ("com.google.Chrome", false), ("com.apple.Safari", false), ("com.tinyspeck.slackmacgap", false), ("com.apple.Terminal", false),
+        ("com.microsoft.VSCode", false), ("com.apple.dt.Xcode", false), ("com.example.chirp", false),
+    ]
+    for (bundle, editor) in table { #expect(policy.isDocumentEditor(bundle) == editor, "\(bundle)") }
+}
+
+@Test func moreChatAndMailAppsAreListed() {
+    let policy = DefaultSafetyPolicy()
+    let ret = key([KeyChord([], .named(.return))])
+    for (bundle, name) in [("im.riot.app", "Element"), ("org.mozilla.thunderbird", "Thunderbird"), ("Mattermost.Desktop", "Mattermost"),
+                           ("com.tencent.xinWeChat", "WeChat"), ("Cisco-Systems.Spark", "Webex")] {
+        #expect(policy.review(ret, context: ActionContext(frontmostBundleID: bundle, targetAXRole: "AXTextArea"))
+                == .confirm(reason: "This would send what is typed in \(name)."), "\(bundle)")
+    }
+}
+
+@Test func sendWordsMatchWholeWords() {
+    let policy = DefaultSafetyPolicy()
+    let ret = key([KeyChord([], .named(.return))])
+    let essay = FocusFacts(bundleID: "com.google.Chrome", role: "AXTextArea", windowTitle: "My Essay - Docs")
+    #expect(policy.review(ret, context: ActionContext(frontmostBundleID: "com.google.Chrome"), focus: essay) == .allow, "\"say\" is not in \"Essay\"")
+    let messages = FocusFacts(bundleID: "com.google.Chrome", role: "AXTextArea", placeholder: "Messages")
+    #expect(policy.review(ret, context: ActionContext(frontmostBundleID: "com.google.Chrome"), focus: messages) == .confirm(reason: "This would send what is typed in Chrome."))
+    #expect(DefaultSafetyPolicy.hasWord("say", in: "What do you say?") && !DefaultSafetyPolicy.hasWord("say", in: "essay"))
+}

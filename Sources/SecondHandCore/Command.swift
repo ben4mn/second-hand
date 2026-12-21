@@ -71,6 +71,9 @@ public enum CommandCategory: String, Hashable, Sendable, CaseIterable {
     case timing
     /// `say`, `ask`, `confirm`, `done`: handled by the agent loop and the UI.
     case user
+    /// `open-app`: run by the agent loop (it starts an app or brings it to the front; no
+    /// pointer, no keyboard).
+    case app
     /// Drawing commands, run by an `OverlayRenderer`. They never click.
     case overlay
 }
@@ -136,6 +139,9 @@ public enum Command: Hashable, Sendable {
     /// `clear`: removes every overlay drawing.
     case clear
 
+    /// `open-app "Name"`: starts the named app, or brings it to the front if it runs.
+    case openApp(String)
+
     /// The canonical keyword of this command (`typeDelta` reports `type`).
     public var keyword: String {
         switch self {
@@ -160,6 +166,7 @@ public enum Command: Hashable, Sendable {
         case .box: "box"
         case .label: "label"
         case .clear: "clear"
+        case .openApp: "open-app"
         }
     }
 
@@ -174,6 +181,7 @@ public enum Command: Hashable, Sendable {
         case .wait, .waitChange: .timing
         case .say, .ask, .confirm, .done: .user
         case .point, .circle, .arrow, .box, .label, .clear: .overlay
+        case .openApp: .app
         }
     }
 

@@ -250,18 +250,42 @@ public struct InputExecutorLatch: InterruptLatch {
     }
     public func isHolding() async -> Bool { await executor.isHolding }
     public func isLatched() async -> Bool { executor.arbiter.isLatched }
+    public func beginCommand() async -> Bool { executor.arbiter.beginCommand() }
+    public func refuseAnswer(at: MonotonicInstant) async { await executor.refuseAnswer(at: at) }
+    public func armFocusGuard(_ guard: @escaping @Sendable () async -> Bool) async { await executor.armFocusGuard(`guard`) }
 }
 
 /// The agent's context provider in the live app: its lookups (shared with Hands' gate
 /// through the handoff) and element identities from the Accessibility API, compared with
 /// `CFEqual` (`TargetIdentifying`).
-public struct LiveContext: ActionContextProvider, TargetIdentifying {
+public struct LiveContext: ActionContextProvider, TargetIdentifying, AppLauncher {
     public let context: any ActionContextProvider
     public let targets: AXTargetLookup
+    /// Opens apps for `open-app` (`AppLauncher`).
+    public let apps: AppOpener
 
-    public init(context: any ActionContextProvider, targets: AXTargetLookup) {
+    public init(context: any ActionContextProvider, targets: AXTargetLookup, apps: AppOpener = AppOpener()) {
         self.context = context
         self.targets = targets
+        self.apps = apps
+    }
+
+    public func apps(named name: String) async -> [LaunchableApp] {
+        apps.apps(named: name).map { LaunchableApp(name: $0.name, bundleID: $0.bundleID, path: $0.url.path, isRunning: $0.isRunning, isOwn: $0.isOwn) }
+    }
+
+    public func open(_ app: LaunchableApp) async -> Bool {
+        guard let installed = installed(app) else { return false }
+        return await apps.open(installed)
+    }
+
+    public func isInFront(_ app: LaunchableApp) async -> Bool {
+        installed(app).map(apps.isInFront) ?? false
+    }
+
+    private func installed(_ app: LaunchableApp) -> InstalledApp? {
+        guard let path = app.path else { return nil }
+        return InstalledApp(name: app.name, bundleID: app.bundleID, url: URL(fileURLWithPath: path), isRunning: app.isRunning, isOwn: app.isOwn)
     }
 
     public func context(at screenPoint: CGPoint?) async -> ActionContext { await context.context(at: screenPoint) }
@@ -274,7 +298,8 @@ public struct LiveContext: ActionContextProvider, TargetIdentifying {
         return TargetIdentity(pid: t.pid, frontmostPID: t.frontmostPID, element: t.element.map(TargetToken.init),
                               window: window, isOwnProcess: t.isOwnProcess, appName: t.appName,
                               roleDescription: t.roleDescription, title: t.title, bundleID: t.bundleID, role: t.role, frame: t.frame,
-                              placeholder: t.placeholder, windowTitle: t.windowTitle)
+                              placeholder: t.placeholder, windowTitle: t.windowTitle, parent: t.parent.map(TargetToken.init),
+                              takesText: t.takesText)
     }
 
     public func related(_ a: TargetToken, _ b: TargetToken) async -> Bool? {

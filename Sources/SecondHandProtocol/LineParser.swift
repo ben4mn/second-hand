@@ -398,6 +398,12 @@ enum LineParser {
             try s.requireEnd()
             return .clear
 
+        case "open-app":
+            let name = try s.string("app name")
+            guard !name.trimmingCharacters(in: .whitespaces).isEmpty else { throw ArgError(message: "empty app name") }
+            try s.requireEnd()
+            return .openApp(name)
+
         default:
             return nil
         }

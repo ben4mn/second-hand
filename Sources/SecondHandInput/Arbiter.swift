@@ -310,6 +310,23 @@ public final class InputArbiter: @unchecked Sendable {
         }
     }
 
+    /// An answer at `t` is refused by the agent (it came too soon after the prompt appeared):
+    /// the press that gave it (as `answered` would choose it) is excused from now on, so it
+    /// never counts against a later answer. Nothing else changes; the prompt stays open.
+    public func refuseAnswer(at t: MonotonicInstant) {
+        lock.withLock {
+            guard var p = prompt else { return }
+            let oldest = t.nanoseconds &- UInt64(max(0, configuration.answerGestureMs)) * 1_000_000
+            if let g = p.inputs.filter({
+                $0.role == .press && ($0.kind == .mouseDown || $0.kind == .keyDown) && $0.at <= t && $0.at.nanoseconds >= oldest
+                    && !p.refused.contains($0)
+            }).max(by: { ($0.at, $0.seq) < ($1.at, $1.seq) }) {
+                p.refused.append(g)
+            }
+            prompt = p
+        }
+    }
+
     /// Opens a pre-command window at `at` with nothing excused (after the agent dropped its
     /// plan and took a fresh frame): any key or button event after `at` means the person acted.
     public func openWindow(at: MonotonicInstant) {

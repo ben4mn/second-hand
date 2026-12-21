@@ -62,6 +62,8 @@ public actor InputExecutor: ActionExecutor {
     public private(set) var lastPostedAt: MonotonicInstant?
     private var abortEpoch: UInt64 = 0
     private var markers: UInt64 = 0
+    /// Checks the next keyboard command's focus (`armFocusGuard`).
+    private var focusGuard: (@Sendable () async -> Bool)?
     private var isShutOff = false
     private var busy = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -153,6 +155,11 @@ public actor InputExecutor: ActionExecutor {
 
     private func execute(_ command: ParsedCommand, mapper: CoordinateMapper, restoring: Bool) async -> Receipt {
         let start = clock.now()
+        let focusCheck: (@Sendable () async -> Bool)? = switch command.command {
+        case .type, .typeDelta, .key: focusGuard
+        default: nil
+        }
+        focusGuard = nil
         let epoch = abortEpoch
         let generation = arbiter.generation
         await acquire()
@@ -162,7 +169,7 @@ public actor InputExecutor: ActionExecutor {
         } else if arbiter.generation != generation {
             outcome = .interrupted
         } else {
-            outcome = await run(command, mapper: mapper, epoch: epoch, restoring: restoring)
+            outcome = await run(command, mapper: mapper, epoch: epoch, restoring: restoring, focusCheck: focusCheck)
         }
         releaseLock()
         if case .failed(let r) = outcome { Log.input.error("#\(command.seq) failed: \(r, privacy: .public)") }
@@ -205,6 +212,24 @@ public actor InputExecutor: ActionExecutor {
     public func answered(at: MonotonicInstant, inApp: Bool, countsBefore: Bool) async -> PromptAnswer {
         let synced = inApp ? await syncWithTap() : true
         return arbiter.answered(at: at, inApp: inApp, countsBefore: countsBefore, synced: synced)
+    }
+
+    /// An answer at `at` was refused as too soon: after syncing with the tap, the press that
+    /// gave it is excused (`InputArbiter.refuseAnswer`).
+    public func refuseAnswer(at: MonotonicInstant) async {
+        _ = await syncWithTap()
+        arbiter.refuseAnswer(at: at)
+    }
+
+    /// The receipt reason when the focus guard stops a keyboard command.
+    public static let focusMovedReason = "Focus moved, so I looked again."
+
+    /// The next command is checked with `guard` (if it is a keyboard command): after the
+    /// gate's lookup and the quiet wait, right before its first post, and before each chunk of
+    /// typed text. False stops it with `failed: Focus moved, so I looked again.`, so at most
+    /// the chunk in flight goes out after the focus changed.
+    public func armFocusGuard(_ guard: (@Sendable () async -> Bool)?) {
+        focusGuard = `guard`
     }
 
     /// Waits until the tap has classified every event that came before now. Posts a marker
@@ -317,10 +342,12 @@ public actor InputExecutor: ActionExecutor {
     // MARK: Running one command
 
     private struct Interrupted: Error {}
+    private struct FocusMoved: Error {}
 
     /// `epoch` is from when the command arrived: an abort during any wait in here (the
     /// context lookup, the quiet period) must drop it.
-    private func run(_ parsed: ParsedCommand, mapper: CoordinateMapper, epoch: UInt64, restoring: Bool) async -> ReceiptOutcome {
+    private func run(_ parsed: ParsedCommand, mapper: CoordinateMapper, epoch: UInt64, restoring: Bool,
+                     focusCheck: (@Sendable () async -> Bool)? = nil) async -> ReceiptOutcome {
         let command = parsed.command
         switch command {
         case .ask, .confirm:
@@ -387,10 +414,15 @@ public actor InputExecutor: ActionExecutor {
             }
         }
 
+        // After the slow steps (the lookup, the quiet wait): the focus is still the expected one.
+        if let focusCheck, await !focusCheck() { return .failed(reason: Self.focusMovedReason) }
         let generation = arbiter.generation
         do {
-            try await perform(command, mapper: mapper, token: (generation, epoch))
+            try await perform(command, mapper: mapper, token: (generation, epoch), focusCheck: focusCheck)
             return .ok
+        } catch is FocusMoved {
+            await releaseAll()
+            return .failed(reason: Self.focusMovedReason)
         } catch is Interrupted {
             await releaseAll()
             return abortEpoch != epoch ? .failed(reason: "aborted") : .interrupted
@@ -430,7 +462,7 @@ public actor InputExecutor: ActionExecutor {
         return true
     }
 
-    private func perform(_ command: Command, mapper: CoordinateMapper, token t: Token) async throws {
+    private func perform(_ command: Command, mapper: CoordinateMapper, token t: Token, focusCheck: (@Sendable () async -> Bool)? = nil) async throws {
         switch command {
         case let .move(to, speed):
             try await glide(to: mapper.screenPoint(to), speed: speed ?? configuration.defaultSpeed, t)
@@ -466,7 +498,7 @@ public actor InputExecutor: ActionExecutor {
             try await scroll(dy: dy, dx: dx, t)
 
         case .type(let text), .typeDelta(let text):
-            try await typeText(text, t)
+            try await typeText(text, t, focusCheck: focusCheck)
 
         case .key(let chords):
             let layout = await layouts.layout()
@@ -559,9 +591,12 @@ public actor InputExecutor: ActionExecutor {
 
     // MARK: Keyboard
 
-    private func typeText(_ text: String, _ t: Token) async throws {
+    private func typeText(_ text: String, _ t: Token, focusCheck: (@Sendable () async -> Bool)? = nil) async throws {
         for (i, piece) in TextChunker.pieces(text).enumerated() {
-            if i > 0 { try await pause(configuration.typingInterval, t) }
+            if i > 0 {
+                try await pause(configuration.typingInterval, t)
+                if let focusCheck, await !focusCheck() { throw FocusMoved() } // right before each chunk
+            }
             switch piece {
             case .text(let s):
                 // The pair is posted back to back with no checkpoint between, so an

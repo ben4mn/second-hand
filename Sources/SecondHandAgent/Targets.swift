@@ -39,10 +39,16 @@ public struct TargetIdentity: Hashable, Sendable {
     public var frame: CGRect?
     public var placeholder: String?
     public var windowTitle: String?
+    /// The element's parent element.
+    public var parent: TargetToken?
+    /// The element takes typed text (a text field, text area, search field, combo box, or an
+    /// element with a settable value and a selected-text range). Nil if unknown.
+    public var takesText: Bool?
 
     public init(pid: Int32? = nil, frontmostPID: Int32? = nil, element: TargetToken? = nil, window: TargetToken? = nil,
                 isOwnProcess: Bool = false, appName: String? = nil, roleDescription: String? = nil, title: String? = nil,
-                bundleID: String? = nil, role: String? = nil, frame: CGRect? = nil, placeholder: String? = nil, windowTitle: String? = nil) {
+                bundleID: String? = nil, role: String? = nil, frame: CGRect? = nil, placeholder: String? = nil, windowTitle: String? = nil,
+                parent: TargetToken? = nil, takesText: Bool? = nil) {
         self.pid = pid
         self.frontmostPID = frontmostPID
         self.element = element
@@ -56,6 +62,8 @@ public struct TargetIdentity: Hashable, Sendable {
         self.frame = frame
         self.placeholder = placeholder
         self.windowTitle = windowTitle
+        self.parent = parent
+        self.takesText = takesText
     }
 
     /// A reading keyboard input may be held to: it names an app and a window, and it is not
@@ -64,14 +72,15 @@ public struct TargetIdentity: Hashable, Sendable {
 
     /// Rule B of "see before you type": `now` is the same focus as `self` (the expected one).
     /// The same app and the same window, always; when `self` names an element, the same
-    /// element, or (some apps rebuild their elements) one with the same role and a frame
-    /// within 2 points, in that window. An unknown reading equals nothing, not even another
-    /// unknown one.
+    /// element, or (some apps rebuild their elements) one with the same parent element, the
+    /// same role, a frame within 2 points and an unchanged window title. Anything else is a
+    /// different focus. An unknown reading equals nothing, not even another unknown one.
     public func isSameFocus(as now: TargetIdentity?) -> Bool {
         guard let now, isUsableFocus, now.isUsableFocus, pid == now.pid, window == now.window else { return false }
         guard let e = element else { return true }
         if let n = now.element, n == e { return true }
-        guard let r = role, r == now.role, let f = frame, let g = now.frame else { return false }
+        guard let p = parent, p == now.parent, let r = role, r == now.role, windowTitle == now.windowTitle,
+              let f = frame, let g = now.frame else { return false }
         return abs(f.minX - g.minX) <= 2 && abs(f.minY - g.minY) <= 2 && abs(f.width - g.width) <= 2 && abs(f.height - g.height) <= 2
     }
 }
@@ -109,8 +118,9 @@ public enum AnswerResult: Hashable, Sendable {
     /// Not the prompt the loop waits on (answered already, replaced, or the run ended).
     case notPending
     /// Refused because it was given in the app with a press within 500 ms of the previous
-    /// answer (`ArbiterConfiguration.repeatedAnswerMs`): the second click of a double-click.
-    /// The prompt stays up and waits for a deliberate answer.
+    /// answer (`ArbiterConfiguration.repeatedAnswerMs`: the second click of a double-click),
+    /// or with the pointer or keyboard sooner than `promptMinVisibleMs` after the prompt
+    /// appeared. The prompt stays up and waits for a deliberate answer.
     case tooSoon
 }
 
@@ -156,8 +166,12 @@ enum ExpectedFocus: Sendable {
 
 /// What a keyboard step does to the expected focus (rule D).
 enum KeyClass: Equatable, Sendable {
-    /// Characters, space, arrows, delete and the like, and cmd+a/c/x/v/z/b/i/u, cmd+shift+z.
+    /// Characters (with or without Shift) and bare or Shift arrows: in place everywhere.
     case inPlace
+    /// Command or Option arrows, Delete, Forward Delete, Home, End, Page Up, Page Down, a bare
+    /// Space, and cmd+a/c/x/v/z/b/i/u, cmd+shift+z: in place only in an element that takes
+    /// text; elsewhere they act (go back, open, press) and the keyboard part of the turn ends.
+    case inPlaceInText
     /// Tab and Shift+Tab: the focus moves within the window.
     case tab
     /// Return (with Shift: a line break), keypad Enter and line terminators in typed text.
@@ -186,4 +200,36 @@ struct RefusedTarget: Sendable {
         default: return false
         }
     }
+}
+
+/// An installed app that `open-app` can open.
+public struct LaunchableApp: Hashable, Sendable {
+    /// The name people see (the display name).
+    public var name: String
+    public var bundleID: String?
+    /// Where it is installed.
+    public var path: String?
+    public var isRunning: Bool
+    /// Second Hand itself.
+    public var isOwn: Bool
+
+    public init(name: String, bundleID: String? = nil, path: String? = nil, isRunning: Bool = false, isOwn: Bool = false) {
+        self.name = name
+        self.bundleID = bundleID
+        self.path = path
+        self.isRunning = isRunning
+        self.isOwn = isOwn
+    }
+}
+
+/// Starts apps for `open-app` (the runtime wires the workspace).
+public protocol AppLauncher: Sendable {
+    /// The installed apps whose display name or bundle name is `name` (ignoring case), or
+    /// whose bundle id is `name`, best first: running ones, then in the order of the standard
+    /// application folders. No near matches, no paths, no URLs.
+    func apps(named name: String) async -> [LaunchableApp]
+    /// Starts the app, or brings it to the front if it runs. False if that failed at once.
+    func open(_ app: LaunchableApp) async -> Bool
+    /// True while the app is the frontmost one and has a window on screen.
+    func isInFront(_ app: LaunchableApp) async -> Bool
 }

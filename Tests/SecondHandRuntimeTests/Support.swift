@@ -57,6 +57,7 @@ func testAgentSettings(maxTurns: Int = 10) -> AgentSettings {
     s.roleTimeoutMs = 2000
     s.maxTurns = maxTurns
     s.interruptEventGraceMs = 60_000 // the fakes always publish; never guess on a slow machine
+    s.promptMinVisibleMs = 0 // tests answer prompts at once; the rule has its own tests
     s.sessionID = "test"
     return s
 }

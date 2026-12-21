@@ -102,6 +102,15 @@ instead of the tag. The tap delivers in order, so once it reports the marker
 (`InputArbiter.lastMarkerSeen`) every earlier event has been classified; if it does not
 within `tapSyncTimeout` (200 ms), the answer counts as the person having acted. Markers
 are never input, never interrupt and do not count as Hands' own input (`lastPostedAt`).
+`refuseAnswer(at:)` (after a sync) excuses the press that gave an answer the agent refused
+as too soon, so it never counts against a later answer.
+
+**Focus guard.** `armFocusGuard(_:)` gives the next keyboard command a check (the agent's
+expected focus against a fresh reading). Hands runs it after its own context lookup and
+quiet wait, in its locked start, and right before each chunk of typed text (chunks are at
+most 20 UTF-16 units, 4 ms apart). False stops the command with `failed: Focus moved, so I
+looked again.` and releases everything, so at most the chunk in flight goes out after the
+focus moved.
 A `CGEvent`'s user data can be set only once (a later set is ignored), so the marker is
 built directly with its own value, never stamped with the tag first.
 
@@ -145,8 +154,10 @@ with keyboard focus.
 `AXTargetLookup` reads the same element by identity for the agent's checks (`AXTarget`):
 the element itself and its window (`AXRef`, compared with `CFEqual`), its app's process id
 and bundle id, the frontmost app, whether it is Second Hand's own (`isOwnProcess`), its AX
-role and frame, and for the model's focus line and the send rule its app name, role
-description, title, placeholder and window title (never its value). When Accessibility
+role and frame, its parent element, whether it takes text (`takesText`: a text field, text
+area, search field or combo box, or an element with a settable value and a selected-text
+range), and for the model's focus line and the send rule its app name, role description,
+title, placeholder and window title (never its value). When Accessibility
 names no element (or no window), the window comes from the window list
 (`CGWindowListCopyWindowInfo`, normal layer): the window under the point, or the app's
 front window (`windowNumber`). `related(_:_:)` says whether one element is the other or an
@@ -186,6 +197,18 @@ runner, tests). In practice the first command of a turn reuses the agent's looku
 screen settled while the model wrote), and commands chained right after other input
 look up again. What neither lookup covers is a change the app makes on its own within
 those 50 ms. Tests: `Tests/SecondHandInputTests/ContextHandoffTests.swift`.
+
+## Opening apps
+
+`AppOpener` serves `open-app` (the runtime adapts it to the agent's `AppLauncher` in
+`LiveContext`). `apps(named:)` finds installed apps by an exact display name or bundle name
+(ignoring case) or an exact bundle id, in `folders` order (`/System/Applications`, its
+Utilities, `/Applications`, its Utilities, `~/Applications`, `/System/Library/CoreServices`),
+plus running apps and LaunchServices' apps for that bundle id; running ones first. Names with
+a `/` or a `:` match nothing (no paths, no URLs). `open(_:)` uses
+`NSWorkspace.openApplication(at:configuration:)` with `activates`. `isInFront(_:)` is true
+while the app is the frontmost one and owns a normal-layer window on screen. It posts no
+events.
 
 ## Overlay
 

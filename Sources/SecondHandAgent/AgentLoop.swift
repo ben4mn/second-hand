@@ -315,6 +315,8 @@ public actor AgentLoop {
     private var stalledTurns = 0
     private var failedTurns = 0
     private var doneRejections = 0
+    /// The watcher said NO to a `done` and no input has run since.
+    private var doneRejectedSinceInput = false
     private var planned = false
     /// When the run was requested (the loop's clock), for the `firstAction` stage; nil once recorded.
     private var requestedAt: MonotonicInstant?
@@ -414,6 +416,7 @@ public actor AgentLoop {
         stalledTurns = 0
         failedTurns = 0
         doneRejections = 0
+        doneRejectedSinceInput = false
         planned = false
         stopRequested = false
         speech = nil
@@ -1172,6 +1175,7 @@ public actor AgentLoop {
     }
 
     private func execute(_ c: ParsedCommand, mapper: CoordinateMapper) async -> Receipt {
+        doneRejectedSinceInput = false
         if let requested = requestedAt {
             requestedAt = nil
             await record(.firstAction, from: requested, to: clock.now(), turn: turnNumber)
@@ -1331,13 +1335,15 @@ public actor AgentLoop {
         updateContinuation.yield(.watcher("\(r.verdict): \(r.reason)"))
         if r.verdict == "YES" { return (true, true, r.reason) }
         doneRejections += 1
+        doneRejectedSinceInput = true
         return (false, false, r.reason.isEmpty ? "the screen does not show the result" : r.reason)
     }
 
     /// True when `verifyDoneOnlyWhenUnseen` lets the actor's own view stand: its turn ran
-    /// no input and the screen is still the one it was shown.
+    /// no input, the screen is still the one it was shown, and the watcher has not said NO
+    /// since the last input (a NO stands until something was done about it).
     private func actorSawTheResult(_ r: TurnResult) -> Bool {
-        guard settings.verifyDoneOnlyWhenUnseen, r.inputExecuted == 0, let start = r.startFrame else { return false }
+        guard settings.verifyDoneOnlyWhenUnseen, !doneRejectedSinceInput, r.inputExecuted == 0, let start = r.startFrame else { return false }
         return !dependencies.frames.hasChanged(since: start, near: nil, radius: 0)
     }
 

@@ -99,7 +99,8 @@ the actor's turn to end.
   continues, at most `maxDoneRejections` times), and classifies stalls after
   `stallTurns` turns without a screen change (PROGRESSING / STUCK / BLOCKED). With
   `verifyDoneOnlyWhenUnseen` (off by default) the check of `done` is skipped when that
-  turn ran no input and the screen still shows the frame the actor saw.
+  turn ran no input, the screen still shows the frame the actor saw, and no NO came since
+the last input.
 - **Safety**: reviews commands the local policy flags with `confirm`. It can BLOCK;
   it can only ALLOW without asking the user if `safetyModelMayAutoApprove` is on
   (off by default). Otherwise the user confirms.

@@ -210,7 +210,8 @@ radius 48 pt, JPEG quality 0.7, longest wait for a barged-in utterance to end
 (`maxSpeechWaitMs`) 30 s. No planner call before the first turn (`planFirst` false;
 `secondhand run --plan-first` turns it on). Every `done` is checked by the watcher
 (`verifyDone` true). `verifyDoneOnlyWhenUnseen` (off; `--verify-done unseen`) skips the
-check when the turn that wrote `done` ran no input and the screen has not changed since
-the frame the actor saw; `--verify-done never` turns the check off. An actor turn
+check when the turn that wrote `done` ran no input, the screen has not changed since
+the frame the actor saw, and the watcher has not rejected a `done` since the last input
+(a NO is never overridden by repeating `done`); `--verify-done never` turns the check off. An actor turn
 whose stream sends nothing for 20 s after `send` (`firstByteTimeoutMs`), or goes quiet
 for 30 s once it has started (`streamIdleTimeoutMs`), is cancelled; 0 turns a limit off.

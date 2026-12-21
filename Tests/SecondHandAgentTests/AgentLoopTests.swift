@@ -361,6 +361,16 @@ struct AgentLoopTests {
         #expect(await rig.role(.watcher)?.sent.count == 1, "the screen moved after the frame the actor saw")
     }
 
+    /// A watcher NO stands until new input ran: repeating `done` on the same screen is
+    /// checked again, and `maxDoneRejections` still applies.
+    @Test(.timeLimit(.minutes(1)))
+    func unseenOnlyNeverOverridesAWatcherNo() async throws {
+        let rig = Rig(turns: [VM.turn(["click 10,10", "done \"a\""]), VM.turn(["done \"b\""])],
+                      roles: [.watcher: [VM.reply("NO\nnot saved"), VM.reply("YES\nsaved now")]], settings: checkOnlyWhenUnseen)
+        #expect(await rig.loop.run(task: "x") == .done(summary: "b", verified: true))
+        #expect(await rig.role(.watcher)?.sent.count == 2, "the second done is checked, not taken on the actor's word")
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func theDoneCheckRunsByDefaultEvenWithoutInput() async throws {
         #expect(AgentSettings().verifyDone && !AgentSettings().verifyDoneOnlyWhenUnseen)

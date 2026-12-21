@@ -135,3 +135,20 @@ import Testing
     #expect(!early)
     #expect(onTime, "success hides after 15 s")
 }
+
+// MARK: - Permissions before Run
+
+@Test func preflightNamesWhatARunIsMissing() {
+    #expect(RunPreflight.required == [.screenRecording, .accessibility, .inputMonitoring])
+    #expect(RunPreflight.missing { _ in true }.isEmpty)
+    #expect(RunPreflight.message([]) == nil)
+    let noScreen = RunPreflight.missing { $0 != .screenRecording }
+    #expect(noScreen == [.screenRecording])
+    #expect(RunPreflight.message(noScreen) == "Second Hand needs Screen Recording before it can run a task.")
+    #expect(RunPreflight.message([.screenRecording, .inputMonitoring])
+        == "Second Hand needs Screen Recording and Input Monitoring before it can run a task.")
+    #expect(RunPreflight.message(RunPermission.allCases)
+        == "Second Hand needs Screen Recording, Accessibility and Input Monitoring before it can run a task.")
+    #expect(RunPreflight.statusLine(missing: [], setupName: "Anthropic Fast") == "Ready · Anthropic Fast")
+    #expect(RunPreflight.statusLine(missing: [.accessibility], setupName: "x") == "Needs permission: Accessibility")
+}

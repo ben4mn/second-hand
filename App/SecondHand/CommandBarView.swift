@@ -10,15 +10,17 @@ struct CommandBarView: View {
     var onRun: (String) -> Void
     var onClose: () -> Void
     var onOpenSettings: () -> Void
+    var onOpenPermissions: () -> Void
     @FocusState private var focused: Bool
     @State private var showPresets = false
 
     init(model: AppModel, onRun: @escaping (String) -> Void, onClose: @escaping () -> Void,
-         onOpenSettings: @escaping () -> Void) {
+         onOpenSettings: @escaping () -> Void, onOpenPermissions: @escaping () -> Void) {
         self.model = model
         self.onRun = onRun
         self.onClose = onClose
         self.onOpenSettings = onOpenSettings
+        self.onOpenPermissions = onOpenPermissions
     }
 
     private var banner: ReadinessBanner { model.banner }
@@ -60,6 +62,20 @@ struct CommandBarView: View {
                 .controlSize(.large)
                 .disabled(!model.canRun(model.commandText))
                 .keyboardShortcut(.return, modifiers: [])
+            }
+
+            if let notice = model.permissionNotice {
+                HStack(spacing: 8) {
+                    Label(notice, systemImage: "lock.shield")
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Button("Open Permissions", action: onOpenPermissions)
+                        .controlSize(.small)
+                }
+                .padding(8)
+                .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
 
             if showsRecent {

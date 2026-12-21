@@ -56,8 +56,14 @@ final class CommandBarController {
         let view = CommandBarView(model: model, onRun: { [weak self] task in self?.run(task) },
                                   onClose: { [weak self] in self?.hide() },
                                   onOpenSettings: { [weak self] in
-                                      self?.hide()
-                                      WindowManager.shared.showSettings(model: self!.model)
+                                      guard let self else { return }
+                                      self.hide()
+                                      WindowManager.shared.showSettings(model: self.model)
+                                  },
+                                  onOpenPermissions: { [weak self] in
+                                      guard let self else { return }
+                                      self.hide()
+                                      WindowManager.shared.showPermissions(model: self.model)
                                   })
         let host = NSHostingView(rootView: view)
         host.sizingOptions = [.intrinsicContentSize]

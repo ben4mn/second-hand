@@ -40,7 +40,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func showOnboarding() {
         WindowManager.shared.showOnboarding(model: model) { [weak self] task in
-            self?.model.start(task)
+            guard let self else { return }
+            // Not started (a permission is missing, say): the bar shows why, with the task kept.
+            if !self.model.start(task) { self.commandBar.show(prefill: task) }
         }
     }
 
@@ -58,7 +60,7 @@ struct MenuContent: View {
             Button("Stop") { model.stop() }
             Divider()
         } else {
-            Text(model.permissions.allGranted ? "Ready · \(model.setupName)" : "Permissions needed")
+            Text(RunPreflight.statusLine(missing: model.missingRunPermissions, setupName: model.setupName))
         }
         Button("New Task…  \(model.settings.hotkey.display)") { delegate.commandBar.show() }
             .disabled(model.isRunning)

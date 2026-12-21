@@ -4,6 +4,7 @@ import AVFoundation
 import CoreGraphics
 import Observation
 import SecondHandCore
+import SecondHandRuntime
 
 enum PermissionKind: String, CaseIterable, Identifiable {
     case screenRecording
@@ -12,6 +13,14 @@ enum PermissionKind: String, CaseIterable, Identifiable {
     case inputMonitoring
 
     var id: String { rawValue }
+
+    init(_ p: RunPermission) {
+        switch p {
+        case .screenRecording: self = .screenRecording
+        case .accessibility: self = .accessibility
+        case .inputMonitoring: self = .inputMonitoring
+        }
+    }
 
     var title: String {
         switch self {
@@ -84,6 +93,11 @@ final class PermissionsModel {
         PermissionKind.allCases.allSatisfy { states[$0] == .granted }
     }
 
+    /// What a run cannot start without, as of the last `refresh()`.
+    var missingForRun: [RunPermission] {
+        RunPreflight.missing { state(PermissionKind($0)) == .granted }
+    }
+
     func state(_ kind: PermissionKind) -> PermissionState {
         states[kind] ?? .notDetermined
     }
@@ -91,7 +105,8 @@ final class PermissionsModel {
     func refresh() {
         var next: [PermissionKind: PermissionState] = [:]
         next[.screenRecording] = CGPreflightScreenCaptureAccess() ? .granted : .denied
-        next[.accessibility] = AXIsProcessTrusted() ? .granted : .denied
+        // Hands need both (`SystemHandsPermissions`); macOS lists posting events under Accessibility.
+        next[.accessibility] = AXIsProcessTrusted() && CGPreflightPostEventAccess() ? .granted : .denied
         next[.inputMonitoring] = CGPreflightListenEventAccess() ? .granted : .denied
         next[.microphone] = switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized: .granted

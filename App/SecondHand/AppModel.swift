@@ -158,10 +158,25 @@ final class AppModel {
         return CommandBarLogic.hint(banner: banner, runAnyway: runAnyway, missingKeys: missingKeys)
     }
 
+    /// Permissions a run needs that are missing, as of the last check (the command bar
+    /// opening, the app becoming active, or a press of Run).
+    var missingRunPermissions: [RunPermission] { permissions.missingForRun }
+
+    /// The command bar's message when a run cannot start for lack of a permission.
+    var permissionNotice: String? { RunPreflight.message(missingRunPermissions) }
+
     /// Starts a task on the real screen. Only the user starts runs (command bar, its
-    /// microphone, onboarding test); nothing in the app starts one on its own.
-    func start(_ task: String) {
-        guard session == nil, canRun(task) else { return }
+    /// microphone, onboarding test); nothing in the app starts one on its own. False if
+    /// it did not start: the setup cannot run, or a permission is missing (checked now).
+    @discardableResult
+    func start(_ task: String) -> Bool {
+        guard session == nil, canRun(task) else { return false }
+        permissions.refresh()
+        let missing = missingRunPermissions
+        guard missing.isEmpty else {
+            Log.app.info("Run not started: missing \(missing.map(\.rawValue).joined(separator: ", "), privacy: .public)")
+            return false
+        }
         hideTask?.cancel()
         let s = warmSession ?? makeSession()
         warmSession = nil
@@ -182,6 +197,7 @@ final class AppModel {
             await voiceController?.attach(s)
             _ = await s.run(task: task, runAnyway: anyway)
         }
+        return true
     }
 
     private func makeSession() -> Session {
@@ -320,6 +336,7 @@ final class AppModel {
     func commandBarOpened() {
         commandBarOpen = true
         historyCursor = TaskHistoryCursor()
+        permissions.refresh() // the bar names a missing permission before Run is pressed
         refreshVoiceAvailability()
         if settings.voice.listenOnOpen, session == nil { startListening() }
     }
@@ -380,7 +397,8 @@ final class AppModel {
     /// on, for setups with a planner that may run now. Nil otherwise.
     private func warmForVoice() async -> Session? {
         if let warmSession { return warmSession }
-        guard settings.voice.planWhileTalking, session == nil, commandBarOpen, setup.planner != nil, banner.mayRun(runAnyway: runAnyway), missingKeys.isEmpty else { return nil }
+        guard settings.voice.planWhileTalking, session == nil, commandBarOpen, setup.planner != nil, banner.mayRun(runAnyway: runAnyway),
+              missingKeys.isEmpty, missingRunPermissions.isEmpty else { return nil }
         let s = makeSession()
         warmSession = s
         guard await s.warmUp(runAnyway: runAnyway) else {

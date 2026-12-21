@@ -51,6 +51,18 @@ final class EventFactory {
         return mouse(.mouseMoved, at: p, button: .left, clickState: 0, flags: flags)
     }
 
+    /// A tap-sync marker: a pointer move to where the pointer already is, carrying `userData`
+    /// (`EventTag.marker`) instead of the tag.
+    /// Built here, not through `mouse`: a `CGEvent`'s user data can be set only once (a
+    /// later set is ignored), so it must never carry the tag first.
+    func marker(_ userData: Int64, at p: CGPoint, flags: CGEventFlags) -> CGEvent? {
+        guard let e = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left) else { return nil }
+        e.setIntegerValueField(.mouseEventClickState, value: 0)
+        e.flags = flags
+        e.setIntegerValueField(.eventSourceUserData, value: userData)
+        return e.getIntegerValueField(.eventSourceUserData) == userData ? e : nil
+    }
+
     func mouse(_ type: CGEventType, at p: CGPoint, button: MouseButton, clickState: Int, flags: CGEventFlags) -> CGEvent? {
         guard let e = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: p,
                               mouseButton: Self.cgButton(button)) else { return nil }

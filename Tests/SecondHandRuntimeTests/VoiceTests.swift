@@ -308,7 +308,7 @@ func aLiveAudioActorGetsTheMicrophoneAndNoTranscript() async throws {
     await source.emit(.audio(chunk))
     await source.say("open mail instead")
     #expect(await eventually { await env.actor.pushedAudio == [chunk] })
-    #expect(await outcome == .done(summary: "heard", verified: nil))
+    #expect(await outcome == .done(summary: "heard", verified: true))
     #expect(await env.actor.sentInputs.allSatisfy { $0.userText != "open mail instead" }, "the transcript is not sent as text")
     #expect(await !rec.events.contains(.state(.waitingForUser(.speech))), "no local barge-in")
     await c.close()
@@ -350,6 +350,7 @@ func aStableDraftPlansAheadInAWarmSessionAndTheCommitReusesIt() async throws {
     #expect(await eventually { await planner.sentInputs.count == 1 }, "planned while the user still talks")
     // The run uses a plan that is ready when it starts (it never waits for one by default).
     #expect(await eventually { await planner.turnFinishedAt.count == 1 })
+    #expect(await eventually { await session.isPlanReady }, "and the loop has it (a moment after the planner's turn ends)")
     #expect(await env.recording?.records.isEmpty == true, "no input before the utterance is committed")
     #expect(env.makeCount == 1)
 

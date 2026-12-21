@@ -56,7 +56,9 @@ private let noiseNote = TurnNote.text(AgentLoop.noiseNote)
 struct BargeInTests {
     @Test(.timeLimit(.minutes(1)))
     func speechWhileActingDropsQueuedInputAndContinuesWithTheTranscript() async throws {
-        let rig = Rig(turns: [VM.turn(["click 10,10", "click 20,20", "key return", "done \"first\""]), VM.turn(["done \"blue\""])])
+        // Lines 400 ms apart, so the model is surely still streaming when the user starts to talk
+        // (at 100 ms apart a busy machine could let the turn finish first).
+        let rig = Rig(turns: [VM.turn(msPerLine: 400, ["click 10,10", "click 20,20", "key return", "done \"first\""]), VM.turn(["done \"blue\""])])
         await rig.hands.setOnExecute { [loop = rig.loop] c in if c.seq == 1 { await loop.userStartedSpeaking() } }
         let loop = rig.loop
         async let outcome = loop.run(task: "click the button")
@@ -231,6 +233,9 @@ struct SpeculativePlanningTests {
         let planner = try #require(rig.role(.planner))
         await rig.loop.prepare(draft: "open TextEdit and type hello")
         #expect(await eventually { await planner.finishedAt.count == 1 }, "the plan is made while the user is still talking")
+        // The reply reaches the loop a moment after the planner ends its turn; a run started in
+        // between would rightly not wait for it (it was the source of a rare failure here).
+        #expect(await eventually { await rig.loop.isPlanReady })
         #expect(await planner.sent.first?.userText == "Task: open TextEdit and type hello\nWrite the plan.")
         #expect(await planner.sent.first?.frames.count == 1)
         // Nothing touches the screen before the utterance is committed.

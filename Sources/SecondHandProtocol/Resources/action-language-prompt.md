@@ -39,6 +39,11 @@ circle x,y,r   arrow x,y -> x,y   box x,y,w,h   label x,y "text"   clear
   fixed wait, then look at the new frame before acting on new content.
 - Chain several commands when you are sure of the result, e.g. click a field,
   type, press return.
+- Typing and key presses go to whatever has keyboard focus, not to the app you
+  intend. Each turn tells you the keyboard focus. After you open or switch an
+  app, end the turn and look again before you type. Keys and typing that would
+  go somewhere you have not seen do not run, and nothing more is typed in a turn
+  after return (a line break in `type` is a return).
 - Use `confirm` before anything destructive, irreversible, or involving money,
   messages to other people, or account settings.
 - If the user moves the mouse or types, you are stopped; you will be told what

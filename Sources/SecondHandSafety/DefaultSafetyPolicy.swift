@@ -11,6 +11,11 @@ import SecondHandCore
 ///   title says send, delete, pay, buy, post, transfer and similar (a checkbox or
 ///   radio button with a payment word, such as "Subscribe", is not held), and before
 ///   typing text that looks like a credential.
+/// - Asks for confirmation before a send: Return (alone or with Command, Control or
+///   Option, not Shift alone), or typed text with a line break, while keyboard focus is
+///   in a text field or text area of a messaging or mail app (`messagingApps`), or of a
+///   browser (`webMessagingApps`) when the field's title or description says message,
+///   chat, compose, reply or comment.
 /// - Everything else is allowed. `release` is always allowed (letting go is safe).
 public struct DefaultSafetyPolicy: SafetyPolicy {
     /// Apps the agent never operates.
@@ -20,16 +25,60 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
     /// Words that mark a System Settings privacy pane in the target or window title.
     public var protectedSettingsWords: [String]
     public var riskyWords: RiskyWordMatcher
+    /// Apps where Return in a text field sends a message, by bundle id, with the name shown
+    /// in the confirmation. Data: the user's own additions can join it.
+    public var messagingApps: [String: String]
+    /// Apps (browsers) where it does only when the focused field's title or description
+    /// says so (`webMessagingWords`).
+    public var webMessagingApps: [String: String]
+    public var webMessagingWords: [String]
 
     public init(blockedBundleIDs: Set<String> = DefaultSafetyPolicy.defaultBlockedBundleIDs,
                 settingsBundleIDs: Set<String> = ["com.apple.systempreferences", "com.apple.Settings", "com.apple.settings.PrivacySecurity.extension"],
                 protectedSettingsWords: [String] = DefaultSafetyPolicy.defaultProtectedSettingsWords,
-                riskyWords: RiskyWordMatcher = RiskyWordMatcher()) {
+                riskyWords: RiskyWordMatcher = RiskyWordMatcher(),
+                messagingApps: [String: String] = DefaultSafetyPolicy.defaultMessagingApps,
+                webMessagingApps: [String: String] = DefaultSafetyPolicy.defaultWebMessagingApps,
+                webMessagingWords: [String] = DefaultSafetyPolicy.defaultWebMessagingWords) {
         self.blockedBundleIDs = blockedBundleIDs
         self.settingsBundleIDs = settingsBundleIDs
         self.protectedSettingsWords = protectedSettingsWords
         self.riskyWords = riskyWords
+        self.messagingApps = messagingApps
+        self.webMessagingApps = webMessagingApps
+        self.webMessagingWords = webMessagingWords
     }
+
+    /// Messaging and mail apps (bundle id: name).
+    public static let defaultMessagingApps: [String: String] = [
+        "com.tinyspeck.slackmacgap": "Slack",
+        "com.apple.MobileSMS": "Messages", "com.apple.iChat": "Messages",
+        "com.apple.mail": "Mail",
+        "com.microsoft.Outlook": "Outlook",
+        "com.microsoft.teams2": "Microsoft Teams", "com.microsoft.teams": "Microsoft Teams",
+        "com.hnc.Discord": "Discord",
+        "net.whatsapp.WhatsApp": "WhatsApp", "desktop.WhatsApp": "WhatsApp",
+        "ru.keepcoder.Telegram": "Telegram", "org.telegram.desktop": "Telegram",
+        "org.whispersystems.signal-desktop": "Signal",
+        "us.zoom.xos": "Zoom",
+        "com.anthropic.claudefordesktop": "Claude",
+        "com.openai.chat": "ChatGPT",
+        "com.facebook.archon": "Messenger",
+        "com.readdle.smartemail-Mac": "Spark", "com.superhuman.electron": "Superhuman",
+    ]
+
+    /// Browsers (bundle id: name).
+    public static let defaultWebMessagingApps: [String: String] = [
+        "com.apple.Safari": "Safari", "com.google.Chrome": "Chrome", "org.mozilla.firefox": "Firefox",
+        "com.microsoft.edgemac": "Edge", "com.brave.Browser": "Brave", "company.thebrowser.Browser": "Arc",
+        "com.operasoftware.Opera": "Opera", "com.vivaldi.Vivaldi": "Vivaldi",
+    ]
+
+    /// Words in a browser field's title or description that mark a message box.
+    public static let defaultWebMessagingWords = ["message", "chat", "compose", "reply", "comment"]
+
+    /// AX roles of fields that take typed text.
+    static let textRoles: Set<String> = ["AXTextArea", "AXTextField", "AXComboBox"]
 
     public static let defaultBlockedBundleIDs: Set<String> = [
         "com.apple.keychainaccess", "com.apple.Passwords",
@@ -63,10 +112,16 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
         case .type(let text), .typeDelta(let text):
             if isSecureField(context) { return .block(reason: "Second Hand never types into password fields") }
             if CredentialDetector.looksLikeCredential(text) { return .confirm(reason: "The text looks like a password or key") }
+            if text.contains(where: { $0 == "\n" || $0 == "\r" || $0 == "\r\n" }), let app = messagingApp(context) {
+                return .confirm(reason: "This would send what is typed in \(app).")
+            }
             return .allow
         case .key(let chords):
             if isSecureField(context), chords.contains(where: { $0.modifiers.subtracting(.shift).isEmpty && !Self.isActivation($0.key) }) {
                 return .block(reason: "Second Hand never types into password fields")
+            }
+            if chords.contains(where: Self.isSend), let app = messagingApp(context) {
+                return .confirm(reason: "This would send what is typed in \(app).")
             }
             if chords.contains(where: { Self.isActivation($0.key) }), let risk = risky(context) { return risk }
             return .allow
@@ -101,6 +156,25 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
         case .publish: "publish something"
         case .transfer: "move money"
         }
+    }
+
+    /// A chord that sends in a message box: Return alone or with Command, Control or Option
+    /// (Shift+Return starts a new line in most of them).
+    static func isSend(_ chord: KeyChord) -> Bool {
+        chord.key == .named(.return) && chord.modifiers != .shift
+    }
+
+    /// The name of the messaging app whose text field has keyboard focus, if any. A field
+    /// whose role is not known counts (the safe side); a browser counts only when the
+    /// field's title or description says message, chat, compose, reply or comment.
+    func messagingApp(_ context: ActionContext) -> String? {
+        guard let bundle = context.frontmostBundleID else { return nil }
+        let isText = context.targetAXRole.map { Self.textRoles.contains($0) || $0.localizedCaseInsensitiveContains("text") } ?? true
+        guard isText else { return nil }
+        if let app = messagingApps[bundle] { return app }
+        guard let app = webMessagingApps[bundle] else { return nil }
+        let words = [context.targetAXTitle, context.targetAXDescription].compactMap { $0 }
+        return words.contains { w in webMessagingWords.contains { w.localizedCaseInsensitiveContains($0) } } ? app : nil
     }
 
     func isSecureField(_ context: ActionContext) -> Bool {

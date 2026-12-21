@@ -33,25 +33,30 @@ private struct AnswerRig {
         var c = InputExecutor.Configuration()
         c.defaultSpeed = .instant
         executor = InputExecutor(sink: sink, arbiter: arbiter, pointer: FixedPointerLocator(CGPoint(x: 10, y: 10)), configuration: c)
+        sink.onTap { [arbiter] e in arbiter.observe(TapEvent(e, type: e.type, at: .now())) } // what the tap sees of Hands' own posts
         actor = ScriptedModelSession(turns: turns, capabilities: ProviderCapabilities(preferredCoordinates: .pixels, maxImageLongSide: 1440))
         let safety = ScriptedModelSession(turns: [[.action("CONFIRM\nsends it")]])
+        let watcher = ScriptedModelSession(turns: Array(repeating: [.action("YES\nthe screen shows it")], count: 10))
+        self.watcher = watcher
         var settings = testAgentSettings()
         settings.interruptEventGraceMs = 2000
         self.safety = safety
         let hands = executor
         loop = AgentLoop(dependencies: AgentDependencies(frames: FakeFrameSource(frames: [FakeFrameSource.makeFrame(1)]), executor: wrap(executor),
                                                          overlay: RecordingOverlay(), model: actor, safety: policy, clock: SystemTimeSource(),
-                                                         roles: [.safety: safety],
+                                                         roles: [.safety: safety, .watcher: watcher],
                                                          latch: InputExecutorLatch(hands)),
                          settings: settings)
     }
 
     private let safety: ScriptedModelSession
+    private let watcher: ScriptedModelSession
 
     /// Starts the model sessions (the loop expects started sessions).
     func start() async {
         try? await actor.start(SessionConfig(systemPrompt: "a", modelID: "m", apiKey: APIKeyReference(keychainAccount: "t"), role: .actor))
         try? await safety.start(SessionConfig(systemPrompt: "s", modelID: "m", apiKey: APIKeyReference(keychainAccount: "t"), role: .safety))
+        try? await watcher.start(SessionConfig(systemPrompt: "w", modelID: "m", apiKey: APIKeyReference(keychainAccount: "t"), role: .watcher))
     }
 
     /// What the tap reports for real user input.
@@ -99,7 +104,7 @@ func clickingAllowInTheHUDDoesNotPauseTheRun() async throws {
     try await Task.sleep(for: .milliseconds(50)) // the interrupt reaches the loop, as the mouse moves long before the click lands
     await rig.loop.confirmPending(true, source: .userInterface)
     let result = await outcome
-    #expect(result == .done(summary: "sent", verified: nil))
+    #expect(result == .done(summary: "sent", verified: true))
     #expect(rig.agentClicks == 1, "the approved click ran")
 }
 
@@ -113,7 +118,7 @@ func denyingInTheHUDDoesNotPauseTheNextTurn() async throws {
     try await Task.sleep(for: .milliseconds(50))
     await rig.loop.confirmPending(false, source: .userInterface)
     let result = await outcome
-    #expect(result == .done(summary: "skipped", verified: nil))
+    #expect(result == .done(summary: "skipped", verified: true))
     #expect(rig.agentClicks == 0)
     #expect(rig.agentKeyDowns == 2, "the next turn's key ran")
 }
@@ -130,7 +135,7 @@ func typingTheAnswerToAQuestionDoesNotPauseTheRun() async throws {
     try await Task.sleep(for: .milliseconds(50))
     await rig.loop.answerPending("foo", source: .userInterface)
     let result = await outcome
-    #expect(result == .done(summary: "opened", verified: nil))
+    #expect(result == .done(summary: "opened", verified: true))
     #expect(rig.agentKeyDowns == 2)
 }
 
@@ -146,7 +151,7 @@ func anAnswerWhoseInterruptArrivesLateDoesNotPauseTheRun() async throws {
     rig.clickInTheHUD()
     await rig.loop.confirmPending(true, source: .userInterface) // before the interrupt event is delivered
     let result = await outcome
-    #expect(result == .done(summary: "sent", verified: nil))
+    #expect(result == .done(summary: "sent", verified: true))
     #expect(rig.agentClicks == 1)
 }
 
@@ -215,8 +220,39 @@ func inputBeforeASpokenAnswerToAQuestionDoesNotCount() async throws {
     try await Task.sleep(for: .milliseconds(50))
     await rig.loop.answerPending("notes", source: .voice)
     let result = await outcome
-    #expect(result == .done(summary: "x", verified: nil))
+    #expect(result == .done(summary: "x", verified: true))
     #expect(rig.agentKeyDowns == 2)
+}
+
+/// Review 3: the end-to-end case the inverted test above no longer covers. A spoken answer
+/// gave no mouse or keyboard input, so input after it is the user taking over: the run pauses
+/// and the next turn's key never runs.
+@Test(.timeLimit(.minutes(1)))
+func inputAfterASpokenAnswerPausesTheRun() async throws {
+    let rig = AnswerRig(turns: [[.action("key a\n"), .action("ask \"Which file?\"\n")],
+                                [.action("key b\n", after: .milliseconds(300)), .action("done \"x\"\n")]],
+                        policy: AllowAllPolicy())
+    await rig.start()
+    async let outcome = rig.loop.run(task: "open the file")
+    #expect(await rig.waitFor(isQuestion))
+    await rig.loop.answerPending("notes", source: .voice)
+    rig.user(.mouseDown, at: CGPoint(x: 300, y: 300)) // after the answer
+    rig.user(.mouseUp, at: CGPoint(x: 300, y: 300))
+    #expect(await outcome == .paused(.userInterrupt(.mouse)))
+    #expect(rig.agentKeyDowns == 1, "only key a; key b never ran")
+}
+
+@Test(.timeLimit(.minutes(1)))
+func inputAfterASpokenApprovalPausesTheRun() async throws {
+    let rig = AnswerRig(turns: [[.action("key a\n"), .action("click 100,100\n"), .action("key b\n", after: .milliseconds(300)), .action("done \"x\"\n")]])
+    await rig.start()
+    async let outcome = rig.loop.run(task: "send it")
+    #expect(await rig.waitFor(isConfirmation))
+    await rig.loop.confirmPending(true, source: .voice)
+    try await Task.sleep(for: .milliseconds(100)) // the approved click has run
+    rig.user(.mouseMoved, at: CGPoint(x: 300, y: 300))
+    #expect(await outcome == .paused(.userInterrupt(.mouse)))
+    #expect(rig.agentKeyDowns == 1, "key b, after the takeover, never ran")
 }
 
 /// The click on Allow is input from before the answer: whenever its event arrives, it
@@ -231,7 +267,7 @@ func aLateEventForTheAnsweringClickNeverCountsAgainstIt() async throws {
     rig.clickInTheHUD()
     await rig.loop.confirmPending(true, source: .userInterface)
     let result = await outcome
-    #expect(result == .done(summary: "x", verified: nil))
+    #expect(result == .done(summary: "x", verified: true))
     #expect(rig.agentKeyDowns == 2)
 }
 

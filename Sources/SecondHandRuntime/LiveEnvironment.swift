@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import SecondHandAgent
 import SecondHandCapture
@@ -80,7 +81,8 @@ public struct LiveEnvironment: SessionEnvironment {
         let gate = ExecutionGate(policy: policy)
         // The agent's lookup for a command doubles as Hands' last check when it is fresh.
         let lookups = ContextHandoff(provider: AXContextProvider())
-        let context = lookups.agentProvider
+        // The agent's lookups, and element identities for its last-moment check.
+        let context = LiveContext(context: lookups.agentProvider, targets: AXTargetLookup())
         var inputConfig = InputExecutor.Configuration()
         inputConfig.defaultSpeed = cfg.cursorSpeed
 
@@ -229,9 +231,13 @@ public struct InputExecutorLatch: InterruptLatch {
     public let executor: InputExecutor
     public init(_ executor: InputExecutor) { self.executor = executor }
 
-    public func promptShown(at: MonotonicInstant) async { await executor.promptShown(at: at) }
-    public func answered(at: MonotonicInstant, inApp: Bool, countsBefore: Bool) async -> Bool {
-        await executor.answered(at: at, inApp: inApp, countsBefore: countsBefore)
+    public func promptShown(at: MonotonicInstant) async -> Bool { await executor.promptShown(at: at) }
+    public func answered(at: MonotonicInstant, inApp: Bool, countsBefore: Bool) async -> LatchAnswer {
+        switch await executor.answered(at: at, inApp: inApp, countsBefore: countsBefore) {
+        case .clean: .clean
+        case .acted: .acted
+        case .tooSoon: .tooSoon
+        }
     }
     public func openWindow(at: MonotonicInstant) async { await executor.openWindow(at: at) }
     public func closePrompt() async { await executor.closePrompt() }
@@ -241,4 +247,27 @@ public struct InputExecutorLatch: InterruptLatch {
         await executor.restoreHold(command, mapper: mapper)
     }
     public func isHolding() async -> Bool { await executor.isHolding }
+    public func isLatched() async -> Bool { executor.arbiter.isLatched }
+}
+
+/// The agent's context provider in the live app: its lookups (shared with Hands' gate
+/// through the handoff) and element identities from the Accessibility API, compared with
+/// `CFEqual` (`TargetIdentifying`).
+public struct LiveContext: ActionContextProvider, TargetIdentifying {
+    public let context: any ActionContextProvider
+    public let targets: AXTargetLookup
+
+    public init(context: any ActionContextProvider, targets: AXTargetLookup) {
+        self.context = context
+        self.targets = targets
+    }
+
+    public func context(at screenPoint: CGPoint?) async -> ActionContext { await context.context(at: screenPoint) }
+
+    public func identity(at point: CGPoint?) async -> TargetIdentity? {
+        guard let t = await targets.target(at: point) else { return nil }
+        return TargetIdentity(pid: t.pid, frontmostPID: t.frontmostPID, element: t.element.map(TargetToken.init),
+                              window: t.window.map(TargetToken.init), isOwnProcess: t.isOwnProcess, appName: t.appName,
+                              roleDescription: t.roleDescription, title: t.title)
+    }
 }

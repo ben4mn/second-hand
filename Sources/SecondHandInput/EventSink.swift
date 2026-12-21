@@ -43,6 +43,8 @@ public struct EventSnapshot: Hashable, Sendable, CustomStringConvertible {
 
     public var flags: CGEventFlags { CGEventFlags(rawValue: flagsRaw) }
     public var isTagged: Bool { userData == EventTag.value }
+    /// A tap-sync marker (`EventTag.marker`), not input.
+    public var isMarker: Bool { EventTag.isMarker(userData) }
 
     public init(_ event: CGEvent, time: UInt64 = 0) {
         type = event.type
@@ -125,6 +127,7 @@ public final class RecordingEventSink: EventSink, @unchecked Sendable {
     private var recorded: [EventSnapshot] = []
     private var failNext = 0
     private var hook: (@Sendable (EventSnapshot) -> Void)?
+    private var tap: (@Sendable (CGEvent) -> Void)?
     private let clock: (any TimeSource)?
 
     /// - Parameter clock: stamps each snapshot's `time`; nil stamps 0.
@@ -160,6 +163,14 @@ public final class RecordingEventSink: EventSink, @unchecked Sendable {
         lock.unlock()
     }
 
+    /// Called with every posted event after `onPost`'s hook, as an event tap would see it
+    /// (tests feed it to an `InputArbiter`, so tap-sync markers come back).
+    public func onTap(_ hook: (@Sendable (CGEvent) -> Void)?) {
+        lock.lock()
+        tap = hook
+        lock.unlock()
+    }
+
     public func post(_ event: CGEvent) -> Bool {
         let snap = EventSnapshot(event, time: clock?.now().nanoseconds ?? 0)
         lock.lock()
@@ -170,8 +181,10 @@ public final class RecordingEventSink: EventSink, @unchecked Sendable {
         }
         recorded.append(snap)
         let h = hook
+        let t = tap
         lock.unlock()
         h?(snap)
+        t?(event)
         return true
     }
 }

@@ -43,7 +43,7 @@ struct AgentLoopTests {
     func firstCommandRunsWhileTheModelIsStillStreaming() async throws {
         let rig = Rig(turns: [VM.turn(["Opening the menu.", "frame 1", "click 100,100", "say \"clicked\"", "key cmd+s", "wait-change", "done \"saved\""])])
         let outcome = await rig.loop.run(task: "save")
-        #expect(outcome == .done(summary: "saved", verified: nil))
+        #expect(outcome == .done(summary: "saved", verified: true))
         let records = await rig.hands.records
         #expect(cmds(records) == [.click(at: ActionPoint(100, 100), button: .left, count: 1), .key([KeyChord(.cmd, .character("s"))])])
         let finished = try #require(await rig.actor.finishedAt.first)
@@ -119,7 +119,7 @@ struct AgentLoopTests {
     func ownInputDoesNotMakeChainedCommandsStale() async throws {
         let rig = Rig(turns: [VM.turn(["click 100,100", "type \"Ada\"", "click 100,140", "type \"ada@example.com\"", "done \"filled\""])])
         let outcome = await rig.loop.run(task: "fill the form")
-        #expect(outcome == .done(summary: "filled", verified: nil))
+        #expect(outcome == .done(summary: "filled", verified: true))
         let ran = cmds(await rig.hands.records).filter { if case .click = $0 { true } else { false } }
         #expect(ran == [.click(at: ActionPoint(100, 100), button: .left, count: 1), .click(at: ActionPoint(100, 140), button: .left, count: 1)])
         #expect(await rig.screen.reactions >= 2, "the screen did react to the first click and the typing")
@@ -448,7 +448,7 @@ struct AgentLoopTests {
     func unsetWatcherFallsBackToTheActor() async throws {
         var s = AgentSettings.testing
         s.verifyDone = true
-        let rig = Rig(turns: [VM.turn(["done \"x\""]), VM.reply("YES\nlooks done")], settings: s)
+        let rig = Rig(turns: [VM.turn(["done \"x\""]), VM.reply("YES\nlooks done")], settings: s, defaultWatcher: false)
         #expect(await rig.loop.run(task: "x") == .done(summary: "x", verified: true))
         let sent = await rig.actor.sent
         #expect(sent.count == 2)
@@ -580,7 +580,7 @@ struct AgentLoopTests {
             #expect(await rig.hands.records.isEmpty, "nothing runs before the user approves")
             await loop.confirmPending(true)
         }
-        #expect(outcome == .done(summary: "sent", verified: nil))
+        #expect(outcome == .done(summary: "sent", verified: true))
         #expect(await rig.hands.records.count == 1)
         let audit = await rig.audit.records
         #expect(audit.first { $0.command == "click 100,100" }?.verdict == "confirm")
@@ -593,11 +593,11 @@ struct AgentLoopTests {
                       context: sendButton, contextAt: { _ in lookups.bump(); return nil })
         let outcome = await whileRunning(rig) { loop in
             _ = await waitForConfirmation(loop)
-            #expect(lookups.value == 1)
+            #expect(lookups.value == 2, "the review, and the keyboard focus when the prompt was raised")
             await loop.confirmPending(true)
         }
-        #expect(outcome == .done(summary: "sent", verified: nil))
-        #expect(lookups.value == 2, "Hands' last check must not get a lookup from before the wait")
+        #expect(outcome == .done(summary: "sent", verified: true))
+        #expect(lookups.value == 3, "looked up again at the last moment: Hands' last check must not get a lookup from before the wait")
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -640,7 +640,7 @@ struct AgentLoopTests {
         s.safetyModelMayAutoApprove = true
         let rig = Rig(turns: [VM.turn(["click 100,100", "done \"sent\""])], roles: [.safety: [VM.reply("ALLOW\nthe user asked to send")]],
                       settings: s, context: sendButton)
-        #expect(await rig.loop.run(task: "send the email") == .done(summary: "sent", verified: nil))
+        #expect(await rig.loop.run(task: "send the email") == .done(summary: "sent", verified: true))
         #expect(await rig.hands.records.count == 1)
     }
 
@@ -661,7 +661,7 @@ struct AgentLoopTests {
             #expect(await waitForConfirmation(loop) == "Delete 3 files?")
             await loop.confirmPending(true)
         }
-        #expect(outcome == .done(summary: "deleted", verified: nil))
+        #expect(outcome == .done(summary: "deleted", verified: true))
         #expect(await rig.hands.records.count == 1)
     }
 
@@ -683,7 +683,7 @@ struct AgentLoopTests {
             #expect(await waitForConfirmation(loop) == "The text looks like a password or key")
             await loop.confirmPending(true)
         }
-        #expect(outcome == .done(summary: "typed", verified: nil))
+        #expect(outcome == .done(summary: "typed", verified: true))
         let typed = await rig.hands.records.compactMap { r -> String? in if case .typeDelta(let t) = r.command.command { t } else { nil } }
         #expect(typed.joined() == "token: abc123")
     }
@@ -699,7 +699,7 @@ struct AgentLoopTests {
             #expect(await rig.hands.abortReasons == ["waiting for the user"], "nothing stays pressed while the user answers")
             await loop.confirmPending(true, source: .userInterface)
         }
-        #expect(outcome == .done(summary: "sent", verified: nil))
+        #expect(outcome == .done(summary: "sent", verified: true))
         let shift = Command.hold(.key(.named(.shift)))
         #expect(cmds(await rig.hands.records) == [shift, shift, .click(at: ActionPoint(100, 100), button: .left, count: 1)],
                 "shift is pressed again before the approved click, so it is still a shift-click")
@@ -712,7 +712,7 @@ struct AgentLoopTests {
             _ = await waitForState(loop) { if case .waitingForUser(.question) = $0 { true } else { nil } }
             await loop.answerPending("the first", source: .userInterface)
         }
-        #expect(outcome == .done(summary: "", verified: nil))
+        #expect(outcome == .done(summary: "", verified: true))
         let shift = Command.hold(.key(.named(.shift)))
         #expect(cmds(await rig.hands.records) == [shift, shift, .click(at: ActionPoint(1, 1), button: .left, count: 1)])
     }
@@ -767,7 +767,7 @@ struct AgentLoopTests {
         #expect(await { if case .waitingForUser(.confirmation) = await loop.state { true } else { false } }())
         #expect(await rig.hands.records.count == 1, "only the first click ran")
         await loop.confirm(id: second, approved: true)
-        #expect(await outcome == .done(summary: "sent", verified: nil))
+        #expect(await outcome == .done(summary: "sent", verified: true))
         #expect(await rig.hands.records.count == 2)
         #expect(await loop.pendingPromptID == nil)
     }
@@ -802,7 +802,7 @@ struct AgentLoopTests {
         _ = await waitForConfirmation(loop)
         #expect(await loop.pendingPromptID == id)
         await loop.confirm(id: id, approved: true)
-        #expect(await outcome == .done(summary: "", verified: nil))
+        #expect(await outcome == .done(summary: "", verified: true))
     }
 
     /// Voice answers questions only. Nothing said, and no answer to a question, approves.
@@ -1061,7 +1061,7 @@ struct AgentLoopTests {
                               VM.turn(["click 10,10", "done"])])
         #expect(await rig.loop.run(task: "x") == .paused(.error("bad key")))
         try await rig.clock.sleep(ms: 5000) // the user takes a while to resume
-        #expect(await rig.loop.resume() == .done(summary: "", verified: nil))
+        #expect(await rig.loop.resume() == .done(summary: "", verified: true))
         let task = try #require(rig.loop.latency.report().task)
         // Turn 1: encode 15 + 100 ms to the error. Turn 2: encode 15 + 700 ms to the click.
         #expect(task.firstActionMs == Double(15 + 100 + 15 + 700), "the 5 s pause is not time to the first action")
@@ -1090,10 +1090,12 @@ struct AgentLoopTests {
         s.mode = mode
         let turns: [[VM.Step]]
         if chained {
-            // The prompt asks the model to chain commands it is sure of.
+            // The prompt asks the model to chain commands it is sure of. Nothing more is typed
+            // in a turn after Return, so the chain ends there and the next turn looks first.
             turns = [
                 VM.turn(["I'll open Notes with Spotlight and start a note.", "key cmd+space", "wait-change", "type \"Notes\"", "wait-change",
-                         "key return", "wait-change", "key cmd+n", "wait-change", "type \"Groceries\""]),
+                         "key return", "wait-change"]),
+                VM.turn(["key cmd+n", "wait-change", "type \"Groceries\""]),
                 VM.turn(["done \"Started a Groceries note\""]),
             ]
         } else {
@@ -1107,9 +1109,11 @@ struct AgentLoopTests {
         let start = rig.clock.now()
         let outcome = await rig.loop.run(task: "Start a note called Groceries")
         let ms = rig.clock.ms(since: start)
-        let inputs = await rig.hands.records.filter { !$0.command.textAlreadyStreamed }.map(\.command.seq)
+        // One input per command: the streamed pieces of one `type` share a seq and come in a row
+        // (seqs start again in every turn).
+        let seqs = await rig.hands.records.filter { !$0.command.textAlreadyStreamed }.map(\.command.seq)
         rig.clock.stopAutoAdvance()
-        return (ms, outcome, Set(inputs).count)
+        return (ms, outcome, zip(seqs, [nil] + seqs.map(Optional.some)).filter { $0.0 != $0.1 }.count)
     }
 
     @Test(.timeLimit(.minutes(2)))

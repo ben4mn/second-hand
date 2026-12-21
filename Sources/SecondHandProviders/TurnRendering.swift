@@ -31,13 +31,14 @@ public enum TurnRenderer {
         return parts
     }
 
-    /// The text block of a turn: user text, receipts and notes, one item per line.
+    /// The text block of a turn: user text, receipts, keyboard focus and notes, one item per line.
     public static func text(for input: TurnInput) -> String {
         var lines: [String] = []
         if let t = input.userText, !t.isEmpty { lines.append("User: \(t)") }
         if !input.receipts.isEmpty {
             lines.append("Receipts: " + input.receipts.map(\.description).joined(separator: ", "))
         }
+        if let f = input.focus, !f.isEmpty { lines.append("Keyboard focus: \(f)") }
         for n in input.notes { lines.append("Note: " + note(n)) }
         return lines.joined(separator: "\n")
     }

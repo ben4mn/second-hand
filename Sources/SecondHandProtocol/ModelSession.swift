@@ -120,12 +120,17 @@ public struct TurnInput: Hashable, Sendable {
     /// Receipts for commands executed since the previous turn.
     public var receipts: [Receipt]
     public var notes: [TurnNote]
+    /// Where typing and key presses go now, as one plain phrase read at the turn's frame,
+    /// for example `Claude, text area "Prompt"`. Nil: not known.
+    public var focus: String?
 
-    public init(userText: String? = nil, frames: [SentFrame] = [], receipts: [Receipt] = [], notes: [TurnNote] = []) {
+    public init(userText: String? = nil, frames: [SentFrame] = [], receipts: [Receipt] = [], notes: [TurnNote] = [],
+                focus: String? = nil) {
         self.userText = userText
         self.frames = frames
         self.receipts = receipts
         self.notes = notes
+        self.focus = focus
     }
 }
 

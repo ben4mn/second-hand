@@ -23,6 +23,16 @@ public enum EventTag {
         event.setIntegerValueField(.eventSourceUserData, value: value)
     }
 
+    /// The high 40 bits of a tap-sync marker: `pack("2NDMK") << 24`. The low 24 bits number it.
+    public static let markerPrefix: Int64 = pack("2NDMK") << 24
+
+    /// The user data of tap-sync marker `n` (an event Hands posts only to learn when the
+    /// tap has caught up; it is never input and never interrupts).
+    public static func marker(_ n: UInt64) -> Int64 { markerPrefix | Int64(n & 0xFF_FFFF) }
+
+    /// True if `userData` is a tap-sync marker's.
+    public static func isMarker(_ userData: Int64) -> Bool { userData >> 24 == markerPrefix >> 24 }
+
     /// True if `event` carries our tag.
     public static func isTagged(_ event: CGEvent) -> Bool {
         event.getIntegerValueField(.eventSourceUserData) == value

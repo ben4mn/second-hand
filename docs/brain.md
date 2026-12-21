@@ -87,8 +87,9 @@ One `AgentLoop` actor per task. Each turn:
 
 1. Encode the **latest** frame at the actor's picture size (older frames may have
    lost their pixels).
-2. Send it with the instruction, receipts of the last turn and notes (interrupts,
-   answers, confirmations, parse issues, watcher and planner notes).
+2. Send it with the instruction, receipts of the last turn, notes (interrupts,
+   answers, confirmations, parse issues, watcher and planner notes) and one line saying
+   where keyboard input goes (`Keyboard focus: Claude, text area "Prompt"`).
 3. Feed streamed text into `ActionStreamParser`; run each command as soon as its line
    is complete, while the model is still writing.
 4. Before each pointer command, check that the area near its target has not changed
@@ -96,7 +97,11 @@ One `AgentLoop` actor per task. Each turn:
    the turn short.
 5. `wait-change` waits for the screen to change and settle (120 ms quiet) instead
    of sleeping.
-6. After the turn, if input ran, wait briefly (600 ms) for a change and then for it
+6. Keys and typing run only where the model saw or put the keyboard focus (the focus at
+   the turn's frame, or where its own clicks put it), and nothing more is typed in a
+   turn after Return; otherwise the rest of the turn is dropped and the next turn looks
+   first (docs/agent-loop.md, "See before you type").
+7. After the turn, if input ran, wait briefly (600 ms) for a change and then for it
    to settle (1.5 s total cap); the next turn starts as soon as the screen is quiet.
 
 ### Roles
@@ -110,7 +115,9 @@ the actor's turn to end.
   `stallTurns` turns without a screen change (PROGRESSING / STUCK / BLOCKED). With
   `verifyDoneOnlyWhenUnseen` (off by default) the check of `done` is skipped when that
   turn ran no input, the screen still shows the frame the actor saw, and no NO came since
-the last input.
+  the last input. A `done` written in the same turn as input is always checked, whatever
+  `verifyDone` says, and never accepted unchecked (without a verdict it is dropped and the
+  next turn may say `done` again).
 - **Safety**: reviews commands the local policy flags with `confirm`. It can BLOCK;
   it can only ALLOW without asking the user if `safetyModelMayAutoApprove` is on
   (off by default). Otherwise the user confirms.
@@ -128,16 +135,20 @@ The executor reports user input. The loop aborts the turn, interrupts the model,
 releases everything held (`abortAll`) and pauses; `resume(note:)` continues with an
 `userInterrupted` note. Escape twice stops the task, also while waiting for a
 confirmation or an answer. Around a prompt Hands' arbiter records the person's actions
-by their own timestamps. An approved command is checked again at the last moment: the
-screen near its target and the app and element its input goes to must be what the
-safety review saw, or it does not run and the loop re-plans from a fresh frame. A
-confirmation answered in the HUD excuses only the answering gesture (it starts no quiet
-period); any other click, key press or scroll during the prompt or after the answer,
-before the next command begins, drops what was planned and re-plans without a pause. A
-question's earlier input never counts (the next turn is fresh). Voice and code answers
-excuse nothing; a terminal answer excuses what was typed up to it. Once the next command
-begins, any input is a takeover. The exact rules are in docs/agent-loop.md ("Answers and
-the user's input").
+by their own timestamps, after syncing with the event tap for an answer given in the
+HUD. A prompt records what input would hit (the focused element and the elements under
+the reviewed command's points, by identity); the approved command, the rest of its turn
+and held keys pressed again are checked against it at the last moment, or they do not run
+and the loop re-plans from a fresh frame (the same refusal twice in a row pauses with words
+for the user). A confirmation answered in the HUD excuses only the answering gesture;
+nothing begins until 400 ms after the answer and the person's quiet periods, so a hand that
+drifts only delays; any other click, key press or scroll during the prompt or after the
+answer drops what was planned and re-plans without a pause, and a second answer pressed
+within 500 ms of the previous one is refused. A question's earlier input never counts, and
+the next turn's frame is taken once the screen settled. Voice and code answers excuse
+nothing; a terminal answer excuses what was typed up to it. Once the next command begins,
+any input is a takeover. The exact rules are in docs/agent-loop.md ("Answers and the user's
+input").
 
 ### Readiness gate
 
@@ -194,6 +205,17 @@ time, with only six runs per mode; the 2.29x above is the simulated figure.
   equivalents).
 - **Confirms** typing text that looks like a credential (API key shapes, private
   keys, JWTs, `password: …`, mixed-class password-like tokens).
+- **Confirms** a send: Return (alone or with Command, Control or Option; Shift+Return is
+  a new line), or typed text with a line break, while keyboard focus is in a text field
+  or text area (or an element whose role is not known) of a messaging or mail app:
+  Slack, Messages, Mail, Outlook, Teams, Discord, WhatsApp, Telegram, Signal, Zoom,
+  Messenger, Spark, Superhuman, and the Claude and ChatGPT desktop apps
+  (`defaultMessagingApps`, bundle id to name). In a browser (Safari, Chrome, Firefox,
+  Edge, Brave, Arc, Opera, Vivaldi) only when the field's title or description says
+  message, chat, compose, reply or comment. The prompt says "This would send what is
+  typed in Slack." The lists are data (`messagingApps`, `webMessagingApps`,
+  `webMessagingWords`), so the user's own additions can join them. With `--on-confirm
+  deny` such a Return is refused.
 - `release` is always allowed.
 
 Streamed typing is reviewed per line: the first fragment that needs confirmation

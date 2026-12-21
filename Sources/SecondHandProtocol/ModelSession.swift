@@ -28,8 +28,9 @@ public struct ProviderCapabilities: Hashable, Sendable {
     /// (`ModelCoordinateSpace.resizedPixels`). The agent maps pointer coordinates
     /// against `modelPictureSize(for:)` instead of the size it sent.
     public var modelImageResize: ImageResizeRule?
-    /// The model runs on this machine (a loopback server, e.g. Ollama on localhost): a
-    /// cold model load can take long before the first byte.
+    /// The model runs on this machine or the local network (loopback, private and
+    /// link-local addresses, `.local` names; e.g. Ollama): a cold model load can take long
+    /// before the first byte.
     public var isLocal: Bool
 
     public init(liveVideo: LiveVideo? = nil, liveAudioIn: Bool = false, audioOut: Bool = false,

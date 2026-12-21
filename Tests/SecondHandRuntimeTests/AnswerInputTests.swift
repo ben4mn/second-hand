@@ -7,6 +7,7 @@ import SecondHandProtocol
 import SecondHandSafety
 import SecondHandTesting
 import Testing
+@testable import SecondHandRuntime
 
 // The user answers a confirmation or a question in the HUD with the real mouse or
 // keyboard. The event tap sees that input like any other, and once the agent has acted
@@ -41,10 +42,7 @@ private struct AnswerRig {
         loop = AgentLoop(dependencies: AgentDependencies(frames: FakeFrameSource(frames: [FakeFrameSource.makeFrame(1)]), executor: wrap(executor),
                                                          overlay: RecordingOverlay(), model: actor, safety: policy, clock: SystemTimeSource(),
                                                          roles: [.safety: safety],
-                                                         latch: InterruptLatch(watch: { await hands.watchForUserInput() },
-                                                                               openWindow: { await hands.openPreCommandWindow(ignoringInputBefore: $0) },
-                                                                               inWindow: { await hands.isInPreCommandWindow },
-                                                                               waitForQuiet: { await hands.waitForUserQuiet() })),
+                                                         latch: InputExecutorLatch(hands)),
                          settings: settings)
     }
 
@@ -103,23 +101,6 @@ func clickingAllowInTheHUDDoesNotPauseTheRun() async throws {
     let result = await outcome
     #expect(result == .done(summary: "sent", verified: nil))
     #expect(rig.agentClicks == 1, "the approved click ran")
-}
-
-@Test(.timeLimit(.minutes(1)))
-func theApprovedCommandWaitsOutTheQuietPeriod() async throws {
-    let clock = SystemTimeSource()
-    let rig = AnswerRig(turns: [[.action("key a\n"), .action("click 100,100\n"), .action("done \"sent\"\n")]], clickQuietMs: 300)
-    await rig.start()
-    async let outcome = rig.loop.run(task: "send it")
-    #expect(await rig.waitFor(isConfirmation))
-    rig.clickInTheHUD()
-    let clickedAt = clock.now()
-    try await Task.sleep(for: .milliseconds(30))
-    await rig.loop.confirmPending(true, source: .userInterface)
-    let result = await outcome
-    #expect(result == .done(summary: "sent", verified: nil))
-    #expect(rig.agentClicks == 1)
-    #expect(clock.now().seconds(since: clickedAt) >= 0.3, "no synthetic click until the user's click has been quiet for clickQuietMs")
 }
 
 @Test(.timeLimit(.minutes(1)))
@@ -221,8 +202,10 @@ func aLateTakeoverIsNotExcusedByAProgrammaticAnswer() async throws {
     #expect(rig.agentClicks == 0)
 }
 
+/// A question's earlier input does not count: the next turn is planned from a frame
+/// taken after the answer.
 @Test(.timeLimit(.minutes(1)))
-func mouseInputWhileTheUserSpeaksIsNotExcusedByAVoiceAnswer() async throws {
+func inputBeforeASpokenAnswerToAQuestionDoesNotCount() async throws {
     let rig = AnswerRig(turns: [[.action("key a\n"), .action("ask \"Which file?\"\n")], [.action("key b\n"), .action("done \"x\"\n")]],
                         policy: AllowAllPolicy())
     await rig.start()
@@ -232,8 +215,8 @@ func mouseInputWhileTheUserSpeaksIsNotExcusedByAVoiceAnswer() async throws {
     try await Task.sleep(for: .milliseconds(50))
     await rig.loop.answerPending("notes", source: .voice)
     let result = await outcome
-    #expect(result == .paused(.userInterrupt(.mouse)))
-    #expect(rig.agentKeyDowns == 1)
+    #expect(result == .done(summary: "x", verified: nil))
+    #expect(rig.agentKeyDowns == 2)
 }
 
 /// The click on Allow is input from before the answer: whenever its event arrives, it

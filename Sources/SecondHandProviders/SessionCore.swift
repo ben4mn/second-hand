@@ -81,8 +81,9 @@ public struct SessionOptions: Hashable, Sendable {
     /// The catalog's `turnReminder`; sent with actor turns on chat-completions servers.
     public var turnReminder: String?
     /// An interrupt of a request that has made no progress for this long counts as a
-    /// stall: its connection is replaced for every session sharing it.
-    public var staleConnectionSeconds: Double = 15
+    /// stall: its connection is replaced for every session sharing it. Below the agent's
+    /// role-call timeout (10 s), so a watcher or safety call that timed out counts too.
+    public var staleConnectionSeconds: Double = 8
 
     public init(maxHistoryImages: Int = 2, maxHistoryTurns: Int = 30, promptCaching: Bool = true,
                 defaultMaxOutputTokens: Int = 4096, classifierMaxOutputTokens: Int = 1024,

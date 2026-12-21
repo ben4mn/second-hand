@@ -127,14 +127,17 @@ longer.
 The executor reports user input. The loop aborts the turn, interrupts the model,
 releases everything held (`abortAll`) and pauses; `resume(note:)` continues with an
 `userInterrupted` note. Escape twice stops the task, also while waiting for a
-confirmation or an answer. While the loop waits for the user Hands keeps watching. A
-spoken or programmatic answer excuses nothing: input during the wait pauses the task. An
-answer given in the app's own UI (the HUD's Allow, Deny or answer field, or the CLI's
-terminal) clears the latch that input left and opens the pre-command window until the
-next command starts: input there only delays the next command, pointer movement changes
-nothing else, and a click, key press or scroll (after a 500 ms grace) drops what was
-planned and starts a fresh turn without pausing. Once the next command starts, any input
-is a takeover. The exact rule is in docs/agent-loop.md ("Answers and the user's input").
+confirmation or an answer. Around a prompt Hands' arbiter records the person's actions
+by their own timestamps. An approved command is checked again at the last moment: the
+screen near its target and the app and element its input goes to must be what the
+safety review saw, or it does not run and the loop re-plans from a fresh frame. A
+confirmation answered in the HUD excuses only the answering gesture (it starts no quiet
+period); any other click, key press or scroll during the prompt or after the answer,
+before the next command begins, drops what was planned and re-plans without a pause. A
+question's earlier input never counts (the next turn is fresh). Voice and code answers
+excuse nothing; a terminal answer excuses what was typed up to it. Once the next command
+begins, any input is a takeover. The exact rules are in docs/agent-loop.md ("Answers and
+the user's input").
 
 ### Readiness gate
 
@@ -219,8 +222,10 @@ no real user input arrived since (`InputArbiter.lastUserInputAt`), Hands posted 
 from 1 s before it started until the gate check (`InputExecutor.lastPostedAt`: the
 agent's own Tab can move focus to a password field a moment later), and no other check
 used it. In practice that is the first command of a turn; commands chained right after
-other input are looked up again. After a safety-model call or a confirmation the loop looks up again right
-before the command runs, so the gate never gets a lookup from before a wait. An executor
+other input are looked up again. After a safety-model call, a confirmation or a wait for the person to go
+quiet, the loop's last-moment check (docs/agent-loop.md, "Answers and the user's
+input", A) looks up again and compares; the gate may reuse that lookup, never one from
+before the wait. An executor
 without a handoff (the script runner) always looks up itself.
 
 **Audit log.** `AuditLog` appends one JSON line per input command (command, frame,

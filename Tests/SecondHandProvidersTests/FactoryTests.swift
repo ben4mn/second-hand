@@ -245,7 +245,7 @@ func aTasksRoleSessionsShareOneClientPerHostAndPrewarmItOnce() async throws {
     #expect(base.reads == 3, "a missing key is looked up again (it may have been added)")
 }
 
-@Test func loopbackServersAreMarkedLocal() {
+@Test func localNetworkServersAreMarkedLocal() {
     func caps(_ url: String) -> ProviderCapabilities {
         let f = ProviderSessionFactory(catalog: anthropicModels, keys: keys,
                                        endpoints: ProviderEndpoints(openAICompatible: OpenAICompatibleOptions(baseURL: URL(string: url)!)))
@@ -254,7 +254,13 @@ func aTasksRoleSessionsShareOneClientPerHostAndPrewarmItOnce() async throws {
     #expect(caps("http://localhost:11434/v1").isLocal, "a cold model load on this machine may take long")
     #expect(caps("http://127.0.0.1:1234/v1").isLocal)
     #expect(caps("http://[::1]:8080/v1").isLocal)
-    #expect(!caps("http://gpu-box.local:11434/v1").isLocal, "another machine on the network is not loopback")
+    for lan in ["http://gpu-box.local:11434/v1", "http://192.168.1.20:11434/v1", "http://10.0.0.5/v1", "http://172.20.1.1/v1",
+                "http://169.254.3.4/v1", "http://[fd12:3456::1]:11434/v1", "http://[fe80::1]/v1"] {
+        #expect(caps(lan).isLocal, "a model server on the local network loads cold too: \(lan)")
+    }
+    for remote in ["https://172.32.0.1/v1", "https://8.8.8.8/v1", "https://openrouter.ai/api/v1", "https://[2001:db8::1]/v1"] {
+        #expect(!caps(remote).isLocal, "\(remote)")
+    }
     #expect(!ProviderSessionFactory(catalog: anthropicModels, keys: keys).capabilities(for: ModelChoice(provider: .anthropic, modelID: "claude-sonnet-5-5")).isLocal)
 }
 
@@ -273,6 +279,10 @@ private func sharedPair(_ stub: StubHost, staleAfter: Double) throws -> (actor: 
 
 /// Review finding: one shared connection can be a shared failure. After a stall, the
 /// actor's resend and the other roles get a fresh connection for the host.
+@Test func aTimedOutRoleCallCountsAsAStall() {
+    #expect(SessionOptions().staleConnectionSeconds < 10, "below the agent's role-call timeout, so its interrupt replaces the connection")
+}
+
 @Test(.timeLimit(.minutes(1)))
 func aStalledRequestGetsTheHostAFreshConnection() async throws {
     let stub = StubHost([StubResponse(chunks: [Data("event: ping\ndata: {\"type\":\"ping\"}\n\n".utf8)], holdAfterFirst: 60)])

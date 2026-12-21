@@ -193,3 +193,22 @@ public actor JSONLinesAuditSink: AuditSink, Closable {
         handle = nil
     }
 }
+
+/// Hands' view of the person (`InterruptLatch`) for the agent loop, from the real executor.
+public struct InputExecutorLatch: InterruptLatch {
+    public let executor: InputExecutor
+    public init(_ executor: InputExecutor) { self.executor = executor }
+
+    public func promptShown(at: MonotonicInstant) async { await executor.promptShown(at: at) }
+    public func answered(at: MonotonicInstant, inApp: Bool, countsBefore: Bool) async -> Bool {
+        await executor.answered(at: at, inApp: inApp, countsBefore: countsBefore)
+    }
+    public func openWindow(at: MonotonicInstant) async { await executor.openWindow(at: at) }
+    public func closePrompt() async { await executor.closePrompt() }
+    public func windowActed() async -> Bool? { await executor.windowActed }
+    public func waitForQuiet() async -> Bool { await executor.waitForUserQuiet() }
+    public func restore(_ command: ParsedCommand, mapper: CoordinateMapper) async -> Receipt {
+        await executor.restoreHold(command, mapper: mapper)
+    }
+    public func isHolding() async -> Bool { await executor.isHolding }
+}

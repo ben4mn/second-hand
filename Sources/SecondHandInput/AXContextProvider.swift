@@ -29,10 +29,17 @@ public struct AXElementInfo: Hashable, Sendable {
 public protocol AXBackend: Sendable {
     func frontmostBundleID() -> String?
     func element(at point: CGPoint) -> AXElementInfo?
+    /// The element with keyboard focus (what typing goes into). Nil if unknown.
+    func focusedElement() -> AXElementInfo?
+}
+
+extension AXBackend {
+    public func focusedElement() -> AXElementInfo? { nil }
 }
 
 /// Fills `ActionContext` from the Accessibility API: the frontmost app's bundle id
-/// and the element under the point (role, title, description, value, secure flag).
+/// and the element under the point (role, title, description, value, secure flag); with
+/// no point (keyboard commands), the element with keyboard focus.
 /// Text is trimmed, whitespace runs collapsed, and capped at `maxLength` characters.
 /// Values of secure text fields are never read.
 public struct AXContextProvider: ActionContextProvider {
@@ -47,7 +54,7 @@ public struct AXContextProvider: ActionContextProvider {
 
     public func context(at screenPoint: CGPoint?) async -> ActionContext {
         var ctx = ActionContext(frontmostBundleID: backend.frontmostBundleID())
-        guard let p = screenPoint, let info = backend.element(at: p) else { return ctx }
+        guard let info = screenPoint.map({ backend.element(at: $0) }) ?? backend.focusedElement() else { return ctx }
         let secure = info.isSecure
         ctx.targetAXRole = clean(info.role)
         ctx.targetAXTitle = clean(info.title)
@@ -87,6 +94,19 @@ public struct SystemAXBackend: AXBackend {
         var element: AXUIElement?
         guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &element) == .success,
               let element else { return nil }
+        return info(element)
+    }
+
+    public func focusedElement() -> AXElementInfo? {
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, timeout)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &value) == .success, let value,
+              CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return info(value as! AXUIElement) // swiftlint:disable:this force_cast (checked by type id)
+    }
+
+    private func info(_ element: AXUIElement) -> AXElementInfo? {
         AXUIElementSetMessagingTimeout(element, timeout)
         var info = AXElementInfo(
             role: string(element, kAXRoleAttribute),

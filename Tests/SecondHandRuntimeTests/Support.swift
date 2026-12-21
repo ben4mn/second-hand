@@ -374,15 +374,17 @@ extension SessionEvent {
 
 extension AgentLoop {
     /// Approves or declines the confirmation pending now, by its id.
-    func confirmPending(_ approved: Bool, source: AnswerSource = .programmatic) async {
-        guard let id = pendingPromptID else { Issue.record("no prompt is pending"); return }
-        confirm(id: id, approved: approved, source: source)
+    @discardableResult
+    func confirmPending(_ approved: Bool, source: AnswerSource = .programmatic) async -> AnswerResult {
+        guard let id = pendingPromptID else { Issue.record("no prompt is pending"); return .notPending }
+        return await confirm(id: id, approved: approved, source: source)
     }
 
     /// Answers the question pending now, by its id.
-    func answerPending(_ text: String, source: AnswerSource = .programmatic) async {
-        guard let id = pendingPromptID else { Issue.record("no prompt is pending"); return }
-        answer(id: id, text: text, source: source)
+    @discardableResult
+    func answerPending(_ text: String, source: AnswerSource = .programmatic) async -> AnswerResult {
+        guard let id = pendingPromptID else { Issue.record("no prompt is pending"); return .notPending }
+        return await answer(id: id, text: text, source: source)
     }
 }
 

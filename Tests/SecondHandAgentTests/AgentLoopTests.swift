@@ -593,11 +593,11 @@ struct AgentLoopTests {
                       context: sendButton, contextAt: { _ in lookups.bump(); return nil })
         let outcome = await whileRunning(rig) { loop in
             _ = await waitForConfirmation(loop)
-            #expect(lookups.value == 1)
+            #expect(lookups.value == 2, "the review, and the keyboard focus when the prompt was raised")
             await loop.confirmPending(true)
         }
         #expect(outcome == .done(summary: "sent", verified: nil))
-        #expect(lookups.value == 2, "Hands' last check must not get a lookup from before the wait")
+        #expect(lookups.value == 3, "looked up again at the last moment: Hands' last check must not get a lookup from before the wait")
     }
 
     @Test(.timeLimit(.minutes(1)))

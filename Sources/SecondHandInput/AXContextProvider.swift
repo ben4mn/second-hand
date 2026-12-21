@@ -25,16 +25,52 @@ public struct AXElementInfo: Hashable, Sendable {
     }
 }
 
+/// An Accessibility element, compared by identity (`CFEqual`), never by its text.
+public struct AXRef: Hashable, @unchecked Sendable {
+    public let element: AXUIElement
+    public init(_ element: AXUIElement) { self.element = element }
+}
+
+/// Where input would go, by identity: the element under a point (or with keyboard focus),
+/// its window and its app, and the frontmost app. For the agent's last-moment check.
+public struct AXTarget: Hashable, Sendable {
+    /// The app the element belongs to.
+    public var pid: Int32?
+    public var frontmostPID: Int32?
+    public var element: AXRef?
+    public var window: AXRef?
+    /// The element belongs to this process (Second Hand's own window or panel).
+    public var isOwnProcess: Bool
+
+    public init(pid: Int32? = nil, frontmostPID: Int32? = nil, element: AXRef? = nil, window: AXRef? = nil, isOwnProcess: Bool = false) {
+        self.pid = pid
+        self.frontmostPID = frontmostPID
+        self.element = element
+        self.window = window
+        self.isOwnProcess = isOwnProcess
+    }
+}
+
 /// Where AX facts come from. The system backend reads the live AX tree; tests fake it.
 public protocol AXBackend: Sendable {
     func frontmostBundleID() -> String?
     func element(at point: CGPoint) -> AXElementInfo?
     /// The element with keyboard focus (what typing goes into). Nil if unknown.
     func focusedElement() -> AXElementInfo?
+    /// The element under `point` (nil: the one with keyboard focus) by identity. Nil if unknown.
+    func target(at point: CGPoint?) -> AXTarget?
 }
 
 extension AXBackend {
     public func focusedElement() -> AXElementInfo? { nil }
+    public func target(at point: CGPoint?) -> AXTarget? { nil }
+}
+
+/// Looks up `AXTarget`s (the agent's last-moment check, through the runtime).
+public struct AXTargetLookup: Sendable {
+    public let backend: any AXBackend
+    public init(backend: any AXBackend = SystemAXBackend()) { self.backend = backend }
+    public func target(at point: CGPoint?) async -> AXTarget? { backend.target(at: point) }
 }
 
 /// Fills `ActionContext` from the Accessibility API: the frontmost app's bundle id
@@ -98,12 +134,39 @@ public struct SystemAXBackend: AXBackend {
     }
 
     public func focusedElement() -> AXElementInfo? {
+        focused().flatMap(info)
+    }
+
+    public func target(at point: CGPoint?) -> AXTarget? {
+        let frontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let found: AXUIElement?
+        if let point {
+            let system = AXUIElementCreateSystemWide()
+            AXUIElementSetMessagingTimeout(system, timeout)
+            var element: AXUIElement?
+            found = AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &element) == .success ? element : nil
+        } else {
+            found = focused()
+        }
+        guard let element = found else { return frontmost.map { AXTarget(frontmostPID: $0) } }
+        AXUIElementSetMessagingTimeout(element, timeout)
+        var pid: pid_t = 0
+        let owner: Int32? = AXUIElementGetPid(element, &pid) == .success ? pid : nil
+        return AXTarget(pid: owner, frontmostPID: frontmost, element: AXRef(element), window: self.element(element, kAXWindowAttribute).map(AXRef.init),
+                        isOwnProcess: owner == ProcessInfo.processInfo.processIdentifier)
+    }
+
+    private func focused() -> AXUIElement? {
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, timeout)
+        return element(system, kAXFocusedUIElementAttribute)
+    }
+
+    private func element(_ of: AXUIElement, _ attribute: String) -> AXUIElement? {
         var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &value) == .success, let value,
+        guard AXUIElementCopyAttributeValue(of, attribute as CFString, &value) == .success, let value,
               CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-        return info(value as! AXUIElement) // swiftlint:disable:this force_cast (checked by type id)
+        return (value as! AXUIElement) // swiftlint:disable:this force_cast (checked by type id)
     }
 
     private func info(_ element: AXUIElement) -> AXElementInfo? {

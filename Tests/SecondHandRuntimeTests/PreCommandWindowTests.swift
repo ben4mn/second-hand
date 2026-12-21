@@ -37,12 +37,68 @@ private struct SlowContext: ActionContextProvider {
     }
 }
 
+/// A frame source whose `waitForSettle` waits on the virtual clock until no frame has come
+/// for the quiet period (the fake's own answers at once).
+private final class SettlingFrames: FrameSource {
+    let inner: FakeFrameSource
+    let clock: VirtualClock
+    init(inner: FakeFrameSource, clock: VirtualClock) {
+        self.inner = inner
+        self.clock = clock
+    }
+    var frames: AsyncStream<FrameInfo> { inner.frames }
+    func latest() -> FrameInfo? { inner.latest() }
+    func frameInfo(_ id: FrameID) -> FrameInfo? { inner.frameInfo(id) }
+    func encode(_ id: FrameID, as encoding: ImageEncoding, maxLongSide: Int?) async throws -> EncodedFrame {
+        try await inner.encode(id, as: encoding, maxLongSide: maxLongSide)
+    }
+    func hasChanged(since: FrameID, near: CGPoint?, radius: CGFloat) -> Bool { inner.hasChanged(since: since, near: near, radius: radius) }
+    func hasChanged(since: FrameID, until: FrameID?, near: CGPoint?, radius: CGFloat) -> Bool {
+        inner.hasChanged(since: since, until: until, near: near, radius: radius)
+    }
+    func waitForSettle(after: FrameID?, minQuietMs: Int, timeoutMs: Int) async -> SettleResult {
+        let start = clock.now()
+        var last = inner.latest()?.id
+        var quietSince = start
+        while true {
+            try? await clock.sleep(ms: 10)
+            let now = inner.latest()?.id
+            if now != last { last = now; quietSince = clock.now() }
+            if clock.ms(since: quietSince) >= Double(minQuietMs) { return SettleResult(frameID: last, changed: true, timedOut: false) }
+            if clock.ms(since: start) >= Double(timeoutMs) { return SettleResult(frameID: last, changed: true, timedOut: true) }
+        }
+    }
+}
+
+private let editorPID: Int32 = 100
+private let terminalPID: Int32 = 200
+private let ownPID: Int32 = 300
+
+/// An element by identity: in app `pid`, with `frontmost` in front.
+private func element(_ name: String, pid: Int32 = editorPID, frontmost: Int32 = editorPID) -> TargetIdentity {
+    TargetIdentity(pid: pid, frontmostPID: frontmost, element: TargetToken(name), window: TargetToken("window-\(pid)"), isOwnProcess: pid == ownPID)
+}
+
+/// Element identities the test changes as it goes (`TargetIdentifying`).
+private final class FakeTargets: TargetIdentifying {
+    private let answer: Mutex<@Sendable (CGPoint?) -> TargetIdentity?>
+    private let calls = Mutex(0)
+    init(_ answer: @escaping @Sendable (CGPoint?) -> TargetIdentity?) { self.answer = Mutex(answer) }
+    func set(_ answer: @escaping @Sendable (CGPoint?) -> TargetIdentity?) { self.answer.withLock { $0 = answer } }
+    var lookups: Int { calls.withLock { $0 } }
+    func identity(at point: CGPoint?) async -> TargetIdentity? {
+        calls.withLock { $0 += 1 }
+        return answer.withLock { $0 }(point)
+    }
+}
+
 /// Confirms every click, and also every key and typing command when asked to.
 private struct ConfirmPolicy: SafetyPolicy {
     var keys = false
+    var clicks = true
     func review(_ command: ParsedCommand, context: ActionContext) -> SafetyVerdict {
         switch command.command {
-        case .click: .confirm(reason: "Click Send to email Pat?")
+        case .click, .drag: clicks ? .confirm(reason: "Click Send to email Pat?") : .allow
         case .key, .type, .typeDelta: keys ? .confirm(reason: "Press it?") : .allow
         default: .allow
         }
@@ -52,6 +108,7 @@ private struct ConfirmPolicy: SafetyPolicy {
 private struct WindowRig {
     let clock = VirtualClock()
     let arbiter = InputArbiter()
+    let tap: VirtualTap
     let sink: RecordingEventSink
     let executor: InputExecutor
     let actor: VirtualModel
@@ -59,8 +116,11 @@ private struct WindowRig {
     let loop: AgentLoop
 
     init(turns: [[VirtualModel.Step]], policy: any SafetyPolicy = ConfirmPolicy(), context: (any ActionContextProvider)? = nil,
-         slowLookupMs: Int? = nil, lateEventsMs: Int? = nil) {
+         targets: (any TargetIdentifying)? = nil, slowLookupMs: Int? = nil, lateEventsMs: Int? = nil,
+         settling: Bool = false, configure: (inout AgentSettings) -> Void = { _ in }) {
         sink = RecordingEventSink(clock: clock)
+        tap = VirtualTap(arbiter: arbiter, clock: clock)
+        tap.watch(sink)
         var c = InputExecutor.Configuration()
         c.defaultSpeed = .instant
         executor = InputExecutor(sink: sink, arbiter: arbiter, clock: clock, pointer: FixedPointerLocator(CGPoint(x: 10, y: 10)), configuration: c)
@@ -68,21 +128,24 @@ private struct WindowRig {
         let safety = VirtualModel(clock: clock, turns: Array(repeating: VM.reply("CONFIRM\nsends it"), count: 8))
         var settings = testAgentSettings()
         settings.interruptEventGraceMs = 2000
+        configure(&settings)
         let clock = self.clock
+        let source: any FrameSource = settling ? SettlingFrames(inner: frames, clock: clock) : frames
         let lookups: (any ActionContextProvider)? = slowLookupMs.map { SlowContext(clock: clock, ms: $0) } ?? context
         let executor = self.executor
         let hands: any ActionExecutor = lateEventsMs.map { DelayedInterrupts(inner: executor, clock: clock, ms: $0) } ?? executor
-        loop = AgentLoop(dependencies: AgentDependencies(frames: frames, executor: hands, overlay: RecordingOverlay(), model: actor, safety: policy,
+        loop = AgentLoop(dependencies: AgentDependencies(frames: source, executor: hands, overlay: RecordingOverlay(), model: actor, safety: policy,
                                                          context: lookups,
                                                          clock: clock, roles: [.safety: safety],
-                                                         latch: InputExecutorLatch(executor)),
+                                                         latch: InputExecutorLatch(executor), targets: targets),
                          settings: settings)
         clock.startAutoAdvance()
     }
 
     /// Real input as the tap reports it, stamped now (or at `stamp`).
-    func user(_ kind: TapEvent.Kind, at p: CGPoint = CGPoint(x: 700, y: 40), key: Int64 = 0, stamp: MonotonicInstant? = nil) {
-        arbiter.observe(TapEvent(kind: kind, location: p, keyCode: key, at: stamp ?? clock.now()))
+    func user(_ kind: TapEvent.Kind, at p: CGPoint = CGPoint(x: 700, y: 40), key: Int64 = 0, stamp: MonotonicInstant? = nil,
+              repeats: Bool = false, flags: CGEventFlags = []) {
+        tap.send(TapEvent(kind: kind, location: p, keyCode: key, flagsRaw: flags.rawValue, isAutorepeat: repeats, at: stamp ?? clock.now()))
     }
 
     /// Input just after the answer, before the approved command could begin: stamped 1 ms
@@ -155,7 +218,8 @@ func aDoubleClickOnAllowReplans() async throws {
     async let outcome = rig.loop.run(task: "send it")
     #expect(await rig.waitFor(isConfirmation))
     rig.clickAllow()
-    rig.clickAllow() // the second click of a double-click
+    await rig.sleep(120)
+    rig.clickAllow() // the second click of a double-click, before the app answered
     await rig.loop.confirmPending(true, source: .userInterface)
     #expect(await outcome == .done(summary: "replanned", verified: nil))
     #expect(rig.agentClicks.isEmpty)
@@ -217,17 +281,20 @@ func anApprovedTypeAfterFocusMovedToAnotherAppDoesNotRun() async throws {
 
 // MARK: - The answering gesture
 
+/// Review 3, item 5: the approved command waits a short fixed hold after the answer
+/// (`answerHoldMs`, 400 ms), then runs if the pointer is still.
 @Test(.timeLimit(.minutes(1)))
-func allowWithAStillPointerRunsTheApprovedCommandAtOnce() async throws {
+func allowWithAStillPointerRunsTheApprovedCommandAfterTheHold() async throws {
     let rig = WindowRig(turns: [approveTurn])
     async let outcome = rig.loop.run(task: "send it")
     #expect(await rig.waitFor(isConfirmation))
     rig.clickAllow()
     let answeredAt = rig.clock.now()
-    await rig.loop.confirmPending(true, source: .userInterface)
+    #expect(await rig.loop.confirmPending(true, source: .userInterface) == .accepted)
     #expect(await outcome == .done(summary: "sent", verified: nil))
     let click = try #require(rig.agentClicks.first)
-    #expect(ms(answeredAt, click.time) < 100, "no click quiet period after Allow (took \(ms(answeredAt, click.time)) ms)")
+    #expect(ms(answeredAt, click.time) >= 400, "held after the answer (took \(ms(answeredAt, click.time)) ms)")
+    #expect(ms(answeredAt, click.time) < 500, "no click quiet period after Allow (took \(ms(answeredAt, click.time)) ms)")
 }
 
 @Test(.timeLimit(.minutes(1)))
@@ -258,18 +325,18 @@ func returnAsTheAnswerWithItsUpLaterRunsTheApprovedCommand() async throws {
     #expect(await rig.actor.sent.count == 1, "no re-plan")
 }
 
+/// The tap lags 100 ms: Return's event arrives after the answer. Hands syncs with the tap
+/// before judging the answer, so it is the gesture.
 @Test(.timeLimit(.minutes(1)))
 func anAnsweringKeyDownDeliveredLateStillRunsTheApprovedCommand() async throws {
     let rig = WindowRig(turns: [approveTurn])
     async let outcome = rig.loop.run(task: "send it")
     #expect(await rig.waitFor(isConfirmation))
-    let pressed = rig.clock.now()
+    rig.tap.lagMs = 100
+    rig.user(.keyDown, key: 36) // Return presses Allow; the app answers before the tap reports it
     await rig.sleep(5)
-    rig.justAfterTheAnswer(.mouseMoved) // the command waits for the pointer to rest
-    await rig.loop.confirmPending(true, source: .userInterface)
-    await rig.sleep(100)
-    rig.user(.keyDown, key: 36, stamp: pressed) // Return's event arrives after the answer
-    await rig.sleep(550)
+    #expect(await rig.loop.confirmPending(true, source: .userInterface) == .accepted)
+    await rig.sleep(600)
     rig.user(.keyUp, key: 36)
     #expect(await outcome == .done(summary: "sent", verified: nil))
     #expect(rig.agentClicks.count == 1)
@@ -325,7 +392,7 @@ func aClickWhileShiftIsPressedAgainReleasesItAndReplans() async throws {
     #expect(await !rig.executor.isHolding, "shift is not left down")
     let sent = await rig.actor.sent
     try #require(sent.count == 2)
-    #expect(notes(sent[1]).contains { $0.contains("What you held was let go") })
+    #expect(notes(sent[1]).contains { $0.contains("What you held (shift) was let go") })
 }
 
 // MARK: - Questions
@@ -576,4 +643,374 @@ func aFailedCommandClearsTheLoopsRecordOfHeldInput() async throws {
     #expect(await outcome == .done(summary: "sent", verified: nil))
     let shiftDowns = rig.sink.events.filter { $0.isTagged && $0.type == .flagsChanged && $0.flags.contains(.maskShift) }
     #expect(shiftDowns.count == 1, "shift was let go when key b failed and is not pressed again")
+}
+
+// MARK: - Review 3, item 1: a double-click over two prompts
+
+/// The model asks twice in a row. The double-click's first click answers the first prompt;
+/// the second prompt may not open until the window after that answer has passed, so the
+/// second click lands in that window and re-plans: it never approves the second prompt.
+@Test(.timeLimit(.minutes(1)))
+func aDoubleClickNeverApprovesTheNextPrompt() async throws {
+    let rig = WindowRig(turns: [VM.turn(["confirm \"Send to Pat?\"", "confirm \"Also delete the draft folder?\"", "key b"]), replanned],
+                        policy: AllowAllPolicy())
+    let prompts = Mutex<[String]>([])
+    let watcher = Task {
+        for await u in rig.loop.updates { if case .confirmationNeeded(let reason, _) = u { prompts.withLock { $0.append(reason) } } }
+    }
+    async let outcome = rig.loop.run(task: "send it")
+    #expect(await rig.waitFor(isConfirmation))
+    rig.clickAllow()
+    #expect(await rig.loop.confirmPending(true, source: .userInterface) == .accepted)
+    await rig.sleep(150)
+    rig.clickAllow() // the second click of the double-click
+    if await rig.loop.pendingPromptID != nil { await rig.loop.confirmPending(true, source: .userInterface) }
+    #expect(await outcome == .done(summary: "replanned", verified: nil))
+    watcher.cancel()
+    #expect(!rig.agentKeyDowns.contains(11), "key b never ran")
+    #expect(prompts.withLock { $0 } == ["Send to Pat?"], "the second prompt was never shown")
+    let sent = await rig.actor.sent
+    try #require(sent.count == 2)
+    #expect(notes(sent[1]).contains { $0.hasPrefix("The user clicked, typed or scrolled after answering") })
+}
+
+/// The loop's own layer on top of the app's debounce: an answer in the app whose press came
+/// within 500 ms of the previous answer is refused and the prompt stays up.
+@Test(.timeLimit(.minutes(1)))
+func anAnswerPressedRightAfterThePreviousOneIsRefused() async throws {
+    let rig = WindowRig(turns: [VM.turn(["confirm \"Send to Pat?\"", "confirm \"Also delete the draft folder?\"", "key b", "done \"both\""])],
+                        policy: AllowAllPolicy()) { $0.answerHoldMs = 100 }
+    async let outcome = rig.loop.run(task: "send it")
+    #expect(await rig.waitFor(isConfirmation))
+    rig.clickAllow()
+    #expect(await rig.loop.confirmPending(true, source: .userInterface) == .accepted)
+    #expect(await rig.waitFor(isConfirmation), "the second prompt, after the hold")
+    let pressed = rig.clock.now()
+    rig.clickAllow() // within 500 ms of the first answer
+    #expect(await rig.loop.confirmPending(true, source: .userInterface) == .tooSoon)
+    #expect(await rig.loop.pendingPromptID != nil, "the prompt is still up")
+    #expect(rig.agentKeyDowns.isEmpty)
+    await rig.sleep(1500)
+    rig.clickAllow() // a deliberate answer
+    #expect(await rig.loop.confirmPending(true, source: .userInterface) == .accepted)
+    #expect(await outcome == .done(summary: "both", verified: nil), "the refused press does not count against the real answer")
+    #expect(rig.agentKeyDowns == [11])
+    #expect(ms(pressed, rig.clock.now().nanoseconds) >= 1500)
+}
+
+// MARK: - Review 3, item 2: a lagging tap
+
+/// A click elsewhere and the Allow click are delivered after the answer. With a 150 ms lag
+/// the sync catches up and sees both; with 1 s the sync gives up (and without it the
+/// approved click would begin before the late events arrived).
+@Test(.timeLimit(.minutes(1)), arguments: [150, 1000])
+func aLaggingTapNeverTurnsAClickElsewhereIntoTheAnswer(lagMs: Int) async throws {
+    let rig = WindowRig(turns: [approveTurn, replanned])
+    async let outcome = rig.loop.run(task: "send it")
+    #expect(await rig.waitFor(isConfirmation))
+    rig.tap.lagMs = lagMs
+    await rig.sleep(1000)
+    rig.clickElsewhere()
+    await rig.sleep(300)
+    rig.clickAllow()
+    await rig.sleep(80)
+    await rig.loop.confirmPending(true, source: .userInterface) // the app answered; the tap has not caught up
+    let result = await outcome
+    #expect(result == .done(summary: "replanned", verified: nil) || result == .paused(.userInterrupt(.mouse)), "re-plan or pause, got \(result)")
+    #expect(rig.agentClicks.isEmpty, "never the approved click (lag \(lagMs) ms)")
+}
+
+/// An answer with no press at all (an Accessibility press on the button) is legitimate:
+/// nothing is excused.
+@Test(.timeLimit(.minutes(1)))
+func anAccessibilityPressAnswersWithoutAGesture() async throws {
+    let rig = WindowRig(turns: [approveTurn])
+    async let outcome = rig.loop.run(task: "send it")
+    #expect(await rig.waitFor(isConfirmation))
+    #expect(await rig.loop.confirmPending(true, source: .userInterface) == .accepted)
+    #expect(await outcome == .done(summary: "sent", verified: nil))
+    #expect(rig.agentClicks.count == 1)
+}
+
+@Test(.timeLimit(.minutes(1)))
+func anAccessibilityPressAfterAClickElsewhereReplans() async throws {
+    let rig = WindowRig(turns: [approveTurn, replanned])
+    async let outcome = rig.loop.run(task: "send it")
+    #expect(await rig.waitFor(isConfirmation))
+    rig.clickElsewhere()
+    await rig.sleep(3000)
+    await rig.loop.confirmPending(true, source: .userInterface) // no press gave it
+    #expect(await outcome == .done(summary: "replanned", verified: nil))
+    #expect(rig.agentClicks.isEmpty, "the click elsewhere is not excused as the answer")
+}
+
+/// Once the approved command has begun, the gesture is never reassigned: a press stamped
+/// before the answer that arrives now is a takeover.
+@Test(.timeLimit(.minutes(1)))
+func aLatePressFromBeforeTheAnswerAfterTheCommandBeganPauses() async throws {
+    let rig = WindowRig(turns: [VM.turn(["key a", "click 100,100", "wait 2000", "key c", "done \"sent\""])])
+    async let outcome = rig.loop.run(task: "send it")
+    #expect(await rig.waitFor(isConfirmation))
+    let before = MonotonicInstant(nanoseconds: rig.clock.now().nanoseconds &+ 50_000_000)
+    await rig.sleep(100)
+    rig.clickAllow()
+    await rig.loop.confirmPending(true, source: .userInterface)
+    #expect(await eventually { rig.agentClicks.count == 1 })
+    rig.user(.keyDown, key: 0, stamp: before) // during the prompt, delivered only now
+    #expect(await outcome == .paused(.userInterrupt(.keyboard)))
+    #expect(rig.agentKeyDowns == [0], "key c, after the takeover, never ran")
+}
+
+// MARK: - Review 3, item 3: commands after the model's own confirm
+
+/// CLI `--on-confirm ask`: the person answers in a terminal pane, which now has focus. The
+/// `type` after the model's `confirm` is held to where focus was when the prompt was raised.
+@Test(.timeLimit(.minutes(1)))
+func aTypeAfterTheModelsConfirmDoesNotGoToTheTerminal() async throws {
+    let targets = FakeTargets { _ in element("form-field") }
+    let rig = WindowRig(turns: [VM.turn(["confirm \"Fill in the form?\"", "type \"hello\"", "done \"filled\""]), replanned],
+                        policy: AllowAllPolicy(), targets: targets)
+    async let outcome = rig.loop.run(task: "fill it in")
+    #expect(await rig.waitFor(isConfirmation))
+    targets.set { _ in element("terminal-pane", pid: terminalPID, frontmost: terminalPID) }
+    rig.type(16) // y
+    rig.type(36) // Return
+    await rig.loop.confirmPending(true, source: .terminal)
+    #expect(await outcome == .done(summary: "replanned", verified: nil))
+    #expect(rig.agentTyped.isEmpty, "hello was not typed into the terminal")
+    let sent = await rig.actor.sent
+    try #require(sent.count == 2)
+    #expect(sent[1].receipts.contains { $0.seq == 2 && $0.outcome == .failed(reason: "not run: the screen or focus changed after it was approved") })
+}
+
+@Test(.timeLimit(.minutes(1)))
+func aTypeAfterTheModelsConfirmRunsWhenFocusIsUnchanged() async throws {
+    let targets = FakeTargets { _ in element("form-field") }
+    let rig = WindowRig(turns: [VM.turn(["confirm \"Fill in the form?\"", "type \"hello\"", "done \"filled\""])], policy: AllowAllPolicy(), targets: targets)
+    async let outcome = rig.loop.run(task: "fill it in")
+    #expect(await rig.waitFor(isConfirmation))
+    rig.clickAllow()
+    await rig.loop.confirmPending(true, source: .userInterface)
+    #expect(await outcome == .done(summary: "filled", verified: nil))
+    #expect(rig.agentTyped == "hello")
+}
+
+// MARK: - Review 3, item 4: identity, our own UI, liveness
+
+@Test(.timeLimit(.minutes(1)))
+func anApprovedDragWhoseDropPointChangedDoesNotRun() async throws {
+    let targets = FakeTargets { p in element(p.map { "at-\(Int($0.x))" } ?? "focus") }
+    let rig = WindowRig(turns: [VM.turn(["drag 100,100 -> 300,300", "done \"moved\""]), replanned], targets: targets)
+    async let outcome = rig.loop.run(task: "move it")
+    #expect(await rig.waitFor(isConfirmation))
+    targets.set { p in
+        guard let p else { return element("focus") }
+        return element(p.x > 200 ? "something-else" : "at-\(Int(p.x))") // another element at the drop point
+    }
+    await rig.loop.confirmPending(true, source: .programmatic)
+    #expect(await outcome == .done(summary: "replanned", verified: nil))
+    #expect(rig.sink.events.filter { $0.type == .leftMouseDown && $0.isTagged }.isEmpty, "the drag did not start")
+}
+
+/// The HUD grows during a prompt: the hit-test at the target finds Second Hand's own window.
+/// That is never the target, so the screen check decides (unchanged here): it runs.
+@Test(.timeLimit(.minutes(1)))
+func ourOwnWindowUnderTheTargetFallsBackToTheScreenCheck() async throws {
+    let targets = FakeTargets { p in element(p == nil ? "focus" : "send-button") }
+    let rig = WindowRig(turns: [approveTurn], targets: targets)
+    async let outcome = rig.loop.run(task: "send it")
+    #expect(await rig.waitFor(isConfirmation))
+    targets.set { p in p == nil ? element("focus") : element("hud-pill", pid: ownPID) }
+    rig.clickAllow()
+    await rig.loop.confirmPending(true, source: .userInterface)
+    #expect(await outcome == .done(summary: "sent", verified: nil))
+    #expect(rig.agentClicks.count == 1)
+}
+
+/// Focus sits in Second Hand's own panel for 300 ms after the answer, then returns: the
+/// keyboard check waits for it (up to 500 ms) and runs.
+@Test(.timeLimit(.minutes(1)))
+func focusInOurOwnPanelForAMomentIsWaitedOut() async throws {
+    let clock = Mutex<VirtualClock?>(nil)
+    let ownUntil = Mutex<UInt64>(0)
+    let targets = FakeTargets { _ in
+        let now = clock.withLock { $0?.now().nanoseconds ?? 0 }
+        return now < ownUntil.withLock { $0 } ? element("hud-field", pid: ownPID) : element("doc")
+    }
+    let rig = WindowRig(turns: [VM.turn(["key cmd+s", "done \"saved\""]), replanned], policy: ConfirmPolicy(keys: true), targets: targets) {
+        $0.answerHoldMs = 0
+    }
+    clock.withLock { $0 = rig.clock }
+    async let outcome = rig.loop.run(task: "save")
+    #expect(await rig.waitFor(isConfirmation))
+    ownUntil.withLock { $0 = rig.clock.now().nanoseconds &+ 300_000_000 }
+    await rig.loop.confirmPending(true, source: .programmatic)
+    #expect(await outcome == .done(summary: "saved", verified: nil))
+    #expect(rig.agentKeyDowns == [1], "cmd+s went to the document")
+}
+
+/// The same command refused by the last-moment check twice in a row: the run pauses with
+/// words for the user instead of asking a third time. Each time the model brings the app
+/// forward first (a click, which runs), and each time the answer at the terminal takes the
+/// focus away again.
+@Test(.timeLimit(.minutes(1)))
+func theSameCommandRefusedTwicePausesWithAReason() async throws {
+    let targets = FakeTargets { _ in element("doc") }
+    let rig = WindowRig(turns: [VM.turn(["key cmd+s", "done \"saved\""]), VM.turn(["click 50,50", "key cmd+s", "done \"saved\""])],
+                        policy: ConfirmPolicy(keys: true, clicks: false), targets: targets)
+    rig.sink.onPost { e in if e.type == .leftMouseDown, e.isTagged { targets.set { _ in element("doc") } } } // the app comes forward
+    async let outcome = rig.loop.run(task: "save")
+    #expect(await rig.waitFor(isConfirmation))
+    targets.set { _ in element("terminal-pane", pid: terminalPID, frontmost: terminalPID) }
+    await rig.loop.confirmPending(true, source: .terminal)
+    #expect(await rig.waitFor(isConfirmation), "asked again after the re-plan")
+    targets.set { _ in element("terminal-pane", pid: terminalPID, frontmost: terminalPID) }
+    await rig.loop.confirmPending(true, source: .terminal)
+    #expect(await outcome == .paused(.targetChanged("The target app is not in front. Click it, then Resume.")))
+    #expect(rig.agentKeyDowns.isEmpty, "cmd+s never went to the terminal")
+    #expect(rig.agentClicks.count == 1)
+    #expect(await rig.actor.sent.count == 2, "not asked a third time")
+}
+
+/// Held keys are pressed again only where they were held: the same check, first.
+@Test(.timeLimit(.minutes(1)))
+func aHeldKeyIsNotPressedAgainWhenTheFocusMoved() async throws {
+    let targets = FakeTargets { p in element(p == nil ? "doc" : "send-button") }
+    let rig = WindowRig(turns: [VM.turn(["hold shift", "click 100,100", "done \"sent\""]), replanned], targets: targets)
+    async let outcome = rig.loop.run(task: "shift-click")
+    #expect(await rig.waitFor(isConfirmation))
+    targets.set { p in p == nil ? element("terminal-pane", pid: terminalPID, frontmost: terminalPID) : element("send-button") }
+    rig.type(16)
+    await rig.loop.confirmPending(true, source: .terminal)
+    #expect(await outcome == .done(summary: "replanned", verified: nil))
+    let shiftDowns = rig.sink.events.filter { $0.isTagged && $0.type == .flagsChanged && $0.flags.contains(.maskShift) }
+    #expect(shiftDowns.count == 1, "shift was not pressed again into the terminal")
+    #expect(rig.agentClicks.isEmpty)
+    let sent = await rig.actor.sent
+    try #require(sent.count == 2)
+    #expect(notes(sent[1]).contains { $0.contains("What you held (shift) was let go") })
+}
+
+// MARK: - Review 3, item 5: a hand that moves just after Allow
+
+/// A 2 pt move 30 ms after Allow, with a 20 ms lookup: the hold keeps the command from
+/// beginning, the move only delays it through the pointer quiet period, and it runs.
+@Test(.timeLimit(.minutes(1)))
+func aSmallMoveJustAfterAllowDelaysTheClickAndDoesNotPause() async throws {
+    let rig = WindowRig(turns: [approveTurn], slowLookupMs: 20)
+    async let outcome = rig.loop.run(task: "send it")
+    #expect(await rig.waitFor(isConfirmation))
+    rig.clickAllow()
+    let answeredAt = rig.clock.now()
+    await rig.loop.confirmPending(true, source: .userInterface)
+    let moved = Task {
+        try? await rig.clock.sleep(nanoseconds: answeredAt.nanoseconds &+ 30_000_000 &- rig.clock.now().nanoseconds)
+        rig.user(.mouseMoved, at: CGPoint(x: 702, y: 40)) // 2 pt: more than jitter
+    }
+    #expect(await outcome == .done(summary: "sent", verified: nil), "not a pause")
+    _ = await moved.value
+    let click = try #require(rig.agentClicks.first)
+    #expect(ms(answeredAt, click.time) >= 630, "after the pointer quiet period from the move (took \(ms(answeredAt, click.time)) ms)")
+}
+
+// MARK: - Review 3, item 6: input around a question
+
+/// A drag that starts before a question's answer and drops after it: the drop is the
+/// person acting after the answer.
+@Test(.timeLimit(.minutes(1)))
+func aDropAfterAQuestionsAnswerReplans() async throws {
+    let rig = WindowRig(turns: [VM.turn(["key a", "ask \"Which file?\""]), VM.turn(["done \"fresh\""])], policy: AllowAllPolicy())
+    async let outcome = rig.loop.run(task: "open it")
+    #expect(await rig.waitFor(isQuestion))
+    rig.user(.mouseDown, at: CGPoint(x: 400, y: 300)) // picks something up
+    await rig.sleep(100)
+    rig.user(.mouseDragged, at: CGPoint(x: 420, y: 320))
+    await rig.sleep(100)
+    rig.type(36) // and answers with Return in the HUD
+    await rig.loop.answerPending("notes", source: .userInterface)
+    await rig.sleep(200)
+    rig.user(.mouseDragged, at: CGPoint(x: 500, y: 400))
+    rig.user(.mouseUp, at: CGPoint(x: 500, y: 400)) // drops it
+    let droppedAt = rig.clock.now()
+    #expect(await outcome == .done(summary: "fresh", verified: nil))
+    let sent = await rig.actor.sent, sentAt = await rig.actor.sentAt
+    try #require(sent.count == 2)
+    #expect(notes(sent[1]).contains { $0.hasPrefix("The user clicked, typed or scrolled after answering") })
+    #expect(sentAt[1] >= droppedAt, "the next frame was taken after the drop")
+}
+
+/// A key held from before the prompt (pressed while the safety check ran, before Hands
+/// was in control) keeps repeating during it: the person is typing.
+@Test(.timeLimit(.minutes(1)))
+func aKeyRepeatingDuringThePromptMeansThePersonActed() async throws {
+    let rig = WindowRig(turns: [VM.turn(["click 100,100", "done \"sent\""]), replanned])
+    async let outcome = rig.loop.run(task: "send it")
+    await rig.sleep(800) // the click is parsed (700 ms) and under review
+    rig.user(.keyDown, key: 0)
+    #expect(await rig.waitFor(isConfirmation))
+    for _ in 0..<3 {
+        await rig.sleep(50)
+        rig.user(.keyDown, key: 0, repeats: true)
+    }
+    rig.user(.keyUp, key: 0)
+    await rig.sleep(1000)
+    rig.clickAllow()
+    await rig.loop.confirmPending(true, source: .userInterface)
+    #expect(await outcome == .done(summary: "replanned", verified: nil))
+    #expect(rig.agentClicks.isEmpty)
+}
+
+/// After a question's answer the screen is still changing from the person's last action:
+/// the next turn's frame is taken once it settled.
+@Test(.timeLimit(.minutes(1)))
+func theFrameAfterAQuestionsAnswerIsTakenOnceTheScreenSettled() async throws {
+    let rig = WindowRig(turns: [VM.turn(["key a", "ask \"Which file?\""]), VM.turn(["done \"fresh\""])], policy: AllowAllPolicy(), settling: true) {
+        $0.turnSettleTimeoutMs = 1500 // as by default (the tests' settings shorten it)
+    }
+    async let outcome = rig.loop.run(task: "open it")
+    #expect(await rig.waitFor(isQuestion))
+    await rig.loop.answerPending("notes", source: .voice)
+    let changing = Task {
+        for id in UInt64(2)...6 {
+            rig.frames.push(FakeFrameSource.makeFrame(id, changeScore: 0.3))
+            try? await rig.clock.sleep(ms: 60)
+        }
+    }
+    #expect(await outcome == .done(summary: "fresh", verified: nil))
+    _ = await changing.value
+    let sent = await rig.actor.sent
+    try #require(sent.count == 2)
+    #expect(sent[1].frames.last?.info.id == FrameID(6), "the settled frame, not one from while it changed")
+}
+
+// MARK: - Review 3, item 7: held keys are named when they are let go
+
+@Test(.timeLimit(.minutes(1)))
+func aReplanAfterAHeldKeyWasLetGoForThePromptSaysSo() async throws {
+    let rig = WindowRig(turns: [VM.turn(["hold shift", "click 100,100", "done \"sent\""]), replanned])
+    async let outcome = rig.loop.run(task: "shift-click")
+    #expect(await rig.waitFor(isConfirmation))
+    rig.clickElsewhere() // using the Mac while the prompt is open
+    await rig.sleep(1500)
+    rig.clickAllow()
+    await rig.loop.confirmPending(true, source: .userInterface)
+    #expect(await outcome == .done(summary: "replanned", verified: nil))
+    let sent = await rig.actor.sent
+    try #require(sent.count == 2)
+    #expect(notes(sent[1]).contains { $0.contains("What you held (shift) was let go") })
+}
+
+@Test(.timeLimit(.minutes(1)))
+func aFailedCommandThatLetGoOfHeldKeysSaysSo() async throws {
+    let rig = WindowRig(turns: [VM.turn(["hold shift", "key b"]), VM.turn(["done \"ok\""])], policy: AllowAllPolicy())
+    let once = Mutex(true)
+    rig.sink.onPost { [rig] e in
+        if e.type == .flagsChanged, e.flags.contains(.maskShift), once.withLock({ let first = $0; $0 = false; return first }) {
+            rig.sink.failNextPosts(1)
+        }
+    }
+    #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
+    let sent = await rig.actor.sent
+    try #require(sent.count == 2)
+    #expect(notes(sent[1]).contains { $0.contains("Second Hand let go of what you held (shift)") })
 }

@@ -209,9 +209,10 @@ public actor Session {
         // The real Hands has an interrupt latch: keep it watching while the user answers.
         // The real Hands knows the person's input around a prompt; the loop asks it.
         let latch = (c.executor as? InputExecutor).map(InputExecutorLatch.init)
+        // The live context also names elements by identity, for the last-moment check.
         let deps = AgentDependencies(frames: c.frames, executor: hands, overlay: ObservingOverlay(inner: c.overlay, emit: emit),
                                      model: actor.session, safety: c.safety, context: c.context, clock: c.clock,
-                                     roles: roles, audit: c.audit, latch: latch)
+                                     roles: roles, audit: c.audit, latch: latch, targets: c.context as? any TargetIdentifying)
         let loop = AgentLoop(dependencies: deps, settings: options.agent)
         self.loop = loop
         latency = loop.latency
@@ -241,6 +242,8 @@ public actor Session {
                 switch reason {
                 case .userInterrupt(let kind): info = pauseRequested ? .requested : .userTookOver(kind)
                 case .error(let m): info = .error(m)
+                // Shown as its text with Resume (the HUD's error row); the text says what to do.
+                case .targetChanged(let m): info = .error(m)
                 }
                 pauseRequested = false
                 if options.pausePolicy == .end {
@@ -371,15 +374,21 @@ public actor Session {
     /// `.userInterface` from the HUD's buttons; only that kind excuses the mouse and
     /// keyboard input during the wait (the click on Allow). Anything else, including the
     /// default, treats such input as the user taking over.
-    public func confirm(id: PromptID, approved: Bool, source: AnswerSource = .programmatic) async {
-        await loop?.confirm(id: id, approved: approved, source: source)
+    ///
+    /// Returns what became of it, which the UI may ignore: `.tooSoon` refuses an answer
+    /// given in the HUD with a press within 500 ms of the previous answer (the second click
+    /// of a double-click; the prompt stays up), on top of the app's own debounce.
+    @discardableResult
+    public func confirm(id: PromptID, approved: Bool, source: AnswerSource = .programmatic) async -> AnswerResult {
+        await loop?.confirm(id: id, approved: approved, source: source) ?? .notPending
     }
 
     /// Answers the question `id` (from `.promptRequest`). Ignored unless that question is
     /// the one pending. `source` as for `confirm(id:approved:source:)`; a typed HUD answer
     /// is `.userInterface`.
-    public func answer(id: PromptID, text: String, source: AnswerSource = .programmatic) async {
-        await loop?.answer(id: id, text: text, source: source)
+    @discardableResult
+    public func answer(id: PromptID, text: String, source: AnswerSource = .programmatic) async -> AnswerResult {
+        await loop?.answer(id: id, text: text, source: source) ?? .notPending
     }
 
     /// Approves or declines whatever confirmation is pending, even one that replaced the

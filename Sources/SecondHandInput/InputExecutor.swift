@@ -34,6 +34,8 @@ public actor InputExecutor: ActionExecutor {
         public var chordInterval: Double = 0.02
         /// Longest wait for the user's quiet period before giving up with `.interrupted`.
         public var maxQuietWait: Double = 3
+        /// Longest wait for the tap to report a sync marker (`syncWithTap`).
+        public var tapSyncTimeout: Double = 0.2
 
         public init() {}
     }
@@ -59,6 +61,7 @@ public actor InputExecutor: ActionExecutor {
     /// When Hands last posted an event (its own input), on `clock`.
     public private(set) var lastPostedAt: MonotonicInstant?
     private var abortEpoch: UInt64 = 0
+    private var markers: UInt64 = 0
     private var isShutOff = false
     private var busy = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -190,14 +193,35 @@ public actor InputExecutor: ActionExecutor {
         arbiter.engage()
     }
 
-    /// A prompt is shown (`InputArbiter.beginPrompt`).
-    public func promptShown(at: MonotonicInstant) {
+    /// A prompt is shown (`InputArbiter.beginPrompt`). False: refused, because the last
+    /// answer's window is open and the person acted in it.
+    public func promptShown(at: MonotonicInstant) -> Bool {
         arbiter.beginPrompt(at: at)
     }
 
-    /// The answer was received (`InputArbiter.answered`). True if the person acted.
-    public func answered(at: MonotonicInstant, inApp: Bool, countsBefore: Bool) -> Bool {
-        arbiter.answered(at: at, inApp: inApp, countsBefore: countsBefore)
+    /// The answer was received at `at` (`InputArbiter.answered`). An answer in the app is
+    /// judged only after the tap has caught up (`syncWithTap`); if it does not in time, the
+    /// person counts as having acted.
+    public func answered(at: MonotonicInstant, inApp: Bool, countsBefore: Bool) async -> PromptAnswer {
+        let synced = inApp ? await syncWithTap() : true
+        return arbiter.answered(at: at, inApp: inApp, countsBefore: countsBefore, synced: synced)
+    }
+
+    /// Waits until the tap has classified every event that came before now. Posts a marker
+    /// (a pointer move to where the pointer already is, `EventTag.marker`) and waits until
+    /// the tap reports it: the tap delivers in order, so everything earlier has then been
+    /// classified. False if it did not within `tapSyncTimeout`, or if the marker could not
+    /// be posted. The marker is not Hands' input (`lastPostedAt` stays).
+    public func syncWithTap() async -> Bool {
+        markers &+= 1
+        let value = EventTag.marker(markers)
+        guard let e = factory.marker(value, at: locator.current(), flags: held.flags), sink.post(e) else { return false }
+        let start = clock.now()
+        while arbiter.lastMarkerSeen != value {
+            if isShutOff || Task.isCancelled || clock.now().seconds(since: start) >= configuration.tapSyncTimeout { return false }
+            await clock.sleep(seconds: 0.002)
+        }
+        return true
     }
 
     /// A pre-command window with nothing excused (`InputArbiter.openWindow`).

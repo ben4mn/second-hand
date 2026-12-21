@@ -33,6 +33,7 @@ private struct AnswerRig {
         var c = InputExecutor.Configuration()
         c.defaultSpeed = .instant
         executor = InputExecutor(sink: sink, arbiter: arbiter, pointer: FixedPointerLocator(CGPoint(x: 10, y: 10)), configuration: c)
+        sink.onTap { [arbiter] e in arbiter.observe(TapEvent(e, type: e.type, at: .now())) } // what the tap sees of Hands' own posts
         actor = ScriptedModelSession(turns: turns, capabilities: ProviderCapabilities(preferredCoordinates: .pixels, maxImageLongSide: 1440))
         let safety = ScriptedModelSession(turns: [[.action("CONFIRM\nsends it")]])
         var settings = testAgentSettings()
@@ -217,6 +218,37 @@ func inputBeforeASpokenAnswerToAQuestionDoesNotCount() async throws {
     let result = await outcome
     #expect(result == .done(summary: "x", verified: nil))
     #expect(rig.agentKeyDowns == 2)
+}
+
+/// Review 3: the end-to-end case the inverted test above no longer covers. A spoken answer
+/// gave no mouse or keyboard input, so input after it is the user taking over: the run pauses
+/// and the next turn's key never runs.
+@Test(.timeLimit(.minutes(1)))
+func inputAfterASpokenAnswerPausesTheRun() async throws {
+    let rig = AnswerRig(turns: [[.action("key a\n"), .action("ask \"Which file?\"\n")],
+                                [.action("key b\n", after: .milliseconds(300)), .action("done \"x\"\n")]],
+                        policy: AllowAllPolicy())
+    await rig.start()
+    async let outcome = rig.loop.run(task: "open the file")
+    #expect(await rig.waitFor(isQuestion))
+    await rig.loop.answerPending("notes", source: .voice)
+    rig.user(.mouseDown, at: CGPoint(x: 300, y: 300)) // after the answer
+    rig.user(.mouseUp, at: CGPoint(x: 300, y: 300))
+    #expect(await outcome == .paused(.userInterrupt(.mouse)))
+    #expect(rig.agentKeyDowns == 1, "only key a; key b never ran")
+}
+
+@Test(.timeLimit(.minutes(1)))
+func inputAfterASpokenApprovalPausesTheRun() async throws {
+    let rig = AnswerRig(turns: [[.action("key a\n"), .action("click 100,100\n"), .action("key b\n", after: .milliseconds(300)), .action("done \"x\"\n")]])
+    await rig.start()
+    async let outcome = rig.loop.run(task: "send it")
+    #expect(await rig.waitFor(isConfirmation))
+    await rig.loop.confirmPending(true, source: .voice)
+    try await Task.sleep(for: .milliseconds(100)) // the approved click has run
+    rig.user(.mouseMoved, at: CGPoint(x: 300, y: 300))
+    #expect(await outcome == .paused(.userInterrupt(.mouse)))
+    #expect(rig.agentKeyDowns == 1, "key b, after the takeover, never ran")
 }
 
 /// The click on Allow is input from before the answer: whenever its event arrives, it

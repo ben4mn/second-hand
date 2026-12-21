@@ -121,8 +121,11 @@ final class VirtualClock: AgentClock, InputClock, @unchecked Sendable {
     private var isDriving: Bool { lock.withLock { driverRunning } }
 
     /// Quiet polls before time jumps. Slow CI machines need a longer quiet window, or
-    /// time can jump while a woken task is still waiting for a thread.
-    static let defaultStablePolls = Int(ProcessInfo.processInfo.environment["SH_VCLOCK_POLLS"] ?? "") ?? 5
+    /// time can jump while a woken task is still waiting for a thread. These tests run the
+    /// whole loop, Hands and the tap, with many short-lived tasks (each `untilStopped`
+    /// starts one), next to the rest of the suite: at 5 polls a jump could pass a task
+    /// that had not run yet and fire the stream watchdog (seen as runs that ended early).
+    static let defaultStablePolls = Int(ProcessInfo.processInfo.environment["SH_VCLOCK_POLLS"] ?? "") ?? 20
     static let pollNanoseconds: UInt64 = ProcessInfo.processInfo.environment["CI"] == nil ? 1_000_000 : 3_000_000
 
     func stopAutoAdvance() {
@@ -223,3 +226,61 @@ actor VirtualModel: ModelSession {
     }
 }
 
+
+// MARK: - Event tap
+
+/// The event tap, on the virtual clock: every user event and every event Hands posts
+/// reaches the arbiter in order, `lagMs` after it happened (0: at once, as before).
+final class VirtualTap: @unchecked Sendable {
+    private let lock = NSLock()
+    private let arbiter: InputArbiter
+    private let clock: VirtualClock
+    private var queue: [(event: TapEvent, at: UInt64)] = []
+    private var lag: UInt64 = 0
+    private var draining = false
+
+    init(arbiter: InputArbiter, clock: VirtualClock) {
+        self.arbiter = arbiter
+        self.clock = clock
+    }
+
+    /// How late the tap delivers from now on.
+    var lagMs: Int {
+        get { lock.withLock { Int(lag / 1_000_000) } }
+        set { lock.withLock { lag = UInt64(max(0, newValue)) * 1_000_000 } }
+    }
+
+    /// Feeds what Hands posts back into the tap, like the real one (tap-sync markers too).
+    func watch(_ sink: RecordingEventSink) {
+        sink.onTap { [self] e in send(TapEvent(e, type: e.type, at: clock.now())) }
+    }
+
+    func send(_ e: TapEvent) {
+        let now = clock.now().nanoseconds
+        lock.lock()
+        if lag == 0, queue.isEmpty {
+            lock.unlock()
+            arbiter.observe(e)
+            return
+        }
+        queue.append((e, now &+ lag))
+        let start = !draining
+        draining = true
+        lock.unlock()
+        if start { Task { await drain() } }
+    }
+
+    private func drain() async {
+        while true {
+            let next: (event: TapEvent, at: UInt64)? = lock.withLock {
+                if queue.isEmpty { draining = false }
+                return queue.first
+            }
+            guard let next else { return }
+            let now = clock.now().nanoseconds
+            if next.at > now { try? await clock.sleep(nanoseconds: next.at - now) }
+            lock.withLock { _ = queue.removeFirst() }
+            arbiter.observe(next.event)
+        }
+    }
+}

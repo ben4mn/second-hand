@@ -89,7 +89,8 @@ func anAnchoredCommandIsLookedUpOnce() async {
 func aConfirmedCommandIsLookedUpAgainAfterTheWait() async {
     let (outcome, lookups, sink) = await run([.action("click 100,100\n"), .action("done\n")], policy: ConfirmClicksPolicy(), answer: true)
     #expect(outcome == .done(summary: "", verified: nil))
-    #expect(lookups.all.count == 2, "one before the wait for the review, one after it for Hands' last check")
+    #expect(lookups.all == [CGPoint(x: 100, y: 100), nil, CGPoint(x: 100, y: 100)],
+            "the review, the focus when the prompt was raised, and one at the last moment (which Hands' gate reuses)")
     #expect(sink.events.filter { $0.type == .leftMouseDown }.count == 1)
 }
 

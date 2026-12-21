@@ -481,9 +481,9 @@ struct CompatibleKeyField: View {
     }
 }
 
-/// The server address the setup uses: its own ("Set by this setup") or the editable one
-/// from Settings, with the reason when it is not a valid address, and the http line when
-/// no key can go to it.
+/// The selected setup's server address: the one the person saved for it, else its own
+/// catalog address ("Set by this setup"), else the default on this Mac. Editing it saves an
+/// address for this setup only; "Reset to the default address" removes it.
 struct ServerAddressField: View {
     let model: AppModel
     @State private var text = ""
@@ -491,21 +491,25 @@ struct ServerAddressField: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let own = model.preset?.baseURL {
-                Text(verbatim: own)
-                    .font(.body.monospaced())
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text("Set by this setup.").font(.caption).foregroundStyle(.secondary)
-            } else {
-                TextField("Server address", text: $text, prompt: Text(verbatim: RuntimeCatalog.localBaseURL.absoluteString), axis: .vertical)
-                    .lineLimit(1...3) // a long address wraps instead of running out of the field
-                    .labelsHidden()
-                    .multilineTextAlignment(.leading)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit { error = model.setCompatibleBaseURL(text) }
-                Text(ServerKeyText.addressCaption(model.keyServer)) // the no-key hint only for this Mac
-                    .font(.caption).foregroundStyle(.secondary)
+            TextField("Server address", text: $text, prompt: Text(verbatim: model.defaultServerAddress), axis: .vertical)
+                .lineLimit(1...3) // a long address wraps instead of running out of the field
+                .labelsHidden()
+                .multilineTextAlignment(.leading)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit { error = model.setServerAddress(text) }
+            HStack(alignment: .firstTextBaseline) {
+                Text(caption).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                if model.savedServerAddress != nil {
+                    Button("Reset to the default address") {
+                        model.resetServerAddress()
+                        text = model.defaultServerAddress
+                        error = nil
+                    }
+                    .controlSize(.small)
+                    .fixedSize()
+                    .help("Use \(model.defaultServerAddress) for this setup")
+                }
             }
             if let problem = error ?? model.serverProblem {
                 NoticeLabel(text: problem, symbol: "xmark.octagon.fill", tint: .failure)
@@ -514,7 +518,20 @@ struct ServerAddressField: View {
                 NoticeLabel(text: ServerKeyText.networkWithoutKey, symbol: "info.circle", tint: .secondary)
             }
         }
-        .onAppear { text = model.settings.compatibleBaseURL }
+        .onAppear(perform: load)
+        .onChange(of: model.selectedPresetID) { load() }
         .onChange(of: text) { error = nil }
+    }
+
+    /// Where the address comes from, and the no-key hint only for this Mac.
+    private var caption: String {
+        if model.savedServerAddress != nil { return "Saved for this setup." }
+        if model.preset?.baseURL != nil { return "Set by this setup." }
+        return ServerKeyText.addressCaption(model.keyServer)
+    }
+
+    private func load() {
+        text = model.savedServerAddress ?? model.defaultServerAddress
+        error = nil
     }
 }

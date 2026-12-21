@@ -172,7 +172,7 @@ final class AppModel {
     init(store: any SettingsStore = UserDefaultsSettingsStore(), preview: Preview? = nil) {
         self.store = store
         isPreview = preview != nil
-        let loaded = store.load()
+        var loaded = store.load()
         settings = loaded
         var loadError: String?
         let catalog: ModelCatalog
@@ -190,6 +190,12 @@ final class AppModel {
         }
         self.catalog = catalog
         catalogError = loadError
+        // An earlier version's one global address, once: it becomes the selected setup's
+        // own and the old key's recorded server (settings only, no Keychain).
+        if loaded.migrateLegacyAddress(catalog: catalog) {
+            if preview == nil { store.save(loaded) }
+            settings = loaded
+        }
         snapshot = SetupSnapshot(settings: loaded, catalog: catalog)
         presetOptions = SetupPicker.presets(catalog)
         permissions = preview?.permissions ?? PermissionCenter(system: SystemPermissions(), asked: UserDefaultsAskedStore())
@@ -288,17 +294,35 @@ final class AppModel {
     /// The key command in force for the setup's server, if the user chose one.
     var activeKeyCommand: (command: String, server: ServerBinding)? { settings.activeKeyCommand(catalog: catalog) }
 
-    /// Saves the server address in Settings. Nil when saved; the reason when it is not a
-    /// valid address (nothing is saved then).
+    /// The selected setup's id (the preset the address map is keyed by).
+    private var selectedSetupID: String { snapshot.preset?.id ?? settings.presetID }
+
+    /// The address the person saved for the selected setup, nil when it uses its default.
+    var savedServerAddress: String? { settings.savedAddress(for: selectedSetupID) }
+
+    /// The address the selected setup uses when none is saved: its catalog address, else
+    /// the built-in default on this Mac.
+    var defaultServerAddress: String { snapshot.preset?.baseURL ?? RuntimeCatalog.localBaseURL.absoluteString }
+
+    /// Saves the selected setup's server address (no other setup's). Nil when saved; the
+    /// reason when it is not a valid address (nothing is saved then).
     @discardableResult
-    func setCompatibleBaseURL(_ text: String) -> String? {
+    func setServerAddress(_ text: String) -> String? {
         switch ServerAddress.parse(text, source: .settings) {
         case .success(let s):
-            update { $0.compatibleBaseURL = s.url.absoluteString }
+            let id = selectedSetupID
+            let value = s.url.absoluteString == defaultServerAddress ? nil : s.url.absoluteString
+            update { $0.setSavedAddress(value, for: id) }
             return nil
         case .failure(let e):
             return e.message
         }
+    }
+
+    /// "Reset to the default address": the selected setup goes back to its default.
+    func resetServerAddress() {
+        let id = selectedSetupID
+        update { $0.setSavedAddress(nil, for: id) }
     }
 
     /// Saves "Key from a command" for `server` (nil or blank: "Saved key"). Only the Save
@@ -350,7 +374,7 @@ final class AppModel {
     /// The saved keys a run or a check may read: only those the index says are saved, so
     /// a setup that needs none never touches the Keychain (`SavedKeyReader`).
     private func savedKeys() -> SavedKeyReader {
-        SavedKeyReader(store: keychain, index: keyIndex, settingsAddress: settings.compatibleBaseURL)
+        SavedKeyReader(store: keychain, index: keyIndex, recordedServer: settings.recordedOldKeyServer)
     }
 
     /// The display a run captures: the command bar and the HUD open there.
@@ -382,9 +406,9 @@ final class AppModel {
 
     func hasEnvironmentKey(_ p: ProviderKind) -> Bool { environmentKeys.contains(p) }
 
-    /// The server the one old OpenAI-compatible key belongs to: the address in Settings,
-    /// when the person set one other than the built-in default (`CompatibleKeyMigration`).
-    private var oldKeyServer: ServerBinding? { CompatibleKeyMigration.target(settingsAddress: settings.compatibleBaseURL) }
+    /// The server the one old OpenAI-compatible key belongs to: the one recorded at the
+    /// settings migration (`AppSettings.oldKeyServer`), never the address set since.
+    private var oldKeyServer: ServerBinding? { settings.recordedOldKeyServer }
 
     /// The old key is tied to no server: the API Keys tab asks which one, or removes it.
     var oldKeyNeedsServer: Bool { keyIndex.hasOldCompatibleKey && oldKeyServer == nil }
@@ -400,7 +424,7 @@ final class AppModel {
             let result = await Task.detached(priority: .userInitiated) { CompatibleKeyMigration.move(store: store, to: address) }.value
             guard let self else { return }
             switch result {
-            case .success: self.oldKeyMoveProblem = nil
+            case .success(.moved), .success(.nothingToMove): self.oldKeyMoveProblem = nil
             case .failure(let e): self.oldKeyMoveProblem = e.message
             }
             self.refreshKeys()

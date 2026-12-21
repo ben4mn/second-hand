@@ -43,7 +43,7 @@ import Testing
     role.setOverride(TestCatalog.slow, for: .planner)
     #expect(SetupSnapshot.isAffected(from: base, to: role))
     var server = base
-    server.compatibleBaseURL = "https://openrouter.ai/api/v1"
+    server.savedAddress = "https://openrouter.ai/api/v1"
     #expect(SetupSnapshot.isAffected(from: base, to: server))
     var measured = base
     measured.record(ReadinessCheckResult(setup: TestCatalog.fastSetup, actorFirstTokenP50Ms: 1, frameToFirstCommandP50Ms: 1,
@@ -113,7 +113,7 @@ func pumpDropsIgnoredEventsAndBatchesTheRestInOrder() async throws {
         models: [CatalogModel(provider: .openAICompatible, modelID: "gw", displayName: "Gateway", vision: true, firstTokenMs: 500, grounding: .B)],
         presets: [CatalogPreset(id: "gw", name: "Gateway", summary: "", setup: ModelSetup(actor: gateway))]))
     var remote = AppSettings(presetID: "gw")
-    remote.compatibleBaseURL = "https://gateway.example.com/v1"
+    remote.savedAddress = "https://gateway.example.com/v1"
     let r = SetupSnapshot(settings: remote, catalog: cat)
     #expect(r.providersNeedingKeys == [.openAICompatible] && r.needsServerURL && r.actorName == "Gateway")
     let local = SetupSnapshot(settings: AppSettings(presetID: "gw"), catalog: cat)

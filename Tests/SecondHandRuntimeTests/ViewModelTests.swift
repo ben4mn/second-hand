@@ -162,7 +162,7 @@ import Testing
     #expect(s.providersNeedingKeys(catalog: TestCatalog.catalog) == [.anthropic])
     s.setOverride(ModelChoice(provider: .openAICompatible, modelID: "q"), for: .actor)
     #expect(s.providersNeedingKeys(catalog: TestCatalog.catalog) == [], "localhost Ollama needs no key; anthropic was only the actor")
-    s.compatibleBaseURL = "https://openrouter.ai/api/v1"
+    s.savedAddress = "https://openrouter.ai/api/v1"
     #expect(s.providersNeedingKeys(catalog: TestCatalog.catalog) == [.openAICompatible])
 }
 

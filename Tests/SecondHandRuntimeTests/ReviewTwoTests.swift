@@ -90,16 +90,17 @@ func atTheLimitTheGroupIsKilledEvenAfterTheShellIsGone() throws {
     #expect(CompatibleKeyMigration.target(settingsAddress: "") == nil, "unset")
     #expect(CompatibleKeyMigration.target(settingsAddress: "http://localhost:11434/v1/") == nil, "the default, spelled another way")
     #expect(CompatibleKeyMigration.target(settingsAddress: "https://gateway.example.com/v1") == gatewayServer)
-    #expect(CompatibleKeyMigration.run(store: old, settingsAddress: RuntimeCatalog.localBaseURL.absoluteString) == .needsServer)
+    #expect(CompatibleKeyMigration.run(store: old, recordedServer: CompatibleKeyMigration.target(settingsAddress: RuntimeCatalog.localBaseURL.absoluteString)) == .needsServer)
     #expect(old.all == [CompatibleKeyMigration.oldAccount: envKey], "left where it is, unbound")
     // A run against the default server neither moves nor sends it.
-    let reader = SavedKeyReader(store: old, index: SavedKeyIndex.load(old), settingsAddress: RuntimeCatalog.localBaseURL.absoluteString)
+    let reader = SavedKeyReader(store: old, index: SavedKeyIndex.load(old),
+                                recordedServer: CompatibleKeyMigration.target(settingsAddress: RuntimeCatalog.localBaseURL.absoluteString))
     let local = binding(RuntimeCatalog.localBaseURL.absoluteString)
     #expect(try reader.apiKey(for: local.keyReference) == nil)
     #expect(old.all == [CompatibleKeyMigration.oldAccount: envKey])
     #expect(SavedKeyIndex.load(old).servers(oldKeyServer: CompatibleKeyMigration.target(settingsAddress: RuntimeCatalog.localBaseURL.absoluteString)).isEmpty)
     // The person picks its server: it moves there, nothing is kept under the old account.
-    #expect(CompatibleKeyMigration.move(store: old, to: "https://gateway.example.com/v1") == .success(gatewayServer))
+    #expect(CompatibleKeyMigration.move(store: old, to: "https://gateway.example.com/v1") == .success(.moved(gatewayServer)))
     #expect(old.all == [gatewayServer.keychainAccount: envKey])
     // The same rules as anywhere else.
     let again = MemorySecretStore([CompatibleKeyMigration.oldAccount: envKey])
@@ -148,10 +149,10 @@ func aProfileWithoutAFinalNewlineCannotHideTheKey() throws {
         ("key sk-1234567890abcdef rejected", "sk-1234567890abcdef"),
         ("got AbCdEfGhIjKl%2FMnOpQrStUv%3D%3D back", "AbCdEfGhIjKl"),
         ("login user:hunter2secretpw failed", "hunter2secretpw"),
-        ("token=plainword", "plainword"),
-        ("api_key=abc", "abc"),
-        ("secret=s3", "s3"),
-        ("password=letmein", "letmein"),
+        ("token=Pl4inW0rdX", "Pl4inW0rdX"),
+        ("api_key=abc123XYZ", "abc123XYZ"),
+        ("secret=s3cr3tValue", "s3cr3tValue"),
+        ("password=LetMe1nNow", "LetMe1nNow"),
         ("Authorization: Bearer abc.def", "abc.def"),
         ("Authorization: Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"),
         ("fetch https://alice:pw1@gateway.example.com/v1 failed", "alice:pw1"),

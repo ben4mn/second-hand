@@ -183,7 +183,7 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
         }
         add("settings-setup-long-url-full", "Settings", "Setup, local preset, long loopback server address, whole page") {
             var local = Fixtures.settings(preset: "local")
-            local.compatibleBaseURL = Fixtures.longServerURL
+            local.setSavedAddress(Fixtures.longServerURL, for: "local")
             return Self.settings(Fixtures.model(settings: local, keys: []), tab: .setup, height: 1500)
         }
         add("settings-setup-min-size", "Settings", "Setup, smallest window (opens at the top, nothing focused)") {
@@ -197,6 +197,12 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
         }
         add("settings-keys-other-server", "Settings", "API Keys, no key for this setup's server yet; another server has one (not used here)") {
             Self.settings(Fixtures.gatewayModel(keys: [], otherServers: [Fixtures.otherServer]), tab: .keys)
+        }
+        add("settings-keys-cannot-hold-key", "Settings", "API Keys, an address whose host cannot be stored with a key") {
+            Self.settings(Fixtures.model(settings: Fixtures.localSettings(Fixtures.oddHostURL), keys: []), tab: .keys)
+        }
+        add("settings-setup-cannot-hold-key", "Settings", "Setup, an address whose host cannot be stored with a key") {
+            Self.settings(Fixtures.model(settings: Fixtures.localSettings(Fixtures.oddHostURL), keys: []), tab: .setup, height: 980)
         }
         add("settings-keys-old-key", "Settings", "API Keys, an earlier version's key tied to no server: pick its server or remove it") {
             Self.settings(Fixtures.model(settings: Fixtures.settings(preset: "anthropic-fast"), keys: [], oldUnboundKey: true), tab: .keys)
@@ -439,6 +445,8 @@ private enum Fixtures {
     static let networkURL = "https://gpu-box.local:8443/v1"
     static let networkHTTPURL = "http://192.168.1.20:11434/v1"
     static let httpElsewhereURL = "http://gateway.example.com/v1"
+    /// A host that does not read back the same from its stored form.
+    static let oddHostURL = "https://gate%7Cway.example.com/v1"
     /// Another server with a key saved: never sent to the setup's own.
     static let otherServer = ServerBinding(string: "https://other-gateway.example.com:443")!
 
@@ -487,7 +495,7 @@ private enum Fixtures {
     /// The "local" preset (an OpenAI-compatible model at the address in Settings) at `address`.
     static func localSettings(_ address: String) -> AppSettings {
         var s = settings(preset: "local")
-        s.compatibleBaseURL = address
+        s.setSavedAddress(address, for: "local")
         return s
     }
 
@@ -615,6 +623,10 @@ private enum Fixtures {
         commandFailed.keyCommandFailure = timeoutFailure
         commandFailed.apply(.preparing, now: start)
         commandFailed.apply(.finished(.failed(timeoutFailure.message)), now: start.addingTimeInterval(2))
+        // The app's own missing-key message, where the app shows it (Settings only, no variable).
+        var missingKey = HUDState(task: longTask, startedAt: start)
+        missingKey.apply(.preparing, now: start)
+        missingKey.apply(.finished(.failed(MissingKeyAdvice.app.missingKey(.anthropic))), now: start.addingTimeInterval(1))
         var keyRefused = HUDState(task: longTask, startedAt: start)
         keyRefused.apply(.preparing, now: start)
         keyRefused.apply(.finished(.failed("Could not start the actor model (gateway/fast-model): HTTP 401: invalid_api_key: Incorrect API key provided")),
@@ -636,6 +648,7 @@ private enum Fixtures {
                 ("hud-failed", "Failed on an overloaded provider, in plain words", failed),
                 ("hud-failed-key", "Key refused at start, in plain words", keyRefused),
                 ("hud-failed-command-key", "Key from a command refused at start", commandKeyRefused),
-                ("hud-failed-key-command", "The key command failed with its own words (a timeout in them)", commandFailed)]
+                ("hud-failed-key-command", "The key command failed with its own words (a timeout in them)", commandFailed),
+                ("hud-failed-missing-key", "No key saved: the app's own message, Open Settings first", missingKey)]
     }
 }

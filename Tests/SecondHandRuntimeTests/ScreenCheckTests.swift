@@ -11,7 +11,7 @@ private let cat = RuntimeCatalog.withExtras((try? ModelCatalog.bundled()) ?? Mod
 
 private func local(_ address: String) -> AppSettings {
     var s = AppSettings(presetID: "local")
-    s.compatibleBaseURL = address
+    s.savedAddress = address
     return s
 }
 

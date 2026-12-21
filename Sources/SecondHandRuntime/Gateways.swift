@@ -16,9 +16,9 @@ public enum ServerAddressSource: String, Hashable, Sendable {
     case flag
     /// `SH_OPENAI_COMPAT_BASE_URL` (the CLI).
     case environment
-    /// The setup's own `baseURL` (a preset in the user's override file).
+    /// The setup's own `baseURL` (a preset in the catalog or the user's override file).
     case setup
-    /// The address in the app's Settings.
+    /// The address the person saved for this setup in the app.
     case settings
     /// Nothing set: the local default (Ollama on this Mac).
     case localDefault
@@ -57,12 +57,12 @@ public struct ServerAddress: Hashable, Sendable {
     }
 
     /// The address to use, highest first: the CLI flag, the environment variable, the
-    /// setup's own address, the address in Settings, the local default. Empty values are
-    /// skipped; a value that is there but not valid is an error, never a reason to fall
-    /// through to another server.
-    public static func resolve(flag: String? = nil, environment: String? = nil, setup: String? = nil,
-                               settings: String? = nil) -> Result<ServerAddress, ServerAddressError> {
-        let levels: [(String?, ServerAddressSource)] = [(flag, .flag), (environment, .environment), (setup, .setup), (settings, .settings)]
+    /// address the person saved for this setup (the app), the setup's own catalog address,
+    /// the local default. Empty values are skipped; a value that is there but not valid is
+    /// an error, never a reason to fall through to another server.
+    public static func resolve(flag: String? = nil, environment: String? = nil, settings: String? = nil,
+                               setup: String? = nil) -> Result<ServerAddress, ServerAddressError> {
+        let levels: [(String?, ServerAddressSource)] = [(flag, .flag), (environment, .environment), (settings, .settings), (setup, .setup)]
         for (value, source) in levels {
             guard let v = value?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty else { continue }
             return parse(v, source: source)
@@ -81,7 +81,7 @@ public struct ServerAddressError: Error, Hashable, Sendable, CustomStringConvert
         case .flag: "--base-url"
         case .environment: "SH_OPENAI_COMPAT_BASE_URL"
         case .setup: "This setup's server address"
-        case .settings: "The server address in Settings"
+        case .settings: "The server address saved for this setup"
         case .localDefault: "The default server address"
         }
         return "\(whose) is not valid. Use an address that starts with http:// or https:// and names a host."
@@ -402,15 +402,17 @@ public enum CommandKeyError: Error, Hashable, Sendable, CustomStringConvertible 
 
 /// Hides what looks like a secret in a tool's error output before it is shown or copied.
 /// A tool may print its token on stderr. %XX sequences are decoded first. Hidden, each as
-/// "[hidden]": any exact copy of what the command printed on stdout; the userinfo part of
-/// a URL; the value after `token=`, `key=`, `secret=`, `password=` (and `:`), `Bearer` or
-/// `Basic`; the password in `user:password`; and any run of 12 or more characters from
-/// the base64, base64url and path alphabets that does not read as words: a segment with
-/// `+` or `=`, a hex string of 32 or more, digits mixed with letters (three digits or
-/// more, or 12 characters or more), 12 digits or more, or letters in no word's case
-/// pattern (a JWT, `sk-1234567890abcdef`, `AbCdEfGhIjKl`). Words stay readable: names,
-/// paths, `ExpiredTokenException`, `my-gateway-cli-token-helper`. Where a case is
-/// ambiguous, it is hidden.
+/// "[hidden]": any exact copy of what the command printed on stdout (always); the
+/// userinfo part of a URL; the value after `Bearer` or `Basic`; the value after `token=`,
+/// `key=`, `secret=`, `password=` (or `:`) and the password in `user:password`, when that
+/// value has 8 or more characters and mixes lower case, upper case and digits (so
+/// "token: expired" and "fatal:unauthorized_client" stay readable); and any run of 12 or
+/// more characters from the base64, base64url and path alphabets that does not read as
+/// words: a segment with `+` or `=`, 16 or more characters of 0-9 and a-f, a hex string of
+/// 32 or more, three digits and three letters or more mixed (or 12 characters or more with
+/// a digit), 12 digits or more, or letters in no word's case pattern (a JWT,
+/// `sk-1234567890abcdef`, `AbCdEfGhIjKl`). Words, names, paths, timestamps,
+/// `ExpiredTokenException` and `my-gateway-cli-token-helper` stay readable.
 public enum SecretRedaction {
     public static let placeholder = "[hidden]"
 
@@ -433,10 +435,28 @@ public enum SecretRedaction {
             }
         }
         out = replace(userinfo, in: out, with: "$1\(placeholder)@")
-        out = replace(keyValue, in: out, with: "$1$2$3\(placeholder)")
+        out = replace(keyValue, in: out, group: 4, when: mixesClasses)
         out = replace(scheme, in: out, with: "$1$2\(placeholder)")
-        out = replace(userPassword, in: out, with: "$1:\(placeholder)")
+        out = replace(userPassword, in: out, group: 2, when: mixesClasses)
         return hideRandomRuns(out)
+    }
+
+    /// A value after a label is hidden only when it could be a secret: 8 or more
+    /// characters mixing at least two of lower case, upper case and digits.
+    static func mixesClasses(_ v: String) -> Bool {
+        guard v.count >= 8 else { return false }
+        let classes = [v.contains(where: \.isLowercase), v.contains(where: \.isUppercase), v.contains(where: \.isNumber)]
+        return classes.filter { $0 }.count >= 2
+    }
+
+    /// Replaces capture `group` of each match with the placeholder when `when` says so.
+    private static func replace(_ r: NSRegularExpression, in s: String, group: Int, when: (String) -> Bool) -> String {
+        var out = s
+        for m in r.matches(in: s, range: NSRange(s.startIndex..., in: s)).reversed() {
+            guard let range = Range(m.range(at: group), in: out) else { continue }
+            if when(String(out[range])) { out.replaceSubrange(range, with: placeholder) }
+        }
+        return out
     }
 
     private static func replace(_ r: NSRegularExpression, in s: String, with template: String) -> String {
@@ -463,15 +483,20 @@ public enum SecretRedaction {
         return out
     }
 
-    /// One run: hidden when any of its segments (split at `/ . _ ~ -`) does not read as a word.
+    private static let padded = regex("[A-Za-z0-9+/_-]{8,}={1,2}$")
+
+    /// One run: hidden when it ends in base64 padding, or when any of its segments (split
+    /// at `/ . _ ~ - =`, so `token=expired` is two words) does not read as a word.
     static func looksSecret(_ run: String) -> Bool {
-        let segments = run.split(whereSeparator: { "/._~-".contains($0) }).map(String.init)
+        if padded.firstMatch(in: run, range: NSRange(run.startIndex..., in: run)) != nil { return true }
+        let segments = run.split(whereSeparator: { "/._~-=".contains($0) }).map(String.init)
         return segments.contains { seg in
-            if seg.contains("+") || seg.contains("=") { return true }
+            if seg.contains("+") { return true }
+            if seg.count >= 16, seg.allSatisfy({ "0123456789abcdef".contains($0) }) { return true }
             if seg.count >= 32, seg.allSatisfy(\.isHexDigit) { return true }
             let digits = seg.filter(\.isNumber).count
             let letters = seg.filter(\.isLetter).count
-            if digits > 0, letters > 0 { return digits >= 3 || seg.count >= 12 }
+            if digits > 0, letters > 0 { return (digits >= 3 && letters >= 3) || seg.count >= 12 }
             if letters == 0 { return digits >= 12 }
             guard seg.count >= 8 else { return false }
             let range = NSRange(seg.startIndex..., in: seg)

@@ -55,7 +55,7 @@ public struct SetupSnapshot: Hashable, Sendable {
             keyServer = nil
             serverProblem = usesCompatible ? e.message : nil
         }
-        screenLine = ScreenDestination.line(for: setup, compatibleBaseURL: server?.url.absoluteString ?? settings.compatibleBaseURL,
+        screenLine = ScreenDestination.line(for: setup, compatibleBaseURL: server?.url.absoluteString ?? RuntimeCatalog.localBaseURL.absoluteString,
                                             planWhileTalking: settings.voice.planWhileTalking)
         var detail = PresetDetail(presetID: preset?.id, catalog: catalog, resultsApply: resultsApply)
         // A setup that cannot run has no grade anywhere, and never "Ready".
@@ -77,7 +77,7 @@ public struct SetupSnapshot: Hashable, Sendable {
     /// I talk" (the screen line), or a key command (which keys are missing).
     public static func isAffected(from old: AppSettings, to new: AppSettings) -> Bool {
         old.presetID != new.presetID || old.roleOverrides != new.roleOverrides
-            || old.compatibleBaseURL != new.compatibleBaseURL || old.measuredChecks != new.measuredChecks
+            || old.serverAddresses != new.serverAddresses || old.measuredChecks != new.measuredChecks
             || old.voice.planWhileTalking != new.voice.planWhileTalking || old.keyCommands != new.keyCommands
     }
 }

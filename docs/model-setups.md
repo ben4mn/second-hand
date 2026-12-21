@@ -275,17 +275,25 @@ A preset in your override file
 
 The address a setup's OpenAI-compatible models use, highest first:
 
-1. `secondhand run --base-url` (CLI only);
-2. `SH_OPENAI_COMPAT_BASE_URL` (CLI only);
-3. the setup's own `baseURL`;
-4. the server address in the app's Settings;
-5. the local default, `http://localhost:11434/v1`.
+1. `secondhand run --base-url` (CLI only, for that run);
+2. `SH_OPENAI_COMPAT_BASE_URL` (CLI only, for that run);
+3. the address the person saved for this setup in the app (`AppSettings.serverAddresses`,
+   one per setup);
+4. the setup's own catalog `baseURL`;
+5. the built-in default on this Mac, `http://localhost:11434/v1`.
 
-An address must be `http` or `https` with a host. One that is set but not valid stops the
-run with a message; it never falls through to another server. Switching between a local
-server and a gateway is then a matter of picking the setup: the global address is not used
-for a setup with its own. Settings shows the address a setup uses, with "Set by this setup"
-when it is the setup's own. Every key rule below reads that same address.
+The address belongs to the setup: one setup's saved address never feeds another, so a
+local setup never shows a gateway's address or asks for its key. The address field in
+Settings and in the welcome guide edits only the selected setup's saved address ("Saved
+for this setup.", with "Reset to the default address"); without one it shows the setup's
+own ("Set by this setup.") or the default. An address must be `http` or `https` with a
+host. One that is set but not valid stops the run with a message; it never falls through
+to another server. Every key rule below reads that same address.
+
+An earlier version kept one global address for every setup. The first time this build
+loads those settings, that address, when the person had set it to something other than
+the built-in default, becomes the saved address of the setup selected then (if it is an
+OpenAI-compatible setup without a catalog address; no other setup inherits it).
 
 ### Three kinds of server
 
@@ -313,19 +321,23 @@ server's key, and a preset in an override file (even one that replaces a bundled
 of the same id) gets no key unless one was saved for its own server. The API Keys tab
 lists keys saved for other servers ("Also saved: a key for ...") with Remove.
 
-Before this rule there was one saved key for every server. When the person set the global
-address to a server of their own, the key belongs to that server and shows as saved for
-it. It moves there once, the first time a run or a check needs that server's key (reading
-it may make macOS ask once, since an older build saved it), and nothing is kept under the
-old account. Saving or removing that server's key in Settings replaces the old one without
-reading it. Nothing happens at launch.
+Before this rule there was one saved key for every server. Its server is recorded once,
+at that same settings migration, with no Keychain access: the earlier version's global
+address, if the person had set one other than the built-in default
+(`AppSettings.oldKeyServer`). Only that server gets it without the person's pick, and an
+address set since never does: the key shows as saved only for the recorded server, and
+moves there once, the first time a run or a check needs that server's key (reading it may
+make macOS ask once, since an older build saved it). Nothing is kept under the old account.
+Saving or removing that server's key in Settings replaces the old one without reading it.
+Nothing happens at launch.
 
-When the global address is unset or the built-in default (`http://localhost:11434/v1`),
-or not valid, the old key is tied to no server: it stays where it is and is sent nowhere.
-The API Keys tab shows one row for it ("An earlier version saved an OpenAI-compatible key
-that is not tied to a server. Choose the server it belongs to, or remove it.") with an
-address field (the same checks as any address, and no key over http elsewhere than this
-Mac). The CLI never moves or reads it; when it is the only key there is, the CLI says so
+With nothing recorded (the global address was unset, the built-in default or not valid),
+the old key is tied to no server: it stays where it is and is sent nowhere. The API Keys
+tab shows one row for it, only while it exists ("An earlier version saved an
+OpenAI-compatible key that is not tied to a server. Enter the address of the server it
+belongs to, or remove it.") with an address field (the same checks as any address, and no
+key over http elsewhere than this Mac); while its button is off, the reason shows under
+it. A pick after the key has gone says that nothing moved. The CLI never moves or reads it; when it is the only key there is, the CLI says so
 and names the two ways out.
 
 Keys are listed by their raw Keychain names, so nothing saved can become invisible or
@@ -389,11 +401,13 @@ OpenAI-compatible provider.
   message may quote the first 200 characters of stderr (tools print "not signed in"
   there), with anything that looks like a secret replaced by "[hidden]" first
   (`SecretRedaction`, after %XX is decoded): any copy of what the command printed on
-  stdout, the userinfo part of a URL, the value after `token=`, `key=`, `secret=`,
-  `password=`, `Bearer` or `Basic`, the password in `user:password`, and any run of 12 or
-  more characters that does not read as words (a JWT, `sk-1234567890abcdef`, a 32+
-  character hex string, base64 with `+`, `/` or `=`). Names, paths and words such as
-  `ExpiredTokenException` stay readable; an ambiguous case is hidden. Stdout is never
+  stdout (always), the userinfo part of a URL, the value after `Bearer` or `Basic`, the
+  value after `token=`, `key=`, `secret=` or `password=` (or `:`) and the password in
+  `user:password` when that value has 8 or more characters and mixes lower case, upper
+  case and digits, and any run of 12 or more characters that does not read as words (a
+  JWT, `sk-1234567890abcdef`, 16 or more characters of 0-9 and a-f, base64 with `+` or
+  `=` padding). "token: expired", "API key: missing", "fatal:unauthorized_client",
+  timestamps, names, paths and words such as `ExpiredTokenException` stay readable. Stdout is never
   shown, logged, audited or put in an error. The exit status goes only
   into Copy details. A GUI app has a short PATH: when the shell cannot find the command,
   the message says "Use the full path to the command."

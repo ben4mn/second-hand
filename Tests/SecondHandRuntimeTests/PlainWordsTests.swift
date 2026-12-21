@@ -216,7 +216,7 @@ import Testing
 @Test func theTestStepReadsTheLiveKeyState() {
     var s = AppSettings(presetID: "fast")
     s.setOverride(ModelChoice(provider: .openAICompatible, modelID: "gw"), for: .actor)
-    s.compatibleBaseURL = "https://gateway.example.com/v1"
+    s.savedAddress = "https://gateway.example.com/v1"
     let needed = s.providersNeedingKeys(catalog: TestCatalog.catalog)
     #expect(needed == [.openAICompatible])
     let banner = ReadinessBanner(s.readiness(catalog: TestCatalog.catalog), catalog: TestCatalog.catalog)
@@ -228,7 +228,7 @@ import Testing
     #expect(KeyStatus.missing(needed: needed, stored: [], environment: [.openAICompatible]).isEmpty, "a key in the environment")
     #expect(KeyStatus.missing(needed: needed, stored: [], environment: [], fromCommand: [.openAICompatible]).isEmpty, "an active key command")
     #expect(notice([]) == nil)
-    s.compatibleBaseURL = "http://127.0.0.1:11434/v1"
+    s.savedAddress = "http://127.0.0.1:11434/v1"
     #expect(KeyStatus.missing(needed: s.providersNeedingKeys(catalog: TestCatalog.catalog), stored: [], environment: []).isEmpty,
             "a server on this Mac needs no key")
 }
@@ -369,17 +369,17 @@ import Testing
     #expect(try use("https://gateway.example.com/v1") == .required)
     var s = AppSettings(presetID: "fast")
     s.setOverride(ModelChoice(provider: .openAICompatible, modelID: "q"), for: .actor)
-    s.compatibleBaseURL = "https://192.168.1.20:11434/v1"
+    s.savedAddress = "https://192.168.1.20:11434/v1"
     #expect(s.providersNeedingKeys(catalog: TestCatalog.catalog).isEmpty, "a key is optional on the local network")
     #expect(s.liveConfiguration(catalog: TestCatalog.catalog).endpoints.openAICompatible?.requiresKey == false)
-    s.compatibleBaseURL = "https://gateway.example.com/v1"
+    s.savedAddress = "https://gateway.example.com/v1"
     #expect(s.providersNeedingKeys(catalog: TestCatalog.catalog) == [.openAICompatible])
     #expect(s.liveConfiguration(catalog: TestCatalog.catalog).endpoints.openAICompatible?.requiresKey == true)
-    s.compatibleBaseURL = "http://gateway.example.com/v1"
+    s.savedAddress = "http://gateway.example.com/v1"
     let snap = SetupSnapshot(settings: s, catalog: TestCatalog.catalog)
     #expect(snap.serverProblem == "This setup cannot run until the address is https. Second Hand does not send a key over http.")
     #expect(snap.providersNeedingKeys.isEmpty, "the http line, not \"add a key\"")
-    s.compatibleBaseURL = "http://192.168.1.20/v1"
+    s.savedAddress = "http://192.168.1.20/v1"
     #expect(SetupSnapshot(settings: s, catalog: TestCatalog.catalog).serverProblem == nil, "on the local network it runs without a key")
 }
 

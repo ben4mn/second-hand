@@ -47,7 +47,7 @@ public struct CLIRunner: Sendable {
     /// the saved ones. The CLI never moves or reads the old unbound key.
     func keys(baseURL: String?) -> any APIKeyResolver {
         ChainedKeyResolver([EnvironmentKeyResolver(environment: environment, compatibleServer: environmentKeyServer(baseURL: baseURL)),
-                            SavedKeyReader(store: store, index: SavedKeyIndex.load(store), settingsAddress: "")])
+                            SavedKeyReader(store: store, index: SavedKeyIndex.load(store), recordedServer: nil)])
     }
 
     /// The real components for `args` (keys from the environment, then the Keychain).

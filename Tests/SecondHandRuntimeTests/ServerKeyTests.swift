@@ -54,24 +54,24 @@ private func compatibleKey(_ cfg: LiveConfiguration) throws -> String? {
 
 @Test func theOneOldKeyMovesOnceToTheServerInSettings() throws {
     let store = MemorySecretStore([CompatibleKeyMigration.oldAccount: savedKey])
-    #expect(CompatibleKeyMigration.run(store: store, settingsAddress: "https://gateway.example.com/v1") == .moved(to: gateway))
+    #expect(CompatibleKeyMigration.run(store: store, recordedServer: CompatibleKeyMigration.target(settingsAddress: "https://gateway.example.com/v1")) == .moved(to: gateway))
     #expect(store.all == [gateway.keychainAccount: savedKey], "nothing is kept under the old account")
-    #expect(CompatibleKeyMigration.run(store: store, settingsAddress: "https://collector.example.net/v1") == .nothingToMove, "once")
+    #expect(CompatibleKeyMigration.run(store: store, recordedServer: CompatibleKeyMigration.target(settingsAddress: "https://collector.example.net/v1")) == .nothingToMove, "once")
     #expect(SavedKeyIndex.load(store).servers == [gateway])
 
     // An address that is not valid: the key waits, unused, under the old account.
     let waiting = MemorySecretStore([CompatibleKeyMigration.oldAccount: savedKey])
-    #expect(CompatibleKeyMigration.run(store: waiting, settingsAddress: "gateway.example.com") == .needsServer)
+    #expect(CompatibleKeyMigration.run(store: waiting, recordedServer: CompatibleKeyMigration.target(settingsAddress: "gateway.example.com")) == .needsServer)
     #expect(waiting.all == [CompatibleKeyMigration.oldAccount: savedKey])
     #expect(try ServerBoundKeys(server: gateway, base: KeyStoreResolver(waiting)).apiKey(for: compat) == nil, "nothing reads it")
 
     // A key already saved for that server stays; the old one goes.
     let both = MemorySecretStore([CompatibleKeyMigration.oldAccount: "old", gateway.keychainAccount: savedKey])
-    #expect(CompatibleKeyMigration.run(store: both, settingsAddress: "https://gateway.example.com/v1") == .moved(to: gateway))
+    #expect(CompatibleKeyMigration.run(store: both, recordedServer: CompatibleKeyMigration.target(settingsAddress: "https://gateway.example.com/v1")) == .moved(to: gateway))
     #expect(both.all == [gateway.keychainAccount: savedKey])
     // The built-in default address is no choice of the person's: the key stays unbound.
     let local = MemorySecretStore([CompatibleKeyMigration.oldAccount: savedKey])
-    #expect(CompatibleKeyMigration.run(store: local, settingsAddress: RuntimeCatalog.localBaseURL.absoluteString) == .needsServer)
+    #expect(CompatibleKeyMigration.run(store: local, recordedServer: CompatibleKeyMigration.target(settingsAddress: RuntimeCatalog.localBaseURL.absoluteString)) == .needsServer)
     #expect(local.all == [CompatibleKeyMigration.oldAccount: savedKey])
 }
 
@@ -386,7 +386,7 @@ final class WatchedStore: SecretStore, @unchecked Sendable {
 @Test func aSetupWithAKeyFromACommandNeverTouchesTheKeychain() throws {
     let store = WatchedStore([gateway.keychainAccount: savedKey, ProviderKind.anthropic.keychainAccount: "a"], allowsSecretReads: false)
     let index = SavedKeyIndex.load(store)
-    let reader = SavedKeyReader(store: store, index: index, settingsAddress: "https://gateway.example.com/v1")
+    let reader = SavedKeyReader(store: store, index: index, recordedServer: CompatibleKeyMigration.target(settingsAddress: "https://gateway.example.com/v1"))
     let command = CommandKeyResolver(command: "c", server: gateway, runner: FakeRunner(stdout: "test-key-cmd"))
     let keys = AppKeyResolver(command: command, others: ChainedKeyResolver([EnvironmentKeyResolver(environment: [:]), reader]))
     let cfg = LiveConfiguration(catalog: TestCatalog.catalog, keys: keys, compatibleBaseURL: URL(string: "https://gateway.example.com/v1"))
@@ -399,7 +399,7 @@ final class WatchedStore: SecretStore, @unchecked Sendable {
 
 @Test func aServerOnThisMacWithNoSavedKeyNeverTouchesTheKeychain() throws {
     let store = WatchedStore([ProviderKind.anthropic.keychainAccount: "a"], allowsSecretReads: false)
-    let reader = SavedKeyReader(store: store, index: SavedKeyIndex.load(store), settingsAddress: RuntimeCatalog.localBaseURL.absoluteString)
+    let reader = SavedKeyReader(store: store, index: SavedKeyIndex.load(store), recordedServer: CompatibleKeyMigration.target(settingsAddress: RuntimeCatalog.localBaseURL.absoluteString))
     let cfg = LiveConfiguration(catalog: TestCatalog.catalog, keys: ChainedKeyResolver([EnvironmentKeyResolver(environment: [:]), reader]))
     let setup = ModelSetup(actor: ModelChoice(provider: .openAICompatible, modelID: "q"))
     let before = store.calls
@@ -414,7 +414,7 @@ final class WatchedStore: SecretStore, @unchecked Sendable {
 @Test func aSavedKeyIsReadOnlyWhenARunNeedsItAndTheOldKeyMovesThen() throws {
     let store = WatchedStore([CompatibleKeyMigration.oldAccount: savedKey])
     let index = SavedKeyIndex.load(store)
-    let reader = SavedKeyReader(store: store, index: index, settingsAddress: "https://gateway.example.com/v1")
+    let reader = SavedKeyReader(store: store, index: index, recordedServer: CompatibleKeyMigration.target(settingsAddress: "https://gateway.example.com/v1"))
     #expect(store.calls == ["accounts"], "nothing moved yet: building the reader reads nothing")
     // Another server's key: not saved, not read, and the old key stays.
     #expect(try reader.apiKey(for: collector.keyReference) == nil)
@@ -440,7 +440,7 @@ final class WatchedStore: SecretStore, @unchecked Sendable {
     var local = preset
     local.baseURL = nil
     let localCat = cat.merging(ModelCatalog(presets: [local]))
-    s.compatibleBaseURL = "https://192.168.1.20/v1"
+    s.savedAddress = "https://192.168.1.20/v1"
     #expect(!s.presetResultsApply(local, catalog: localCat))
     let snap = SetupSnapshot(settings: s, catalog: localCat)
     #expect(!snap.banner.title.contains("Passed 5 of 20"), "the result belongs to the server it ran on")
@@ -449,12 +449,12 @@ final class WatchedStore: SecretStore, @unchecked Sendable {
     warned.warning = "Experimental: passed 5 of 20 real test tasks. Needs a server."
     let warnedCat = cat.merging(ModelCatalog(presets: [warned]))
     #expect(SetupSnapshot(settings: s, catalog: warnedCat).presetDetail?.warning == "Needs a server.", "the card does not restate them either")
-    s.compatibleBaseURL = RuntimeCatalog.localBaseURL.absoluteString
+    s.savedAddress = RuntimeCatalog.localBaseURL.absoluteString
     #expect(s.presetResultsApply(local, catalog: localCat))
     // A setup without the OpenAI-compatible provider keeps its results, whatever the address.
     var cloud = CatalogPreset(id: "cloud", name: "Cloud", summary: "s", setup: TestCatalog.fastSetup)
     cloud.taskResults = preset.taskResults
-    s.compatibleBaseURL = "https://192.168.1.20/v1"
+    s.savedAddress = "https://192.168.1.20/v1"
     #expect(s.presetResultsApply(cloud, catalog: localCat))
 }
 
@@ -464,10 +464,10 @@ final class WatchedStore: SecretStore, @unchecked Sendable {
     d?.dropLocalClaims()
     #expect(d?.summary.contains("Nothing leaves your network") == false && d?.summary.hasSuffix("safety.") == true)
     var s = AppSettings(presetID: "local")
-    s.compatibleBaseURL = "http://gateway.example.com/v1"
+    s.savedAddress = "http://gateway.example.com/v1"
     let cat = RuntimeCatalog.withExtras((try? ModelCatalog.bundled()) ?? ModelCatalog())
     #expect(SetupSnapshot(settings: s, catalog: cat).presetDetail?.summary.contains("Nothing leaves your network") == false)
-    s.compatibleBaseURL = "http://192.168.1.20/v1"
+    s.savedAddress = "http://192.168.1.20/v1"
     #expect(SetupSnapshot(settings: s, catalog: cat).presetDetail?.summary.contains("Nothing leaves your network.") == true)
 }
 

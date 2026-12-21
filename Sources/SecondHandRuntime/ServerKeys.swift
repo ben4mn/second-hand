@@ -352,18 +352,19 @@ public struct SavedCompatibleAccount: Hashable, Sendable {
 public final class SavedKeyReader: APIKeyResolver, Sendable {
     public let store: any SecretStore
     public let index: SavedKeyIndex
-    /// The address in Settings now: the old key belongs to its server.
-    public let settingsAddress: String
+    /// The only server the old key may move to without the person's pick: the one
+    /// recorded at the settings migration (`AppSettings.oldKeyServer`). Nil: it waits.
+    public let recordedServer: ServerBinding?
     private let moved = Mutex(false)
 
-    public init(store: any SecretStore, index: SavedKeyIndex, settingsAddress: String) {
+    public init(store: any SecretStore, index: SavedKeyIndex, recordedServer: ServerBinding?) {
         self.store = store
         self.index = index
-        self.settingsAddress = settingsAddress
+        self.recordedServer = recordedServer
     }
 
-    /// The server the old key moves to (none for the built-in default address).
-    public var oldKeyServer: ServerBinding? { CompatibleKeyMigration.target(settingsAddress: settingsAddress) }
+    /// The server the old key moves to.
+    public var oldKeyServer: ServerBinding? { recordedServer }
 
     public func apiKey(for reference: APIKeyReference) throws -> String? {
         let account = reference.keychainAccount
@@ -383,7 +384,7 @@ public final class SavedKeyReader: APIKeyResolver, Sendable {
             defer { done = true }
             return !done
         }
-        if first { _ = CompatibleKeyMigration.run(store: store, settingsAddress: settingsAddress) }
+        if first { _ = CompatibleKeyMigration.run(store: store, recordedServer: recordedServer) }
     }
 }
 
@@ -425,8 +426,10 @@ public enum CompatibleKeyMigration {
         return b
     }
 
-    public static func run(store: any SecretStore, settingsAddress: String) -> Outcome {
-        guard let binding = target(settingsAddress: settingsAddress) else {
+    /// Moves the old key to `recordedServer` (the one recorded at the settings migration);
+    /// with none recorded it waits for the person's pick.
+    public static func run(store: any SecretStore, recordedServer: ServerBinding?) -> Outcome {
+        guard let binding = recordedServer else {
             return ((try? store.accounts(prefix: oldAccount)) ?? []).contains(oldAccount) ? .needsServer : .nothingToMove
         }
         switch moveOld(store: store, to: binding) {
@@ -439,13 +442,21 @@ public enum CompatibleKeyMigration {
     /// The person picked the server the old key belongs to (the API Keys tab): the same
     /// rules as for any key (a valid address, no key over http elsewhere than this Mac,
     /// an address that can be stored). The old account is emptied.
-    public static func move(store: any SecretStore, to address: String) -> Result<ServerBinding, MoveError> {
+    /// What the person's pick did.
+    public enum MoveOutcome: Hashable, Sendable {
+        case moved(ServerBinding)
+        /// The old key was gone already (moved or removed): nothing moved.
+        case nothingToMove
+    }
+
+    public static func move(store: any SecretStore, to address: String) -> Result<MoveOutcome, MoveError> {
         if let p = problem(with: address) { return .failure(MoveError(p)) }
         guard case .success(let server) = ServerAddress.parse(address, source: .settings), let b = server.binding else {
             return .failure(MoveError(ServerKeyText.cannotHoldKey))
         }
         switch moveOld(store: store, to: b) {
-        case .success: return .success(b)
+        case .success(true): return .success(.moved(b))
+        case .success(false): return .success(.nothingToMove)
         case .failure: return .failure(MoveError("The Keychain did not allow the move."))
         }
     }

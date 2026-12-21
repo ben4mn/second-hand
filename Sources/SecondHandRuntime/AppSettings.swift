@@ -59,8 +59,19 @@ public struct AppSettings: Codable, Hashable, Sendable {
     public var presetID: String
     /// Per-role model overrides, keyed by `ModelRole.rawValue`.
     public var roleOverrides: [String: ModelChoice]
-    /// Base URL of the OpenAI-compatible server (Ollama by default).
-    public var compatibleBaseURL: String
+    /// The OpenAI-compatible server address the person saved for each setup, by preset
+    /// id. A setup's address is its saved one, else its catalog `baseURL`, else the
+    /// built-in default on this Mac: one setup's address never feeds another.
+    public var serverAddresses: [String: String]
+    /// The server the one key an earlier version saved for every server belongs to
+    /// (`ServerBinding.description`): the address that version's settings held when this
+    /// build first loaded them, if the person had set one other than the built-in
+    /// default. Recorded once, by `migrateLegacyAddress`, with no Keychain access.
+    public var oldKeyServer: String?
+    /// 2 since per-setup addresses. Settings saved without it come from an earlier version.
+    public var settingsVersion: Int
+    /// That earlier version's one global address, until `migrateLegacyAddress` reads it.
+    public var legacyAddress: String?
     public var hotkey: HotkeySpec
     public var cursorSpeed: MoveSpeed
     /// Extra bundle ids the agent must never operate.
@@ -83,13 +94,16 @@ public struct AppSettings: Codable, Hashable, Sendable {
     public var keyCommands: [String: String]
 
     public init(presetID: String = "anthropic-fast", roleOverrides: [String: ModelChoice] = [:],
-                compatibleBaseURL: String = RuntimeCatalog.localBaseURL.absoluteString, hotkey: HotkeySpec = .default,
+                serverAddresses: [String: String] = [:], hotkey: HotkeySpec = .default,
                 cursorSpeed: MoveSpeed = .fast, blockedApps: [String] = [], auditDirectory: String? = nil,
                 showOverlay: Bool = true, measuredChecks: [ReadinessCheckResult] = [], onboardingDone: Bool = false,
                 voice: VoiceSettings = VoiceSettings(), planFirst: Bool = false, keyCommands: [String: String] = [:]) {
         self.presetID = presetID
         self.roleOverrides = roleOverrides
-        self.compatibleBaseURL = compatibleBaseURL
+        self.serverAddresses = serverAddresses
+        oldKeyServer = nil
+        settingsVersion = Self.currentVersion
+        legacyAddress = nil
         self.hotkey = hotkey
         self.cursorSpeed = cursorSpeed
         self.blockedApps = blockedApps
@@ -102,9 +116,32 @@ public struct AppSettings: Codable, Hashable, Sendable {
         self.keyCommands = keyCommands
     }
 
+    public static let currentVersion = 2
+
     private enum CodingKeys: String, CodingKey {
         case presetID, roleOverrides, compatibleBaseURL, hotkey, cursorSpeed, blockedApps, auditDirectory, showOverlay, measuredChecks, onboardingDone
-        case voice, planFirst, keyCommands
+        case voice, planFirst, keyCommands, serverAddresses, oldKeyServer, settingsVersion
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(presetID, forKey: .presetID)
+        try c.encode(roleOverrides, forKey: .roleOverrides)
+        try c.encode(serverAddresses, forKey: .serverAddresses)
+        try c.encodeIfPresent(oldKeyServer, forKey: .oldKeyServer)
+        try c.encode(settingsVersion, forKey: .settingsVersion)
+        // An address not read yet stays for the next load (the migration runs once it is).
+        if settingsVersion < Self.currentVersion { try c.encodeIfPresent(legacyAddress, forKey: .compatibleBaseURL) }
+        try c.encode(hotkey, forKey: .hotkey)
+        try c.encode(cursorSpeed, forKey: .cursorSpeed)
+        try c.encode(blockedApps, forKey: .blockedApps)
+        try c.encodeIfPresent(auditDirectory, forKey: .auditDirectory)
+        try c.encode(showOverlay, forKey: .showOverlay)
+        try c.encode(measuredChecks, forKey: .measuredChecks)
+        try c.encode(onboardingDone, forKey: .onboardingDone)
+        try c.encode(voice, forKey: .voice)
+        try c.encode(planFirst, forKey: .planFirst)
+        try c.encode(keyCommands, forKey: .keyCommands)
     }
 
     /// Missing fields take their defaults, so older settings keep loading.
@@ -113,7 +150,12 @@ public struct AppSettings: Codable, Hashable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         presetID = try c.decodeIfPresent(String.self, forKey: .presetID) ?? d.presetID
         roleOverrides = try c.decodeIfPresent([String: ModelChoice].self, forKey: .roleOverrides) ?? d.roleOverrides
-        compatibleBaseURL = try c.decodeIfPresent(String.self, forKey: .compatibleBaseURL) ?? d.compatibleBaseURL
+        serverAddresses = (try? c.decodeIfPresent([String: String].self, forKey: .serverAddresses)) ?? d.serverAddresses
+        oldKeyServer = try? c.decodeIfPresent(String.self, forKey: .oldKeyServer)
+        // Settings without a version come from an earlier version: its global address waits
+        // for `migrateLegacyAddress`, which needs the catalog.
+        settingsVersion = (try? c.decodeIfPresent(Int.self, forKey: .settingsVersion)) ?? 1
+        legacyAddress = settingsVersion < Self.currentVersion ? try? c.decodeIfPresent(String.self, forKey: .compatibleBaseURL) : nil
         hotkey = try c.decodeIfPresent(HotkeySpec.self, forKey: .hotkey) ?? d.hotkey
         cursorSpeed = try c.decodeIfPresent(MoveSpeed.self, forKey: .cursorSpeed) ?? d.cursorSpeed
         blockedApps = try c.decodeIfPresent([String].self, forKey: .blockedApps) ?? d.blockedApps
@@ -215,10 +257,52 @@ public struct AppSettings: Codable, Hashable, Sendable {
         return out
     }
 
-    /// The OpenAI-compatible server this setup talks to: its own address (a preset's
-    /// `baseURL`), else the address in Settings, else the local default.
+    /// The OpenAI-compatible server this setup talks to: the address the person saved for
+    /// it, else its catalog `baseURL`, else the built-in default on this Mac.
     public func compatibleServer(catalog: ModelCatalog) -> Result<ServerAddress, ServerAddressError> {
-        ServerAddress.resolve(setup: preset(catalog: catalog)?.baseURL, settings: compatibleBaseURL)
+        let id = preset(catalog: catalog)?.id ?? presetID
+        return ServerAddress.resolve(settings: savedAddress(for: id), setup: preset(catalog: catalog)?.baseURL)
+    }
+
+    /// The address the person saved for the setup `presetID`, nil when none.
+    public func savedAddress(for presetID: String) -> String? {
+        let a = serverAddresses[presetID]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return a.isEmpty ? nil : a
+    }
+
+    /// Saves (or, with nil or blank text, removes: "Reset to the default address") the
+    /// address of the setup `presetID`.
+    public mutating func setSavedAddress(_ address: String?, for presetID: String) {
+        let a = address?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        serverAddresses[presetID] = a.isEmpty ? nil : a
+    }
+
+    /// The address saved for the selected setup.
+    public var savedAddress: String? {
+        get { savedAddress(for: presetID) }
+        set { setSavedAddress(newValue, for: presetID) }
+    }
+
+    /// `oldKeyServer` read back.
+    public var recordedOldKeyServer: ServerBinding? { oldKeyServer.flatMap(ServerBinding.init(string:)) }
+
+    /// Reads an earlier version's one global address, once: when the person had set it to
+    /// something other than the built-in default, it becomes the saved address of the
+    /// setup selected now (if that setup is OpenAI-compatible and has no catalog address;
+    /// no other setup inherits it), and its server is recorded as the old key's. True when
+    /// the settings changed (save them).
+    public mutating func migrateLegacyAddress(catalog: ModelCatalog) -> Bool {
+        guard settingsVersion < Self.currentVersion else { return false }
+        settingsVersion = Self.currentVersion
+        defer { legacyAddress = nil }
+        guard let text = legacyAddress, let server = CompatibleKeyMigration.target(settingsAddress: text),
+              case .success(let address) = ServerAddress.parse(text, source: .settings) else { return true }
+        oldKeyServer = server.description
+        if let p = preset(catalog: catalog), p.baseURL == nil,
+           setup(catalog: catalog).distinctChoices.contains(where: { $0.provider == .openAICompatible }), savedAddress(for: p.id) == nil {
+            serverAddresses[p.id] = address.url.absoluteString
+        }
+        return true
     }
 
     /// The command saved for `server`, if any.

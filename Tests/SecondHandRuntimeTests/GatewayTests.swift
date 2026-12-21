@@ -54,16 +54,17 @@ private func gatewayCatalog(baseURL: String? = nil) -> ModelCatalog {
 @Test func theServerAddressComesFromTheHighestLevelThatIsSet() throws {
     func source(_ r: Result<ServerAddress, ServerAddressError>) -> ServerAddressSource? { try? r.get().source }
     #expect(source(ServerAddress.resolve(flag: "https://a.example.com/v1", environment: "https://b.example.com/v1",
-                                         setup: "https://c.example.com/v1", settings: "https://d.example.com/v1")) == .flag)
-    #expect(source(ServerAddress.resolve(environment: "https://b.example.com/v1", setup: "https://c.example.com/v1",
-                                         settings: "https://d.example.com/v1")) == .environment)
-    #expect(source(ServerAddress.resolve(setup: "https://c.example.com/v1", settings: "https://d.example.com/v1")) == .setup)
-    #expect(source(ServerAddress.resolve(setup: "  ", settings: "https://d.example.com/v1")) == .settings, "blank is not set")
+                                         settings: "https://d.example.com/v1", setup: "https://c.example.com/v1")) == .flag)
+    #expect(source(ServerAddress.resolve(environment: "https://b.example.com/v1", settings: "https://d.example.com/v1",
+                                         setup: "https://c.example.com/v1")) == .environment)
+    // The address the person saved for the setup wins over the setup's catalog address.
+    #expect(source(ServerAddress.resolve(settings: "https://d.example.com/v1", setup: "https://c.example.com/v1")) == .settings)
+    #expect(source(ServerAddress.resolve(settings: "  ", setup: "https://c.example.com/v1")) == .setup, "blank is not set")
     let none = try ServerAddress.resolve().get()
     #expect(none.source == .localDefault && none.url == RuntimeCatalog.localBaseURL && none.keyUse == .notNeeded)
 
-    #expect(throws: ServerAddressError.self) { try ServerAddress.resolve(setup: "ftp://c.example.com", settings: "https://d.example.com/v1").get() }
-    #expect(throws: ServerAddressError.self) { try ServerAddress.resolve(setup: "https://", settings: "https://d.example.com/v1").get() }
+    #expect(throws: ServerAddressError.self) { try ServerAddress.resolve(settings: "ftp://c.example.com", setup: "https://d.example.com/v1").get() }
+    #expect(throws: ServerAddressError.self) { try ServerAddress.resolve(settings: "https://", setup: "https://d.example.com/v1").get() }
     #expect(throws: ServerAddressError.self) { try ServerAddress.resolve(settings: "gateway.example.com").get() }
     let bad = ServerAddress.resolve(setup: "not a url")
     if case .failure(let e) = bad { #expect(e.message.hasPrefix("This setup's server address is not valid.")) } else { Issue.record("accepted") }
@@ -73,21 +74,22 @@ private func gatewayCatalog(baseURL: String? = nil) -> ModelCatalog {
     #expect(try ServerAddress.resolve(settings: "http://[::1]:11434/v1").get().hostKey == "[::1]:11434")
 }
 
-@Test func aSetupsOwnAddressReplacesTheGlobalOneInTheApp() throws {
+@Test func aSetupsOwnAddressIsUsedUnlessThePersonSavedOneForIt() throws {
     let cat = gatewayCatalog(baseURL: "https://gateway.example.com/v1")
     var s = AppSettings(presetID: "gw")
-    s.compatibleBaseURL = "http://localhost:11434/v1"
+    // An address saved for another setup never feeds this one.
+    s.setSavedAddress("http://localhost:11434/v1", for: "local")
     let server = try s.compatibleServer(catalog: cat).get()
     #expect(server.url.absoluteString == "https://gateway.example.com/v1" && server.source == .setup)
-    #expect(s.providersNeedingKeys(catalog: cat) == [.openAICompatible], "the loopback rule reads the setup's own address")
+    #expect(s.providersNeedingKeys(catalog: cat) == [.openAICompatible], "the key rule reads the setup's own address")
     #expect(s.liveConfiguration(catalog: cat).compatibleBaseURL?.absoluteString == "https://gateway.example.com/v1")
     let snap = SetupSnapshot(settings: s, catalog: cat)
     #expect(snap.server?.source == .setup && snap.serverProblem == nil)
     #expect(snap.screenLine == "Screen is sent to gateway.example.com while a task runs")
 
-    // Without its own address the global one is used, and a loopback server needs no key.
+    // Without its own address it uses the built-in default on this Mac, which needs no key.
     let plain = gatewayCatalog()
-    #expect(try s.compatibleServer(catalog: plain).get().source == .settings)
+    #expect(try s.compatibleServer(catalog: plain).get().source == .localDefault)
     #expect(s.providersNeedingKeys(catalog: plain).isEmpty)
     // A setup with an address that is not valid cannot run, and nothing falls back to another server.
     let broken = gatewayCatalog(baseURL: "gateway.example.com")
@@ -224,26 +226,27 @@ private func gatewayCatalog(baseURL: String? = nil) -> ModelCatalog {
 
 @Test func aCommandSavedForOneServerIsNeverRunForAnother() throws {
     var s = AppSettings(presetID: "gw")
-    s.compatibleBaseURL = "https://gateway.example.com/v1"
+    s.savedAddress = "https://gateway.example.com/v1"
     s.setKeyCommand("my-gateway-cli token", for: gw)
     let cat = gatewayCatalog()
     #expect(s.activeKeyCommand(catalog: cat)?.server == gw)
-    s.compatibleBaseURL = "https://gateway.example.com:443/v1"
+    s.savedAddress = "https://gateway.example.com:443/v1"
     #expect(s.activeKeyCommand(catalog: cat)?.server == gw, "the scheme's own port is the same server")
-    s.compatibleBaseURL = "https://other.example.com/v1"
+    s.savedAddress = "https://other.example.com/v1"
     #expect(s.activeKeyCommand(catalog: cat) == nil, "host B: the command for host A is not used")
-    s.compatibleBaseURL = "https://gateway.example.com:8443/v1"
+    s.savedAddress = "https://gateway.example.com:8443/v1"
     #expect(s.activeKeyCommand(catalog: cat) == nil, "another port is another server")
-    s.compatibleBaseURL = "http://gateway.example.com/v1"
+    s.savedAddress = "http://gateway.example.com/v1"
     #expect(s.activeKeyCommand(catalog: cat) == nil, "another scheme is another server")
     let plain = ServerBinding(string: "http://gateway.example.com:80")!
     s.setKeyCommand("my-gateway-cli token", for: plain)
     #expect(s.activeKeyCommand(catalog: cat) == nil, "no command runs for plain http elsewhere than this Mac")
     // This Mac needs no key, but one the user set up there is used.
-    s.compatibleBaseURL = "http://localhost:11434/v1"
+    s.savedAddress = "http://localhost:11434/v1"
     s.setKeyCommand("my-gateway-cli token", for: ServerBinding(string: "http://localhost:11434")!)
     #expect(s.activeKeyCommand(catalog: cat)?.server.description == "http://localhost:11434")
     // A setup's own address binds the same way.
+    s.savedAddress = nil
     let own = gatewayCatalog(baseURL: "https://gateway.example.com/v1")
     #expect(s.activeKeyCommand(catalog: own)?.server == gw)
     s.setKeyCommand(nil, for: gw)

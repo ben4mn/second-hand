@@ -213,8 +213,9 @@ each tab scrolls.
 - **Setup**: one "Setup" menu (each setup with its grade, "(not tested yet)" when there
   is none; closed, it shows the name only) and a card with its summary, warning and the
   model per role ("No planner" when it has none). For an OpenAI-compatible server the card
-  has a "Server address" group: the address the setup uses ("Set by this setup" when the
-  setup names its own, else the editable address, checked when you press Return) and, for
+  has a "Server address" group: the selected setup's own address, editable and checked
+  when you press Return, saved for that setup only ("Saved for this setup.", with "Reset to
+  the default address"; "Set by this setup." for a catalog address) and, for
   a server a key can go to, "Key for gateway.example.com" with "Saved key" (the key field
   for that server) or "Key from a command" (the command, a "Test command" button that tries
   the text in the field, and Save, which alone stores it; what Test found: "The command

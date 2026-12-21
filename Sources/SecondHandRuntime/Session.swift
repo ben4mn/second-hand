@@ -57,6 +57,10 @@ public actor Session {
     private var teardownDone = false
     /// A task was handed to the loop (a discarded warm session has no latency to report).
     private var ranTask = false
+    /// When `run` was called (system clock), for the task stages.
+    private var requestedAt: MonotonicInstant?
+    /// Run requested → components up and the first frame ready.
+    private var startupNanoseconds: UInt64 = 0
 
     private enum StopCause { case user, timeout }
     private var stopCause: StopCause?
@@ -92,6 +96,8 @@ public actor Session {
     public func run(task: String, runAnyway: Bool = false, timeout: Duration? = nil) async -> SessionOutcome {
         guard !used else { return .failed("A session runs one task; create a new one") }
         used = true
+        let requested = MonotonicInstant.now()
+        requestedAt = requested
 
         var timer: Task<Void, Never>?
         if let timeout {
@@ -111,6 +117,7 @@ public actor Session {
         case .ready:
             break
         }
+        startupNanoseconds = Self.nanoseconds(from: requested, to: .now())
         let result = await runLoop(task: task, runAnyway: runAnyway)
         await teardown()
         return finish(result)
@@ -211,7 +218,9 @@ public actor Session {
         guard let loop, let hands else { return .failed("The session is not ready") }
         ranTask = true
         emit(.started(task: task))
-        var result = await loop.run(task: task, readiness: warmReadiness ?? readiness(), runAnyway: runAnyway || warmRunAnyway)
+        latency?.record(LatencySample(stage: .startup, nanoseconds: startupNanoseconds))
+        var result = await loop.run(task: task, readiness: warmReadiness ?? readiness(), runAnyway: runAnyway || warmRunAnyway,
+                                    startupNanoseconds: startupNanoseconds)
         while true {
             if let stopped = stoppedOutcome() { return stopped }
             switch result {
@@ -371,6 +380,7 @@ public actor Session {
     private func teardown() async {
         guard !teardownDone else { return }
         teardownDone = true
+        let start = MonotonicInstant.now()
         var issues: [String] = []
         if let c = components {
             let attempts: [String?] = [
@@ -392,7 +402,12 @@ public actor Session {
             if let i = await Self.attempt("audit", { try await c.lifecycle.closeAudit() }) { issues.append(i) }
         }
         await drain()
-        if let latency, ranTask { emit(.latency(latency.recorder.summaries())) }
+        if let latency, ranTask {
+            let end = MonotonicInstant.now()
+            latency.record(LatencySample(stage: .teardown, from: start, to: end))
+            if let requestedAt { latency.record(LatencySample(stage: .taskTotal, from: requestedAt, to: end)) }
+            emit(.latency(latency.recorder.summaries()))
+        }
         for f in forwarders { f.cancel() }
         forwarders = []
         await hands?.finish()
@@ -466,6 +481,10 @@ public actor Session {
         } catch {
             return "\(name): \(message(error))"
         }
+    }
+
+    private static func nanoseconds(from start: MonotonicInstant, to end: MonotonicInstant) -> UInt64 {
+        end.nanoseconds >= start.nanoseconds ? end.nanoseconds - start.nanoseconds : 0
     }
 
     static func message(_ error: any Error) -> String {

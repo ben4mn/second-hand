@@ -150,6 +150,14 @@ func cliRunDoneExitsZeroAndWritesLatency() async throws {
     #expect(meta?["setup"] == "fast")
     #expect(meta?["exitCode"] == "0")
     #expect(meta?["mode"] == "streaming")
+    // The whole task, not only the turn.
+    let task = try #require(json?["task"] as? [String: Double])
+    for key in ["startupMs", "firstActionMs", "teardownMs", "totalMs"] { #expect(task[key] != nil, "missing \(key)") }
+    #expect(task["planMs"] == nil, "no planner, no plan stage")
+    let total = try #require(task["totalMs"]), first = try #require(task["firstActionMs"]), startup = try #require(task["startupMs"])
+    #expect(startup <= first && first <= total)
+    let summary = try #require(json?["summary"] as? [String: Any])
+    #expect(summary["frameToFirstCommand"] != nil && summary["taskTotal"] != nil, "old fields stay, new stages are added")
 }
 
 @Test(.timeLimit(.minutes(3)))

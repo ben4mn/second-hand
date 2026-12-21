@@ -159,10 +159,28 @@ Each start is followed by `.activity(nil)` when the call ends, also on a timeout
 | `turnTotal` | turn start (before encoding) → ready for the next turn (after the settle) |
 | `frameToFirstCommand` | the later of the turn's frame `capturedAt` and the turn start → first `ParsedCommand` of the turn (a static screen's newest frame can be seconds old; it is still current when the turn starts) |
 
+The per-turn numbers leave out everything around the turns, so the task has its own
+stages (`LatencyStage.taskStages`). The loop records `plan`, `firstAction` and
+`doneCheck`; the runtime's `Session` records `startup`, `teardown` and `taskTotal`
+into the same `AgentLatency`.
+
+| Task stage | From → to |
+|---|---|
+| `startup` | `Session.run` called → components up, model sessions started, first frame ready |
+| `plan` | a planner call the loop waits for starts → its plan is in (the `planFirst` plan, a recovery plan) |
+| `firstAction` | the run was requested (`run(task:…, startupNanoseconds:)` counts the caller's startup) → the first input command is handed to Hands |
+| `doneCheck` | the watcher's check of `done` starts (encode included) → its answer is in |
+| `teardown` | the loop ended → input released, overlay hidden, capture, models and audit closed |
+| `taskTotal` | `Session.run` called → teardown finished |
+
 `AgentLoop.latency` (`AgentLatency`) records each stage into Core's
 `LatencyRecorder` (keyed by `stage.rawValue`, nearest-rank percentiles, the same
 type SecondHandBench uses) and keeps the command and turn of every sample;
-`exportJSON(metadata:)` writes the summaries plus samples. Frame → first command
+`exportJSON(metadata:)` writes the summaries plus samples, and (additive, version
+still 1) a `task` object with `startupMs`, `planMs`, `firstActionMs`, `doneCheckMs`,
+`teardownMs` and `totalMs`: each the sum of that stage's samples, absent when none was
+recorded. Reports written before it decode with `task` nil. `secondhand run
+--latency-json` writes this report plus `usage`, `prompts` and `turns`. Frame → first command
 (the readiness headline) is recorded directly as `frameToFirstCommand`; it equals
 `captureToEncoded + encode→send + sendToFirstToken + firstTokenToFirstCommand`.
 

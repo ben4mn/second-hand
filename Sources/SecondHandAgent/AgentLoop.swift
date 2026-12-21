@@ -303,6 +303,8 @@ public actor AgentLoop {
     private var failedTurns = 0
     private var doneRejections = 0
     private var planned = false
+    /// When the run was requested (the loop's clock), for the `firstAction` stage; nil once recorded.
+    private var requestedAt: MonotonicInstant?
 
     // Turn state
     private var turn: TurnState?
@@ -376,12 +378,16 @@ public actor AgentLoop {
 
     /// Runs a task until it is done, paused or stopped. `ask` and `confirm` wait inside
     /// (answer with `answer(_:)` / `confirm(_:)`). With a grade F `readiness` the task
-    /// does not start unless `runAnyway` is true.
-    public func run(task: String, readiness: SetupReadiness? = nil, runAnyway: Bool = false) async -> RunOutcome {
+    /// does not start unless `runAnyway` is true. `startupNanoseconds`: time the caller
+    /// already spent since the run was requested; the `firstAction` stage counts it.
+    public func run(task: String, readiness: SetupReadiness? = nil, runAnyway: Bool = false,
+                    startupNanoseconds: UInt64 = 0) async -> RunOutcome {
         let decision = AgentReadiness.decide(readiness, runAnyway: runAnyway)
         if case .blocked(let reason) = decision { return .blockedByReadiness(reason) }
         if case .goWithWarning(let w) = decision { updateContinuation.yield(.warning(w)) }
         guard state == .idle || isPaused else { return .paused(.error("A task is already running")) }
+        let now = clock.now().nanoseconds
+        requestedAt = MonotonicInstant(nanoseconds: now > startupNanoseconds ? now - startupNanoseconds : 0)
         startInterruptMonitor()
         unhandledInterrupt = nil
         ignoredInterrupt = nil
@@ -618,7 +624,9 @@ public actor AgentLoop {
             return
         }
         await during(.planning) {
+            let start = clock.now()
             if await !adoptSpeculation(wait: true) { await plan(reason: nil) }
+            await record(.plan, from: start, to: clock.now(), turn: nil)
         }
     }
 
@@ -1132,6 +1140,10 @@ public actor AgentLoop {
     }
 
     private func execute(_ c: ParsedCommand, mapper: CoordinateMapper) async -> Receipt {
+        if let requested = requestedAt {
+            requestedAt = nil
+            await record(.firstAction, from: requested, to: clock.now(), turn: turnNumber)
+        }
         executing = true
         defer { executing = false }
         return await dependencies.executor.execute(c, mapper: mapper)
@@ -1268,7 +1280,11 @@ public actor AgentLoop {
     private func verifyDone(summary: String, turn r: TurnResult) async -> (accepted: Bool, verified: Bool?, reason: String) {
         guard settings.verifyDone, doneRejections < settings.maxDoneRejections, !actorSawTheResult(r) else { return (true, nil, "") }
         updateContinuation.yield(.activity(.checkingResult))
-        defer { updateContinuation.yield(.activity(nil)) }
+        let start = clock.now()
+        defer {
+            latency.record(LatencySample(stage: .doneCheck, from: start, to: clock.now()))
+            updateContinuation.yield(.activity(nil))
+        }
         guard let frame = await encodeLatest(maxLongSide: caps(.watcher).maxImageLongSide) else { return (true, nil, "") }
         let q = """
         Task: \(task)
@@ -1304,7 +1320,7 @@ public actor AgentLoop {
         failedTurns = failed ? failedTurns + 1 : 0
         if failedTurns >= settings.failedTurnsBeforePlanning, planningEnabled {
             failedTurns = 0
-            await during(.recovering) { await plan(reason: "The last \(settings.failedTurnsBeforePlanning) turns did not work.") }
+            await during(.recovering) { await timedPlan(reason: "The last \(settings.failedTurnsBeforePlanning) turns did not work.") }
         }
     }
 
@@ -1325,12 +1341,19 @@ public actor AgentLoop {
         switch r.verdict {
         case "STUCK":
             pendingNotes.append(.text("You seem stuck: \(r.reason). Try a different approach."))
-            if planningEnabled { await during(.recovering) { await plan(reason: "The assistant is stuck: \(r.reason)") } }
+            if planningEnabled { await during(.recovering) { await timedPlan(reason: "The assistant is stuck: \(r.reason)") } }
         case "BLOCKED":
             pendingNotes.append(.text("Something blocks the task: \(r.reason). If you need the user, use ask."))
         default:
             break
         }
+    }
+
+    /// A recovery plan, recorded as a `plan` stage.
+    private func timedPlan(reason: String) async {
+        let start = clock.now()
+        await plan(reason: reason)
+        await record(.plan, from: start, to: clock.now(), turn: nil)
     }
 
     private func plan(reason: String?) async {

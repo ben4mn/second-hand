@@ -2,7 +2,8 @@ import Foundation
 import SecondHandCore
 import Synchronization
 
-/// The latency stages the agent measures on every turn. See docs/agent-loop.md.
+/// The latency stages the agent measures: on every turn, and once per task (the
+/// `taskStages`). See docs/agent-loop.md.
 public enum LatencyStage: String, Hashable, Sendable, CaseIterable, Codable {
     /// `FrameInfo.capturedAt` → `EncodedFrame.encodedAt`.
     case captureToEncoded
@@ -21,6 +22,59 @@ public enum LatencyStage: String, Hashable, Sendable, CaseIterable, Codable {
     /// `ParsedCommand` of the turn (the readiness headline, measured directly). A static
     /// screen's newest frame can be old; it is still current when the turn starts.
     case frameToFirstCommand
+
+    // Task stages: what the per-turn stages leave out.
+
+    /// The run was requested → components up and the first frame ready (the runtime).
+    case startup
+    /// A planner call the loop waited for: the plan before the first turn (`planFirst`) or
+    /// a recovery plan.
+    case plan
+    /// The run was requested → the first input command is handed to Hands.
+    case firstAction
+    /// The watcher's check of `done`, encode included.
+    case doneCheck
+    /// The loop ended → input released, overlay hidden, capture and models closed (the runtime).
+    case teardown
+    /// The run was requested → teardown finished (the runtime).
+    case taskTotal
+
+    /// Measured on every turn.
+    public static let turnStages: [LatencyStage] = [.captureToEncoded, .sendToFirstToken, .firstTokenToFirstCommand, .commandToExecuted,
+                                                    .actionToSettle, .turnTotal, .frameToFirstCommand]
+    /// Measured once per task (`plan` and `doneCheck` once per call).
+    public static let taskStages: [LatencyStage] = [.startup, .plan, .firstAction, .doneCheck, .teardown, .taskTotal]
+}
+
+/// The task stages of a report, in milliseconds: each the sum of its samples (a task can
+/// plan or check `done` more than once), nil when none was recorded.
+public struct TaskLatency: Hashable, Sendable, Codable {
+    public var startupMs: Double?
+    public var planMs: Double?
+    public var firstActionMs: Double?
+    public var doneCheckMs: Double?
+    public var teardownMs: Double?
+    public var totalMs: Double?
+
+    public init(startupMs: Double? = nil, planMs: Double? = nil, firstActionMs: Double? = nil, doneCheckMs: Double? = nil,
+                teardownMs: Double? = nil, totalMs: Double? = nil) {
+        self.startupMs = startupMs
+        self.planMs = planMs
+        self.firstActionMs = firstActionMs
+        self.doneCheckMs = doneCheckMs
+        self.teardownMs = teardownMs
+        self.totalMs = totalMs
+    }
+
+    init?(_ samples: [LatencySample]) {
+        func sum(_ stage: LatencyStage) -> Double? {
+            let ms = samples.filter { $0.stage == stage }.map(\.milliseconds)
+            return ms.isEmpty ? nil : ms.reduce(0, +)
+        }
+        self.init(startupMs: sum(.startup), planMs: sum(.plan), firstActionMs: sum(.firstAction), doneCheckMs: sum(.doneCheck),
+                  teardownMs: sum(.teardown), totalMs: sum(.taskTotal))
+        if self == TaskLatency() { return nil }
+    }
 }
 
 /// One measurement.
@@ -58,6 +112,9 @@ public struct AgentLatencyReport: Hashable, Sendable, Codable {
     /// Summary per stage, keyed by `LatencyStage.rawValue`.
     public var summary: [String: StageSummary]
     public var samples: [Sample]
+    /// The task stages summed up (nil in reports written before they existed, or when no
+    /// task stage was recorded).
+    public var task: TaskLatency?
 
     public struct Sample: Hashable, Sendable, Codable {
         public var stage: LatencyStage
@@ -102,8 +159,10 @@ public final class AgentLatency: Sendable {
     public func report(metadata: [String: String] = [:]) -> AgentLatencyReport {
         var summary: [String: StageSummary] = [:]
         for s in recorder.summaries() { summary[s.stage] = s }
+        let samples = all()
         return AgentLatencyReport(version: 1, metadata: metadata, window: recorder.window, summary: summary,
-                                  samples: all().map { .init(stage: $0.stage, ms: $0.milliseconds, seq: $0.seq, turn: $0.turn) })
+                                  samples: samples.map { .init(stage: $0.stage, ms: $0.milliseconds, seq: $0.seq, turn: $0.turn) },
+                                  task: TaskLatency(samples))
     }
 
     /// The report as pretty, key-sorted JSON.

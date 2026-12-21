@@ -793,7 +793,7 @@ struct AgentLoopTests {
         let data = try rig.loop.latency.exportJSON(metadata: ["mode": "streaming"])
         let report = try JSONDecoder().decode(AgentLatencyReport.self, from: data)
         #expect(report.metadata["mode"] == "streaming")
-        for stage in LatencyStage.allCases {
+        for stage in LatencyStage.turnStages {
             #expect(report.summary[stage.rawValue] != nil, "missing \(stage)")
         }
         #expect(report.summary["captureToEncoded"]?.p50Ms == 15)
@@ -803,6 +803,35 @@ struct AgentLoopTests {
         #expect((report.summary["frameToFirstCommand"]?.p50Ms ?? 0) >= 700)
         #expect((report.summary["actionToSettle"]?.p50Ms ?? 0) >= 300)
         #expect(report.samples.contains { $0.stage == .commandToExecuted && $0.seq == 1 && $0.turn == 1 })
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func taskStagesCoverThePlanTheFirstActionAndTheDoneCheck() async throws {
+        var s = AgentSettings.testing
+        s.planFirst = true
+        s.verifyDone = true
+        let rig = Rig(turns: [VM.turn(["click 10,10", "done \"ok\""])],
+                      roles: [.planner: [VM.reply("1. Click", ttftMs: 300)], .watcher: [VM.reply("YES\nok", ttftMs: 300)]], settings: s)
+        // The runtime spent 250 ms on startup before it handed the task over.
+        #expect(await rig.loop.run(task: "x", startupNanoseconds: 250_000_000) == .done(summary: "ok", verified: true))
+        let report = rig.loop.latency.report()
+        let task = try #require(report.task)
+        // Plan: encode 15 ms + 300 ms reply. Turn: encode 15 ms + 700 ms to the first line.
+        #expect(task.planMs == 315)
+        #expect(task.firstActionMs == Double(250 + 315 + 15 + 700), "from the run request to the first input handed to Hands")
+        #expect(task.doneCheckMs == 315)
+        #expect(task.startupMs == nil && task.teardownMs == nil && task.totalMs == nil, "the runtime records those")
+        #expect(report.summary["firstAction"]?.count == 1)
+        #expect(report.summary["frameToFirstCommand"] != nil, "the per-turn stages are still there")
+    }
+
+    @Test func aReportWithoutTaskStagesStillDecodes() throws {
+        let old = #"{"version":1,"metadata":{"mode":"streaming"},"window":512,"summary":{},"samples":[{"stage":"turnTotal","ms":812.5,"turn":1}]}"#
+        let report = try JSONDecoder().decode(AgentLatencyReport.self, from: Data(old.utf8))
+        #expect(report.task == nil)
+        #expect(report.samples.first?.stage == .turnTotal)
+        #expect(Set(LatencyStage.turnStages).isDisjoint(with: LatencyStage.taskStages))
+        #expect(Set(LatencyStage.turnStages + LatencyStage.taskStages) == Set(LatencyStage.allCases))
     }
 
     // MARK: - Speed proof

@@ -131,10 +131,13 @@ and frame-to-first-command p50, grounding hits, basic failures).
 
 ### Latency
 
-`AgentLoop.latency` records six stages per turn into Core's `LatencyRecorder`:
+`AgentLoop.latency` records seven stages per turn into Core's `LatencyRecorder`:
 `captureToEncoded`, `sendToFirstToken`, `firstTokenToFirstCommand`,
-`commandToExecuted`, `actionToSettle`, `turnTotal`. `exportJSON(metadata:)` writes
-the per-stage summaries plus every sample with its command and turn.
+`commandToExecuted`, `actionToSettle`, `turnTotal`, `frameToFirstCommand`. Task stages
+cover what the turns leave out: `startup`, `plan`, `firstAction` (run requested → first
+input), `doneCheck`, `teardown`, `taskTotal` (docs/agent-loop.md). `exportJSON(metadata:)`
+writes the per-stage summaries plus every sample with its command and turn, and a
+`task` object with the task stages in milliseconds.
 
 ### Classic mode (the baseline)
 

@@ -29,8 +29,13 @@ public enum LoopWording {
     public static let notRun = "not run: "
     /// The rest of a turn dropped after one command was refused: "not run: dropped because <why>".
     public static let droppedBecause = "dropped because "
-    /// Why a typing command was refused: keyboard focus moved somewhere the model has not
-    /// seen ("keyboard focus moved to <app, element>, which you have not seen").
+    /// The receipt of a key or typing command that did not run because keyboard focus is
+    /// not where the turn's frame or the agent's own click put it (`AgentLoop.focusMoved`).
+    public static let focusMovedReason = "Focus moved, so I looked again."
+    /// The rest of that turn, dropped: "not run: dropped because <AgentLoop.lookedAgain>".
+    public static let focusMovedDropped = "the focus moved, so I looked again"
+    /// The earlier wording of the same refusal ("keyboard focus moved to <app, element>,
+    /// which you have not seen"), still read if a receipt carries it.
     public static let focusMovedPrefix = "keyboard focus moved to "
 
     public static func isRetryWarning(_ w: String) -> Bool {
@@ -52,6 +57,7 @@ public enum LoopWording {
         switch reason {
         case usedTheMacReason: return .usedTheMac
         case screenChangedReason: return .screenChanged
+        case focusMovedReason, notRun + droppedBecause + focusMovedDropped: return .focusMoved
         default:
             // Built with the place it moved to, so matched by its start.
             if reason.hasPrefix(notRun + focusMovedPrefix) || reason.hasPrefix(notRun + droppedBecause + focusMovedPrefix) {

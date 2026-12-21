@@ -104,7 +104,7 @@ public struct LiveEnvironment: SessionEnvironment {
         let capture = CaptureFrameSource(configuration: cfg.capture)
         let audit: any AuditSink & Closable = Self.auditSink(cfg.auditLocation)
 
-        return SessionComponents(
+        var components = SessionComponents(
             frames: capture, executor: executor, overlay: overlay, context: context, safety: policy, audit: audit,
             sessions: sessions,
             lifecycle: ComponentLifecycle(
@@ -116,6 +116,8 @@ public struct LiveEnvironment: SessionEnvironment {
                 hideOverlay: { await overlay.clear() },
                 stopCapture: { await capture.stop() },
                 closeAudit: { await audit.close() }))
+        components.live = true // fails closed without a focus source (`Session.noFocusSource`)
+        return components
     }
 
     static func makeOverlay(_ show: Bool) async -> any OverlayRenderer {

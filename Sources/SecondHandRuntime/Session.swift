@@ -180,6 +180,9 @@ public actor Session {
         }
         components = c
         if let stopped = stoppedOutcome() { return .failed(stopped) }
+        // A live run compares keyboard focus before it types: without a source of element
+        // identities it would not know where its typing goes, so it does not start.
+        if c.live, !(c.context is any TargetIdentifying) { return .failed(.failed(Self.noFocusSource)) }
 
         guard let actor = c.sessions[.actor] else { return .failed(.failed("The setup has no actor model")) }
 
@@ -555,6 +558,9 @@ public actor Session {
     private static func nanoseconds(from start: MonotonicInstant, to end: MonotonicInstant) -> UInt64 {
         end.nanoseconds >= start.nanoseconds ? end.nanoseconds - start.nanoseconds : 0
     }
+
+    /// Why a live run without a focus source does not start.
+    public static let noFocusSource = "Second Hand cannot read which element has keyboard focus, so it does not start: it would not know where its typing goes."
 
     static func message(_ error: any Error) -> String {
         if let e = error as? RuntimeError { return e.message }

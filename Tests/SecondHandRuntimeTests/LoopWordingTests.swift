@@ -50,16 +50,15 @@ func theLoopsFailedRoleCallWarningIsTheOneThePillReads() async throws {
 
 // MARK: - Focus moved, a target pause, an answer too soon
 
-/// The loop builds the focus receipts in place, so the test pins the loop's own source.
+/// The loop's focus receipts read as "Focus moved, so I looked again." (its own constant,
+/// `FocusWiringTests`); the dropped rest of the turn names the same; an earlier wording is
+/// still read; anything else shows nothing.
 @Test func theLoopsFocusMovedReceiptIsTheOneThePillReads() throws {
     let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     let loop = try String(contentsOf: root.appending(path: "Sources/SecondHandAgent/AgentLoop.swift"), encoding: .utf8)
-    #expect(loop.contains("why: \"\(LoopWording.focusMovedPrefix)\\(Self.focusLine(now)), which you have not seen\""))
-    #expect(loop.contains(".failed(reason: \"\(LoopWording.notRun)\\(why); look at the new frame first\")"))
-    #expect(loop.contains(".failed(reason: \"\(LoopWording.notRun)\(LoopWording.droppedBecause)\\(why)\")"))
-    // As the loop's own tests see them.
-    for reason in ["not run: keyboard focus moved to Spotlight, text field \"Spotlight Search\", which you have not seen; look at the new frame first",
-                   "not run: dropped because keyboard focus moved to Chat, text field, which you have not seen"] {
+    #expect(loop.contains(".failed(reason: \"\(LoopWording.notRun)\(LoopWording.droppedBecause)\\(why)\")"), "the dropped rest of a turn")
+    for reason in ["not run: dropped because the focus moved, so I looked again",
+                   "not run: keyboard focus moved to Chat, text field, which you have not seen; look at the new frame first"] {
         #expect(LoopWording.lookAgain(.failed(reason: reason)) == .focusMoved, "\(reason)")
     }
     #expect(LookAgainReason.focusMoved.line == "Focus moved, so I looked again.")

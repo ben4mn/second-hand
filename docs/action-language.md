@@ -89,12 +89,22 @@ pixel). Lengths (circle radius, box size) scale the same way.
 
 Overlay commands never click.
 
-Two rules the agent applies to typing (the language itself is unchanged):
+Rules the agent applies to keys and typing (the language itself is unchanged):
 
-- After Return in a turn, nothing more is typed in that turn: what Return did is not on
-  the frame the model planned from, so the rest of the turn waits for a new frame.
-- A line break in `type "..."` is a Return: the text is typed up to it, the line break is
-  pressed as Return, and the rule above applies to the rest.
+- Typing and key presses go to the element with keyboard focus. Each turn names it
+  (`Keyboard focus: …`). A `type` or `key` runs only where the focus is the one at the
+  turn's frame, or where the agent's own click put it; otherwise it does not run (`Focus
+  moved, so I looked again.`) and the next turn starts from a fresh frame.
+- After any key other than characters, Space, the arrow keys, Delete, Forward Delete,
+  Home, End, Page Up, Page Down, Command-A, -C, -X, -V, -Z, -B, -I, -U, Command-Shift-Z
+  and Tab, no more keys or typing run in that turn.
+- Return ends the keyboard part of a turn, except in a document's multi-line text area
+  that keeps focus. In `type`, `\n`, `\r`, `\r\n`, U+000B, U+000C, U+0085, U+2028,
+  U+2029 and U+0003 are Return, and `\t` is Tab.
+- `type` never types other control characters (below U+0020 except Tab, and U+007F); such
+  a command is refused.
+- A `done` in the same turn as input is checked against the screen before it is accepted.
+- In a messaging or mail app, and in a browser's message box, Return asks the user first.
 
 ### Keys
 

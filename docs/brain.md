@@ -176,19 +176,20 @@ prompts and picture sizes, but it waits for the whole reply, then runs the
 commands, treats `wait-change` as a fixed 1 s pause, and pauses 1 s after the turn
 before taking a fresh screenshot. Only the pacing differs.
 
-Speed proof (unit test, virtual clock, 700 ms first token, 100 ms per line, screen
-reacts in 50 ms and animates 150 ms): a 5-step task (open Spotlight, type "Notes",
-Return, new note, type text) then `done`.
+Speed proof (unit test `speedProofStreamingWithSettleBeatsClassic`, virtual clock,
+700 ms first token, 100 ms per line, screen reacts in 50 ms and animates 150 ms), then
+`done`. The test requires 1.5x for the chained scripts and 1.2x for one action per turn.
 
 | Script | Streaming + settle | Classic | Ratio |
 |---|---|---|---|
-| Commands chained in one turn | 3.26 s | 7.46 s | 2.29x |
-| One action per turn | 6.02 s | 9.82 s | 1.63x |
+| A form filled in one chained turn (click, wait, type, Tab, type, click Save, wait) | 2.37 s | 4.29 s | 1.81x |
+| Notes through Spotlight, a turn after each shortcut (typing waits for a new frame after `cmd+space`, Return, `cmd+n`) | 5.41 s | 9.31 s | 1.72x |
+| The same Spotlight task, one action per turn | 6.02 s | 9.82 s | 1.63x |
 
 These are simulated timings that show the pacing difference, not measurements
 against real models. In matched real runs (form, grounding and wait-load tasks, two
 seeds each) streaming took 62.7 s in total against 68.2 s for classic, about 8% less
-time, with only six runs per mode; the 2.29x above is the simulated figure.
+time, with only six runs per mode; the ratios above are the simulated figures.
 
 ## Safety (`SecondHandSafety`)
 

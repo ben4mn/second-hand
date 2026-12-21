@@ -53,6 +53,10 @@ public struct SessionComponents: Sendable {
     /// `.actor` is required. Other roles are optional; a missing role falls back to the actor.
     public var sessions: [ModelRole: RoleSession]
     public var lifecycle: ComponentLifecycle
+    /// The real screen and input (`LiveEnvironment`): such a run must have a source of
+    /// element identities (`TargetIdentifying`) to compare keyboard focus with, or it does
+    /// not start. Scripted and test runs leave it false.
+    public var live = false
 
     public init(frames: any FrameSource, executor: any ActionExecutor, overlay: any OverlayRenderer,
                 context: (any ActionContextProvider)? = nil, safety: any SafetyPolicy, audit: (any AuditSink)? = nil,

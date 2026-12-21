@@ -225,3 +225,22 @@ func aTasksRoleSessionsShareOneClientPerHostAndPrewarmItOnce() async throws {
     let two = try factory.makeSession(for: ModelChoice(provider: .anthropic, modelID: "claude-sonnet-5-5"))
     #expect(http(one) !== http(two))
 }
+
+@Test func aTasksKeysAreReadOncePerAccount() throws {
+    final class Counting: APIKeyResolver, @unchecked Sendable {
+        let lock = NSLock()
+        var reads = 0
+        func apiKey(for reference: APIKeyReference) throws -> String? {
+            lock.withLock { reads += 1 }
+            return reference.keychainAccount == "apikey.anthropic" ? "sk-ant-x" : nil
+        }
+    }
+    let base = Counting()
+    let once = OnceKeyResolver(base)
+    let anthropic = APIKeyReference(keychainAccount: "apikey.anthropic"), openAI = APIKeyReference(keychainAccount: "apikey.openAI")
+    for _ in 0..<4 { #expect(try once.apiKey(for: anthropic) == "sk-ant-x") }
+    #expect(base.reads == 1, "the key check and every role session's start share one Keychain read")
+    #expect(try once.apiKey(for: openAI) == nil)
+    #expect(try once.apiKey(for: openAI) == nil)
+    #expect(base.reads == 3, "a missing key is looked up again (it may have been added)")
+}

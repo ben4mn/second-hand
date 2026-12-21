@@ -397,7 +397,38 @@ func modelStartFailureIsReportedAndTornDown() async {
     let outcome = await session.run(task: "x")
     #expect(outcome == .failed("Could not start the actor model (fast-actor): HTTP 401: invalid key [redacted]"))
     #expect(outcome.exitCode == 1)
-    #expect(await env.log.calls == teardownOrder)
+    // Capture starts alongside the model sessions; the teardown stops it again.
+    #expect(await env.log.calls == ["startCapture"] + teardownOrder)
+}
+
+@Test(.timeLimit(.minutes(3)))
+func aModelStartFailureIsReportedBeforeACaptureFailure() async {
+    let env = FakeEnvironment(turns: [])
+    env.actorStartError = ModelError(kind: .auth, message: "HTTP 401: invalid key [redacted]")
+    env.failing = ["startCapture"]
+    let session = makeSession(env)
+    _ = EventRecorder(session)
+    #expect(await session.run(task: "x") == .failed("Could not start the actor model (fast-actor): HTTP 401: invalid key [redacted]"))
+}
+
+@Test(.timeLimit(.minutes(3)))
+func modelSessionsAndCaptureStartTogether() async throws {
+    let env = FakeEnvironment(turns: [[.action("done \"ok\"\n")]])
+    let step = Duration.milliseconds(300)
+    env.captureStartDelay = step
+    env.overrides[.actor] = SlowStartSession(env.actor, delay: step)
+    for role in [ModelRole.planner, .watcher, .safety] { env.overrides[role] = SlowStartSession(ScriptedModelSession(turns: []), delay: step) }
+    let session = makeSession(env)
+    let rec = EventRecorder(session)
+    let start = ContinuousClock.now
+    #expect(await session.warmUp())
+    let took = ContinuousClock.now - start
+    // One after another this is 5 x 300 ms.
+    #expect(took < .milliseconds(1000), "startup took \(took)")
+    #expect(await session.run(task: "x") == .done(summary: "ok", verified: nil))
+    #expect(await rec.waitUntilFinished())
+    let tags = await rec.tags
+    #expect(Array(tags.prefix(3)) == ["readiness", "preparing", "started"], "the events keep their order")
 }
 
 @Test(.timeLimit(.minutes(3)))

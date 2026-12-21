@@ -39,9 +39,10 @@ public struct LiveConfiguration: Sendable {
         ProviderEndpoints(openAICompatible: .custom(compatibleBaseURL ?? RuntimeCatalog.localBaseURL))
     }
 
-    /// A factory for one task: its sessions share one HTTP client per provider host.
+    /// A factory for one task: its sessions share one HTTP client per provider host and
+    /// read each provider's key once.
     public var sessionFactory: ProviderSessionFactory {
-        ProviderSessionFactory(catalog: catalog, keys: keys, endpoints: endpoints).sharingConnections()
+        ProviderSessionFactory(catalog: catalog, keys: OnceKeyResolver(keys), endpoints: endpoints).sharingConnections()
     }
 
     public var safetyPolicy: DefaultSafetyPolicy {
@@ -72,6 +73,10 @@ public struct LiveEnvironment: SessionEnvironment {
         let context = lookups.agentProvider
         var inputConfig = InputExecutor.Configuration()
         inputConfig.defaultSpeed = cfg.cursorSpeed
+
+        // The overlay's windows (main thread) are built while Hands checks its permissions
+        // and opens the event tap. Nothing is shown until something is drawn.
+        async let overlayMade = Self.makeOverlay(cfg.showOverlay)
         let executor: InputExecutor
         do {
             executor = try await InputExecutor.live(gate: { command, ctx in
@@ -79,11 +84,12 @@ public struct LiveEnvironment: SessionEnvironment {
                 return .allow
             }, contextProvider: lookups.provider, contextHandoff: lookups, configuration: inputConfig)
         } catch {
+            _ = await overlayMade
             throw RuntimeError("Input is not available: \(error.description)")
         }
+        let overlay = await overlayMade
 
         let capture = CaptureFrameSource(configuration: cfg.capture)
-        let overlay: any OverlayRenderer = cfg.showOverlay ? await MainActor.run { ScreenOverlay() } : NullOverlay()
         let audit: any AuditSink & Closable = Self.auditSink(cfg.auditLocation)
 
         return SessionComponents(
@@ -98,6 +104,10 @@ public struct LiveEnvironment: SessionEnvironment {
                 hideOverlay: { await overlay.clear() },
                 stopCapture: { await capture.stop() },
                 closeAudit: { await audit.close() }))
+    }
+
+    static func makeOverlay(_ show: Bool) async -> any OverlayRenderer {
+        show ? await MainActor.run { ScreenOverlay() } : NullOverlay()
     }
 
     static func auditSink(_ location: URL?) -> any AuditSink & Closable {

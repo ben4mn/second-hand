@@ -121,6 +121,8 @@ final class FakeEnvironment: SessionEnvironment, @unchecked Sendable {
     /// Replaces the scripted session of a role.
     var overrides: [ModelRole: any ModelSession] = [:]
     var makeDelay: Duration = .zero
+    /// How long `startCapture` takes.
+    var captureStartDelay: Duration = .zero
     var actorStartError: (any Error)?
     private let lock = NSLock()
     private var _makeCount = 0
@@ -165,7 +167,10 @@ final class FakeEnvironment: SessionEnvironment, @unchecked Sendable {
         return SessionComponents(
             frames: frames, executor: executor, overlay: overlay, context: nil, safety: policy, audit: audit, sessions: sessions,
             lifecycle: ComponentLifecycle(
-                startCapture: hook("startCapture"),
+                startCapture: { [delay = captureStartDelay, start = hook("startCapture")] in
+                    if delay > .zero { try? await Task.sleep(for: delay) }
+                    try await start()
+                },
                 releaseInput: {
                     await log.add("releaseInput")
                     if let h = executor as? HoldingHands { await h.releaseAll() }
@@ -198,6 +203,25 @@ final class FailingSession: ModelSession, @unchecked Sendable {
     func send(_ input: TurnInput) async throws { throw error }
     func interrupt() async {}
     func close() async { closed = true; cont.finish() }
+}
+
+/// A session whose `start` takes `delay` (a slow Keychain read or handshake).
+final class SlowStartSession: ModelSession, @unchecked Sendable {
+    let inner: any ModelSession
+    let delay: Duration
+    init(_ inner: any ModelSession, delay: Duration) {
+        self.inner = inner
+        self.delay = delay
+    }
+    var capabilities: ProviderCapabilities { inner.capabilities }
+    var events: AsyncStream<ModelEvent> { inner.events }
+    func start(_ config: SessionConfig) async throws {
+        try? await Task.sleep(for: delay)
+        try await inner.start(config)
+    }
+    func send(_ input: TurnInput) async throws { try await inner.send(input) }
+    func interrupt() async { await inner.interrupt() }
+    func close() async { await inner.close() }
 }
 
 /// A model that says `opening` once, then never replies, never ends a turn and ignores

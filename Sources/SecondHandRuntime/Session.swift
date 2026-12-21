@@ -172,26 +172,24 @@ public actor Session {
         if let stopped = stoppedOutcome() { return .failed(stopped) }
 
         guard let actor = c.sessions[.actor] else { return .failed(.failed("The setup has no actor model")) }
-        for role in ModelRole.allCases {
-            guard let rs = c.sessions[role] else { continue }
-            do {
-                try await rs.session.start(rs.config)
-            } catch {
-                return .failed(.failed("Could not start the \(role.rawValue) model (\(rs.config.modelID)): \(Self.message(error))"))
-            }
-            if let stopped = stoppedOutcome() { return .failed(stopped) }
-        }
 
+        // The model sessions (key lookup, connection prewarm) start while capture starts and
+        // the first frame arrives. Failures are reported in the old order: a model first (in
+        // role order), then capture, then a missing first frame.
+        let modelsFailed = StartFlag()
+        let modelStarts = Task { [sessions = c.sessions] in await Self.start(sessions, failed: modelsFailed) }
+        var captureFailure: String?
+        var gotFrame = false
         do {
             try await c.lifecycle.startCapture()
+            gotFrame = await waitForFirstFrame(c.frames, unless: modelsFailed)
         } catch {
-            return .failed(.failed("Could not start screen capture: \(Self.message(error))"))
+            captureFailure = "Could not start screen capture: \(Self.message(error))"
         }
-        guard await waitForFirstFrame(c.frames) else {
-            if let stopped = stoppedOutcome() { return .failed(stopped) }
-            return .failed(.failed("No screen frames arrived. Check the Screen Recording permission."))
-        }
+        if let modelFailure = await modelStarts.value { return .failed(.failed(modelFailure)) }
         if let stopped = stoppedOutcome() { return .failed(stopped) }
+        if let captureFailure { return .failed(.failed(captureFailure)) }
+        guard gotFrame else { return .failed(.failed("No screen frames arrived. Check the Screen Recording permission.")) }
 
         let emit = self.emitter
         let hands = ObservingExecutor(inner: c.executor, emit: emit)
@@ -270,12 +268,34 @@ public actor Session {
         }
     }
 
-    private func waitForFirstFrame(_ frames: any FrameSource) async -> Bool {
+    /// Starts every role's session at once. The first failure in role order, or nil.
+    private static func start(_ sessions: [ModelRole: RoleSession], failed: StartFlag) async -> String? {
+        let errors = await withTaskGroup(of: (ModelRole, String?).self) { group in
+            for (role, rs) in sessions {
+                group.addTask {
+                    do {
+                        try await rs.session.start(rs.config)
+                        return (role, nil)
+                    } catch {
+                        failed.set()
+                        return (role, "Could not start the \(role.rawValue) model (\(rs.config.modelID)): \(message(error))")
+                    }
+                }
+            }
+            var out: [ModelRole: String] = [:]
+            for await (role, e) in group { if let e { out[role] = e } }
+            return out
+        }
+        return ModelRole.allCases.lazy.compactMap { errors[$0] }.first
+    }
+
+    /// Waits for the first frame; gives up early on a stop or once a model failed to start.
+    private func waitForFirstFrame(_ frames: any FrameSource, unless failed: StartFlag) async -> Bool {
         let deadline = ContinuousClock.now + .milliseconds(options.firstFrameTimeoutMs)
         while ContinuousClock.now < deadline {
             if frames.latest() != nil { return true }
-            if stopCause != nil { return false }
-            try? await Task.sleep(for: .milliseconds(20))
+            if stopCause != nil || failed.value { return false }
+            try? await Task.sleep(for: .milliseconds(5))
         }
         return frames.latest() != nil
     }
@@ -509,6 +529,13 @@ extension SessionActivity {
         case .recovering: self = .recovering
         }
     }
+}
+
+/// Set once a model session failed to start.
+final class StartFlag: Sendable {
+    private let state = Mutex(false)
+    var value: Bool { state.withLock { $0 } }
+    func set() { state.withLock { $0 = true } }
 }
 
 /// Counts emitted events, so `drain` can tell when forwarding has gone quiet.

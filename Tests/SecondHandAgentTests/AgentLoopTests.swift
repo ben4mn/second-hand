@@ -660,6 +660,60 @@ struct AgentLoopTests {
         #expect(typed.joined() == "token: abc123")
     }
 
+    // MARK: - Held input across a wait for the user
+
+    @Test(.timeLimit(.minutes(1)))
+    func heldKeysAreReleasedForAConfirmationAndPressedAgainAfterIt() async throws {
+        let rig = Rig(turns: [VM.turn(["hold shift", "click 100,100", "done \"sent\""])], roles: [.safety: [VM.reply("CONFIRM\nsends")]],
+                      context: sendButton)
+        let outcome = await whileRunning(rig) { loop in
+            _ = await waitForConfirmation(loop)
+            #expect(await rig.hands.abortReasons == ["waiting for the user"], "nothing stays pressed while the user answers")
+            await loop.confirmPending(true, source: .userInterface)
+        }
+        #expect(outcome == .done(summary: "sent", verified: nil))
+        let shift = Command.hold(.key(.named(.shift)))
+        #expect(cmds(await rig.hands.records) == [shift, shift, .click(at: ActionPoint(100, 100), button: .left, count: 1)],
+                "shift is pressed again before the approved click, so it is still a shift-click")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func heldKeysArePressedAgainAfterAQuestion() async throws {
+        let rig = Rig(turns: [VM.turn(["hold shift", "ask \"Which one?\""]), VM.turn(["click 1,1", "done"])])
+        let outcome = await whileRunning(rig) { loop in
+            _ = await waitForState(loop) { if case .waitingForUser(.question) = $0 { true } else { nil } }
+            await loop.answerPending("the first", source: .userInterface)
+        }
+        #expect(outcome == .done(summary: "", verified: nil))
+        let shift = Command.hold(.key(.named(.shift)))
+        #expect(cmds(await rig.hands.records) == [shift, shift, .click(at: ActionPoint(1, 1), button: .left, count: 1)])
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aHeldMouseButtonIsReleasedAndThePendingCommandDoesNotRun() async throws {
+        let rig = Rig(turns: [VM.turn(["hold mouse left", "move 50,50", "click 100,100", "done \"dropped\""]), VM.turn(["done \"redone\""])],
+                      roles: [.safety: [VM.reply("CONFIRM\nsends")]], context: sendButton)
+        let outcome = await whileRunning(rig) { loop in
+            _ = await waitForConfirmation(loop)
+            await loop.confirmPending(true, source: .userInterface)
+        }
+        #expect(outcome == .done(summary: "redone", verified: nil), "the turn ended; the model re-planned")
+        #expect(cmds(await rig.hands.records) == [.hold(.mouse(.left)), .move(to: ActionPoint(50, 50), speed: nil)], "the click did not run")
+        let second = try #require(await rig.actor.sent.dropFirst().first)
+        let receipt = try #require(second.receipts.first { $0.seq == 3 })
+        guard case .failed(let reason) = receipt.outcome else { Issue.record("expected a failed receipt, got \(receipt)"); return }
+        #expect(reason.contains("released"))
+        #expect(second.notes.contains { if case .text(let t) = $0 { t.contains("let go of") && t.contains("mouse left") } else { false } })
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aPauseOnAnErrorReleasesWhatIsHeld() async throws {
+        let rig = Rig(turns: [[.init(event: .actionText("hold shift\n"), afterMs: 700), .init(event: .actionText("done\n"), afterMs: 40_000)]])
+        let outcome = await rig.loop.run(task: "x")
+        #expect(outcome == .paused(.error("The model stopped sending for 30 s")))
+        #expect(await rig.hands.abortReasons.contains("run paused"), "shift is not left down while the user is in control")
+    }
+
     // MARK: - Prompt ids
 
     /// A double click on Allow: the second click, meant for the first prompt, must not

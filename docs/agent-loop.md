@@ -125,6 +125,23 @@ it with the prompt (`AgentUpdate.question(_:id:)`, `.confirmationNeeded(reason:i
 - Voice answers a question only (`VoiceTarget.answer`). An answer, by voice or with the
   confirmation's own id, never approves a confirmation.
 
+## Held input
+
+The loop tracks what the agent holds (`hold` that ran, not yet released).
+
+- Before any wait for the user (question or confirmation) it lets go of everything
+  (`abortAll`, "waiting for the user"): the user acts in the HUD meanwhile, and a held key
+  or button would change what their input does.
+- After the answer, held keys are pressed again (the same `hold` commands, through the
+  gate and the quiet period), so an approved click after `hold shift` is still a
+  shift-click. A held mouse button is not pressed again (letting it go may have dropped
+  what it dragged): the pending command does not run (receipt `failed: not run: what you
+  held was released while waiting for the user`), the turn ends, and the next turn has a
+  note saying what was let go. The same note goes out if a key cannot be pressed again.
+- An error pause (provider error, stall, turn limit) always releases everything; the end
+  of the task releases what is held. A takeover and a stop release it already.
+- A stalled turn ends after `stopGraceMs` even if the model never ends it.
+
 ## Voice (docs/ears.md)
 
 - **Barge-in.** `userStartedSpeaking()` works only while thinking or acting; a question

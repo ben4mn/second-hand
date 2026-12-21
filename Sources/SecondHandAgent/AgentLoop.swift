@@ -365,6 +365,9 @@ public actor AgentLoop {
     /// An interrupt that arrived while waiting for the user: the input that answers (in
     /// the HUD), or a takeover if the answer came another way (`userAnswered`).
     private var ignoredInterrupt: UserInterrupt.Kind?
+    /// What the agent holds now (`hold` ran and nothing let go of it), with the command
+    /// that pressed it, so it can be pressed again after a wait for the user.
+    private var heldInput: [HeldInput] = []
     /// The last answer given in the app's UI and when it was applied: an interrupt for
     /// input from before it that arrives within `answerInputGraceMs` belongs to it. Cleared
     /// once used (one latch gives one event).
@@ -503,7 +506,7 @@ public actor AgentLoop {
     /// a timed wait, a question), whether or not the models answer.
     public func stop() async {
         requestStop()
-        if turn == nil { await dependencies.executor.abortAll(reason: "stopped") } // a `hold` can outlive its turn
+        if turn == nil { await releaseEverything(reason: "stopped") } // a `hold` can outlive its turn
         await abortTurn(.stopped)
         handle(.stop)
         await cancelSpeculation()
@@ -523,7 +526,7 @@ public actor AgentLoop {
         if turn != nil {
             await abortTurn(.userInterrupt(.voice))
         } else {
-            await dependencies.executor.abortAll(reason: "user input") // a `hold` can outlive its turn
+            await releaseEverything(reason: "user input") // a `hold` can outlive its turn
         }
     }
 
@@ -748,7 +751,20 @@ public actor AgentLoop {
 
     // MARK: - Driving turns
 
+    /// Runs turns until the task ends or pauses. Nothing the agent held stays pressed
+    /// once the user is in control: an error pause always releases everything, the end of
+    /// the task releases what is held (a takeover or a stop has released it already).
     private func drive() async -> RunOutcome {
+        let outcome = await driveTurns()
+        switch outcome {
+        case .paused(.error): await releaseEverything(reason: "run paused")
+        case .done, .paused(.userInterrupt): if !heldInput.isEmpty { await releaseEverything(reason: "run ended") }
+        case .stopped, .blockedByReadiness: break
+        }
+        return outcome
+    }
+
+    private func driveTurns() async -> RunOutcome {
         while true {
             if stopRequested { return finishStopped() }
             if speech != nil, await takeSpeech() == .stop { return finishStopped() } // talked over between turns
@@ -781,6 +797,7 @@ public actor AgentLoop {
                 handle(.failed(message))
                 return .paused(.error(message))
             case .question(let q):
+                let held = await releaseHeldForWait()
                 let id = PromptID()
                 pendingPromptID = id
                 updateContinuation.yield(.question(q, id: id))
@@ -790,9 +807,13 @@ public actor AgentLoop {
                 case .answer(let a, _):
                     pendingNotes.append(.userAnswered(a))
                     handle(.userAnswered(a))
-                    // Input during the wait did not give this answer: the user took over, and
-                    // the next turn must not run.
-                    if let takeover { unhandledInterrupt = takeover }
+                    if let takeover {
+                        // Input during the wait did not give this answer: the user took over,
+                        // and the next turn must not run.
+                        unhandledInterrupt = takeover
+                    } else {
+                        _ = await restoreHeld(held)
+                    }
                 case .stop, .confirmed:
                     return finishStopped()
                 }
@@ -886,7 +907,7 @@ public actor AgentLoop {
             // The user took over between turns. Nothing was sent: keep the input for the resume.
             unhandledInterrupt = nil
             await channel.release()
-            await dependencies.executor.abortAll(reason: "user input")
+            await releaseEverything(reason: "user input")
             return TurnResult(end: .interrupted(kind))
         }
         let sendAt = clock.now()
@@ -957,9 +978,9 @@ public actor AgentLoop {
             }
         }
         watchdog.cancel()
-        // After a stop a silent model may never end its turn; the reader then ends when the
-        // session closes.
-        if finishedFlag.value || !stopRequested { await reader.value }
+        // After a stop or a stall a silent model may never end its turn; the reader then ends
+        // (and frees the session) when the session ends the turn or closes.
+        if finishedFlag.value || (!stopRequested && state.abort != .stalled) { await reader.value }
         turn = nil
         updateContinuation.yield(.turnFinished(number, usage))
 
@@ -1162,8 +1183,9 @@ public actor AgentLoop {
             await abortTurn(.blocked)
             return
         case .confirm(let reason):
-            guard await askUserToConfirm(reason, turn: t) else {
-                let r = Receipt(seq: c.seq, outcome: .blocked(reason: "declined by the user"), startedAt: clock.now(), finishedAt: clock.now())
+            let answer = await askUserToConfirm(reason, turn: t)
+            guard answer == .approved else {
+                let r = Receipt(seq: c.seq, outcome: answer.receiptOutcome(turn: t), startedAt: clock.now(), finishedAt: clock.now())
                 addReceipt(r, t)
                 await audit(c, verdict: verdict, context: context, receipt: r)
                 return
@@ -1187,6 +1209,7 @@ public actor AgentLoop {
         t.frameBeforeLastInput = dependencies.frames.latest()?.id ?? frameID
         if t.frameBeforeFirstInput == nil { t.frameBeforeFirstInput = t.frameBeforeLastInput }
         let receipt = await execute(c, mapper: mapper)
+        if receipt.outcome == .ok { noteHeld(c, mapper: mapper) }
         if !c.textAlreadyStreamed { await record(.commandToExecuted, from: parsedAt, to: receipt.finishedAt, seq: c.seq, turn: t.number) }
         addReceipt(receipt, t)
         await audit(c, verdict: verdict, context: context, receipt: receipt)
@@ -1252,8 +1275,8 @@ public actor AgentLoop {
             addReceipt(Receipt(seq: c.seq, outcome: .needsUser, startedAt: now, finishedAt: now), t)
             await abortTurn(.question)
         case .confirm(let reason, _):
-            let approved = await askUserToConfirm(reason, turn: t)
-            addReceipt(Receipt(seq: c.seq, outcome: approved ? .ok : .blocked(reason: "declined by the user"), startedAt: now, finishedAt: clock.now()), t)
+            let answer = await askUserToConfirm(reason, turn: t)
+            addReceipt(Receipt(seq: c.seq, outcome: answer == .approved ? .ok : answer.receiptOutcome(turn: t), startedAt: now, finishedAt: clock.now()), t)
         case .done(let summary):
             t.doneSummary = summary
             addReceipt(Receipt(seq: c.seq, outcome: .ok, startedAt: now, finishedAt: now), t)
@@ -1263,8 +1286,12 @@ public actor AgentLoop {
         await audit(c, verdict: nil, context: nil, receipt: t.receipts.last { $0.seq == c.seq })
     }
 
-    /// Blocks on the user's approval. A decline drops the rest of the turn.
-    private func askUserToConfirm(_ reason: String, turn t: TurnState) async -> Bool {
+    /// Blocks on the user's approval. A decline drops the rest of the turn. What the agent
+    /// holds is let go for the wait and pressed again after it; a held mouse button is not
+    /// (it may have dropped something), so the pending command does not run and the turn
+    /// ends with a note.
+    private func askUserToConfirm(_ reason: String, turn t: TurnState) async -> ConfirmAnswer {
+        let held = await releaseHeldForWait()
         let id = PromptID()
         pendingPromptID = id
         updateContinuation.yield(.confirmationNeeded(reason: reason, id: id))
@@ -1274,21 +1301,88 @@ public actor AgentLoop {
             // Input during the wait did not give this answer: the user took over.
             handle(.userConfirmed(approved: approved))
             await abortTurn(.userInterrupt(takeover))
-            return false
+            return .ended
         }
         switch reply {
         case .confirmed(true, _):
             handle(.userConfirmed(approved: true))
             t.approvedConfirmations += 1
-            return true
+            guard await restoreHeld(held) else {
+                await abortTurn(.holdReleased)
+                return .ended
+            }
+            return .approved
         case .confirmed(false, _):
             handle(.userConfirmed(approved: false))
             t.declined = true
+            _ = await restoreHeld(held)
             await abortTurn(.declined)
-            return false
+            return .declined
         case .stop, .answer:
             await abortTurn(.stopped)
+            return .ended
+        }
+    }
+
+    // MARK: - Held input
+
+    /// Lets go of everything the agent holds before a wait for the user (the user acts in
+    /// the HUD meanwhile, and a held key or button would change what their input does).
+    /// Returns what was held.
+    private func releaseHeldForWait() async -> [HeldInput] {
+        let held = heldInput
+        if !held.isEmpty { await releaseEverything(reason: "waiting for the user") }
+        return held
+    }
+
+    /// After the answer: presses held keys again, so the run continues as the model left
+    /// it. A held mouse button is not pressed again: letting it go may have dropped what it
+    /// dragged. Then, or if a key cannot be pressed again, the model is told what was let
+    /// go and nothing stays held. False in those cases.
+    private func restoreHeld(_ held: [HeldInput]) async -> Bool {
+        guard !held.isEmpty, !stopRequested else { return true }
+        if held.contains(where: \.isMouse) {
+            pendingNotes.append(.text(Self.letGoNote(held, problem: nil)))
             return false
+        }
+        for h in held {
+            let r = await execute(h.command, mapper: h.mapper)
+            await audit(h.command, verdict: nil, context: nil, receipt: r)
+            guard r.outcome == .ok else {
+                await releaseEverything(reason: "could not hold again")
+                pendingNotes.append(.text(Self.letGoNote(held, problem: "\(h.name) could not be pressed again (\(r.outcome.summary))")))
+                return false
+            }
+            heldInput.append(h)
+        }
+        return true
+    }
+
+    static func letGoNote(_ held: [HeldInput], problem: String?) -> String {
+        var note = "While Second Hand waited for the user it let go of what you held (\(held.map(\.name).joined(separator: ", ")))."
+        if let problem { note += " \(problem.prefix(1).uppercased() + problem.dropFirst())." }
+        return note + " Nothing is held now. Look at the screen again before you continue."
+    }
+
+    /// Releases every key and button and forgets what was held.
+    private func releaseEverything(reason: String) async {
+        await dependencies.executor.abortAll(reason: reason)
+        heldInput = []
+    }
+
+    /// Keeps `heldInput` in step with a command that ran.
+    private func noteHeld(_ c: ParsedCommand, mapper: CoordinateMapper) {
+        switch c.command {
+        case .hold(let target):
+            if !heldInput.contains(where: { $0.target == target }) { heldInput.append(HeldInput(target: target, command: c, mapper: mapper)) }
+        case .release(.all):
+            heldInput = []
+        case .release(.key(let k)):
+            heldInput.removeAll { $0.target == .key(k) }
+        case .release(.mouse(let b)):
+            heldInput.removeAll { $0.target == .mouse(b) }
+        default:
+            break
         }
     }
 
@@ -1505,7 +1599,7 @@ public actor AgentLoop {
         case .thinking, .acting:
             if i.kind == .doubleEscape { // a stop: also ends a check or a timed wait
                 requestStop()
-                if turn == nil { await dependencies.executor.abortAll(reason: "user input") }
+                if turn == nil { await releaseEverything(reason: "user input") }
             }
             if turn != nil { await abortTurn(.userInterrupt(i.kind)) } else if unhandledInterrupt != .doubleEscape { unhandledInterrupt = i.kind }
         default:
@@ -1522,7 +1616,8 @@ public actor AgentLoop {
             guard existing != reason, reason == .stopped || { if case .userInterrupt = reason { true } else { false } }() else { return }
         }
         t.abort = reason
-        if reason == .stopped || reason == .userInterrupt(.doubleEscape) {
+        if reason == .stopped || reason == .userInterrupt(.doubleEscape) || reason == .stalled {
+            // The turn ends after the grace even if the model never ends it.
             Task { [clock = dependencies.clock, ms = settings.stopGraceMs, items = t.items] in
                 try? await clock.agentSleep(ms: ms)
                 items.finish()
@@ -1530,7 +1625,7 @@ public actor AgentLoop {
         }
         switch reason {
         case .userInterrupt, .stopped:
-            await dependencies.executor.abortAll(reason: reason == .stopped ? "stopped" : "user input")
+            await releaseEverything(reason: reason == .stopped ? "stopped" : "user input")
         default:
             break
         }
@@ -1643,6 +1738,39 @@ public actor AgentLoop {
 
 // MARK: - Internal types
 
+/// A `hold` the agent has in effect.
+struct HeldInput: Sendable {
+    var target: HoldTarget
+    var command: ParsedCommand
+    var mapper: CoordinateMapper
+
+    var isMouse: Bool { if case .mouse = target { true } else { false } }
+    var name: String {
+        switch target {
+        case .mouse(let b): "mouse \(b.rawValue)"
+        case .key(.named(let n)): n.rawValue
+        case .key(.character(let c)): String(c)
+        }
+    }
+}
+
+/// How a wait for the user's approval ended.
+private enum ConfirmAnswer {
+    case approved, declined
+    /// Stopped, taken over, or the held input could not be restored: the turn has ended.
+    case ended
+
+    func receiptOutcome(turn t: TurnState) -> ReceiptOutcome {
+        switch self {
+        case .approved: .ok
+        case .declined: .blocked(reason: "declined by the user")
+        case .ended where t.abort == .holdReleased:
+            .failed(reason: "not run: what you held was released while waiting for the user")
+        case .ended: .interrupted
+        }
+    }
+}
+
 private enum UserReply: Sendable {
     case answer(String, AnswerSource)
     case confirmed(Bool, AnswerSource)
@@ -1664,6 +1792,8 @@ private final class TurnState {
         case stale, blocked, declined, question, stopped
         /// The actor's stream went quiet (`firstByteTimeoutMs`, `streamIdleTimeoutMs`).
         case stalled
+        /// What the agent held was let go while it waited for the user; the model re-plans.
+        case holdReleased
     }
 
     let number: Int

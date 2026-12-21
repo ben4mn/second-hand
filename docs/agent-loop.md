@@ -161,4 +161,7 @@ type SecondHandBench uses) and keeps the command and turn of every sample;
 `wait-change` timeout 3000 ms, settle quiet period 120 ms, max `wait` 10 s, stale
 radius 48 pt, JPEG quality 0.7, longest wait for a barged-in utterance to end
 (`maxSpeechWaitMs`) 30 s. No planner call before the first turn (`planFirst` false;
-`secondhand run --plan-first` turns it on).
+`secondhand run --plan-first` turns it on). Every `done` is checked by the watcher
+(`verifyDone` true). `verifyDoneOnlyWhenUnseen` (off; `--verify-done unseen`) skips the
+check when the turn that wrote `done` ran no input and the screen has not changed since
+the frame the actor saw; `--verify-done never` turns the check off.

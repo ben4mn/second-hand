@@ -50,6 +50,12 @@ public struct CLIRunner: Sendable {
         if let n = args.maxTurns { s.maxTurns = n }
         if args.classic { s.mode = .classic }
         s.planFirst = args.planFirst
+        switch args.verifyDone {
+        case .always?: s.verifyDone = true; s.verifyDoneOnlyWhenUnseen = false
+        case .unseen?: s.verifyDone = true; s.verifyDoneOnlyWhenUnseen = true
+        case .never?: s.verifyDone = false
+        case nil: break
+        }
         return s
     }
 

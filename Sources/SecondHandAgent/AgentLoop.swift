@@ -208,6 +208,10 @@ public struct AgentSettings: Hashable, Sendable {
     public var planFirst: Bool = false
     /// Ask the watcher to confirm `done` from a fresh frame.
     public var verifyDone: Bool = true
+    /// With `verifyDone`: skip the check when the turn that wrote `done` ran no input and
+    /// the screen has not changed since the frame the actor saw (it judged the current
+    /// screen itself). Off by default, so every `done` is checked.
+    public var verifyDoneOnlyWhenUnseen: Bool = false
     /// Times the watcher may reject `done` before the loop accepts it unverified.
     public var maxDoneRejections: Int = 2
     /// Let the safety model approve a flagged command without asking the user.
@@ -699,7 +703,7 @@ public actor AgentLoop {
                 }
                 continue
             case .done(let summary):
-                let verdict = await verifyDone(summary: summary)
+                let verdict = await verifyDone(summary: summary, turn: result)
                 if stopRequested { return finishStopped() }
                 if speech != nil {
                     // The user spoke as the task ended: their words continue it.
@@ -1163,8 +1167,8 @@ public actor AgentLoop {
     }
 
     /// Asks the watcher whether `done` is real, from a fresh frame.
-    private func verifyDone(summary: String) async -> (accepted: Bool, verified: Bool?, reason: String) {
-        guard settings.verifyDone, doneRejections < settings.maxDoneRejections else { return (true, nil, "") }
+    private func verifyDone(summary: String, turn r: TurnResult) async -> (accepted: Bool, verified: Bool?, reason: String) {
+        guard settings.verifyDone, doneRejections < settings.maxDoneRejections, !actorSawTheResult(r) else { return (true, nil, "") }
         updateContinuation.yield(.activity(.checkingResult))
         defer { updateContinuation.yield(.activity(nil)) }
         guard let frame = await encodeLatest(maxLongSide: caps(.watcher).maxImageLongSide) else { return (true, nil, "") }
@@ -1179,6 +1183,13 @@ public actor AgentLoop {
         if r.verdict == "YES" { return (true, true, r.reason) }
         doneRejections += 1
         return (false, false, r.reason.isEmpty ? "the screen does not show the result" : r.reason)
+    }
+
+    /// True when `verifyDoneOnlyWhenUnseen` lets the actor's own view stand: its turn ran
+    /// no input and the screen is still the one it was shown.
+    private func actorSawTheResult(_ r: TurnResult) -> Bool {
+        guard settings.verifyDoneOnlyWhenUnseen, r.inputExecuted == 0, let start = r.startFrame else { return false }
+        return !dependencies.frames.hasChanged(since: start, near: nil, radius: 0)
     }
 
     private func afterTurnChecks(_ r: TurnResult) async {

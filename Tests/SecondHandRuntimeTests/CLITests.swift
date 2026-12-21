@@ -49,6 +49,24 @@ import Testing
     #expect(CLIParser.usage.contains("--plan-first"))
 }
 
+@Test func verifyDoneMapsOntoTheTwoSettings() throws {
+    func settings(_ v: String?) throws -> AgentSettings {
+        var args = ["run", "x", "--setup", "s"]
+        if let v { args += ["--verify-done", v] }
+        guard case .run(let r) = try CLIParser.parse(args) else { throw CLIUsageError("expected run") }
+        return CLIRunner.agentSettings(r)
+    }
+    let byDefault = try settings(nil)
+    #expect(byDefault.verifyDone && !byDefault.verifyDoneOnlyWhenUnseen, "the default does not change")
+    let always = try settings("always")
+    #expect(always.verifyDone && !always.verifyDoneOnlyWhenUnseen)
+    let unseen = try settings("unseen")
+    #expect(unseen.verifyDone && unseen.verifyDoneOnlyWhenUnseen)
+    #expect(try !settings("never").verifyDone)
+    #expect(throws: CLIUsageError.self) { try CLIParser.parse(["run", "x", "--setup", "s", "--verify-done", "sometimes"]) }
+    #expect(CLIParser.usage.contains("--verify-done always|unseen|never"))
+}
+
 @Test func autoDenyConfirmsOverridesATerminal() throws {
     guard case .run(let r) = try CLIParser.parse(["run", "x", "--setup", "s", "--auto-deny-confirms"]) else { Issue.record("expected run"); return }
     #expect(r.onConfirm == .deny)

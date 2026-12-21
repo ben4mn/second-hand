@@ -329,6 +329,46 @@ struct AgentLoopTests {
         #expect(asked.userText?.contains("Task: save a note") == true)
     }
 
+    private var checkOnlyWhenUnseen: AgentSettings {
+        var s = AgentSettings.testing
+        s.verifyDone = true
+        s.verifyDoneOnlyWhenUnseen = true
+        return s
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func unseenOnlySkipsTheDoneCheckWhenTheTurnRanNoInput() async throws {
+        let rig = Rig(turns: [VM.turn(["say \"It is already open\"", "done \"open\""])], roles: [.watcher: [VM.reply("YES\nopen")]],
+                      settings: checkOnlyWhenUnseen)
+        #expect(await rig.loop.run(task: "x") == .done(summary: "open", verified: nil))
+        #expect(await rig.role(.watcher)?.sent.isEmpty == true, "the actor saw the screen it judged")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func unseenOnlyStillChecksAfterInput() async throws {
+        let rig = Rig(turns: [VM.turn(["click 10,10", "done \"clicked\""])], roles: [.watcher: [VM.reply("YES\nclicked")]],
+                      settings: checkOnlyWhenUnseen)
+        #expect(await rig.loop.run(task: "x") == .done(summary: "clicked", verified: true))
+        #expect(await rig.role(.watcher)?.sent.count == 1)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func unseenOnlyStillChecksWhenTheScreenChangedDuringTheTurn() async throws {
+        let rig = Rig(turns: [VM.turn(["done \"loaded\""])], roles: [.watcher: [VM.reply("YES\nloaded")]], settings: checkOnlyWhenUnseen,
+                      configure: { _, screen in screen.onEncode = { n in if n == 1 { screen.changeNow() } } })
+        #expect(await rig.loop.run(task: "x") == .done(summary: "loaded", verified: true))
+        #expect(await rig.role(.watcher)?.sent.count == 1, "the screen moved after the frame the actor saw")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func theDoneCheckRunsByDefaultEvenWithoutInput() async throws {
+        #expect(AgentSettings().verifyDone && !AgentSettings().verifyDoneOnlyWhenUnseen)
+        var s = AgentSettings.testing
+        s.verifyDone = true
+        let rig = Rig(turns: [VM.turn(["done \"open\""])], roles: [.watcher: [VM.reply("YES\nopen")]], settings: s)
+        #expect(await rig.loop.run(task: "x") == .done(summary: "open", verified: true))
+    }
+
     /// A slow local watcher timed out and an unfinished task was reported as plainly done.
     @Test(.timeLimit(.minutes(1)))
     func watcherTimeoutLeavesDoneUnverifiedAndWarns() async throws {

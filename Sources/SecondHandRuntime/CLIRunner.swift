@@ -31,14 +31,18 @@ public struct CLIRunner: Sendable {
     }
 
     /// The real components for `args` (keys from the environment, then the Keychain).
-    public func liveConfiguration(baseURL: String?, audit: String?, showOverlay: Bool) -> LiveConfiguration {
+    /// `setup`: the `--setup` value, whose preset may carry its own server address.
+    public func liveConfiguration(baseURL: String?, audit: String?, showOverlay: Bool, setup: String? = nil) -> LiveConfiguration {
         LiveConfiguration(catalog: catalog, keys: ChainedKeyResolver.environmentThenKeychain(environment: environment),
-                          compatibleBaseURL: compatibleBaseURL(baseURL), auditLocation: audit.map(Self.fileURL),
+                          compatibleBaseURL: try? compatibleServer(flag: baseURL, setup: setup).get().url, auditLocation: audit.map(Self.fileURL),
                           showOverlay: showOverlay)
     }
 
-    func compatibleBaseURL(_ flag: String?) -> URL? {
-        (flag ?? environment["SH_OPENAI_COMPAT_BASE_URL"]).flatMap(URL.init(string:))
+    /// The OpenAI-compatible server, highest first: `--base-url`, `SH_OPENAI_COMPAT_BASE_URL`,
+    /// the setup's own address, the local default.
+    public func compatibleServer(flag: String?, setup: String?) -> Result<ServerAddress, ServerAddressError> {
+        ServerAddress.resolve(flag: flag, environment: environment["SH_OPENAI_COMPAT_BASE_URL"],
+                              setup: setup.flatMap { SetupResolver.serverAddress(for: $0, catalog: catalog) })
     }
 
     static func fileURL(_ path: String) -> URL {
@@ -70,6 +74,11 @@ public struct CLIRunner: Sendable {
             resolved = try SetupResolver.resolve(args.setup, catalog: catalog)
         } catch {
             log("secondhand: \(Session.message(error))")
+            return CLIParser.usageExitCode
+        }
+        if resolved.setup.distinctChoices.contains(where: { $0.provider == .openAICompatible }),
+           case .failure(let e) = compatibleServer(flag: args.baseURL, setup: args.setup) {
+            log("secondhand: \(e.message)") // never another server in its place
             return CLIParser.usageExitCode
         }
         let session = Session(setup: resolved.setup, catalog: catalog, environment: env,
@@ -213,7 +222,12 @@ public struct CLIRunner: Sendable {
         var readiness = AgentReadiness.evaluate(resolved.setup, catalog: catalog)
         var measured: ReadinessCheckResult?
         if args.measure {
-            let cfg = liveConfiguration(baseURL: args.baseURL, audit: nil, showOverlay: false)
+            if resolved.setup.distinctChoices.contains(where: { $0.provider == .openAICompatible }),
+               case .failure(let e) = compatibleServer(flag: args.baseURL, setup: args.setup) {
+                log("secondhand: \(e.message)")
+                return CLIParser.usageExitCode
+            }
+            let cfg = liveConfiguration(baseURL: args.baseURL, audit: nil, showOverlay: false, setup: args.setup)
             do {
                 let report = try await SetupChecker(catalog: catalog, factory: cfg.sessionFactory).run(resolved.setup)
                 readiness = report.readiness

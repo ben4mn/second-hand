@@ -107,6 +107,9 @@ public enum CLIParser {
     Keys come from ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY and
     SH_OPENAI_COMPAT_API_KEY, or else the Keychain (the app's Settings).
 
+    The OpenAI-compatible server: --base-url, else SH_OPENAI_COMPAT_BASE_URL, else the
+    setup's own baseURL, else http://localhost:11434/v1.
+
     Confirmations are asked on the terminal when there is one and denied when not;
     --auto-deny-confirms (same as --on-confirm deny) denies them without asking.
 

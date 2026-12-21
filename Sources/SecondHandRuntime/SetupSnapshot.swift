@@ -18,6 +18,11 @@ public struct SetupSnapshot: Hashable, Sendable {
     public let presetDetail: PresetDetail?
     /// The model that sees the screen and acts.
     public let actorName: String
+    /// The OpenAI-compatible server the setup talks to, nil when it uses none or its
+    /// address is not valid (`serverProblem`).
+    public let server: ServerAddress?
+    /// Why a run cannot start: the server address is not valid.
+    public let serverProblem: String?
 
     public init(settings: AppSettings, catalog: ModelCatalog) {
         let setup = settings.setup(catalog: catalog)
@@ -31,9 +36,18 @@ public struct SetupSnapshot: Hashable, Sendable {
         providersNeedingKeys = settings.providersNeedingKeys(catalog: catalog)
         let presetName = preset?.name ?? "Custom"
         name = settings.roleOverrides.isEmpty ? presetName : "\(presetName) (custom)"
-        screenLine = ScreenDestination.line(for: setup, compatibleBaseURL: settings.compatibleBaseURL,
+        let usesCompatible = setup.distinctChoices.contains { $0.provider == .openAICompatible }
+        usesCompatibleProvider = usesCompatible
+        switch settings.compatibleServer(catalog: catalog) {
+        case .success(let s):
+            server = usesCompatible ? s : nil
+            serverProblem = nil
+        case .failure(let e):
+            server = nil
+            serverProblem = usesCompatible ? e.message : nil
+        }
+        screenLine = ScreenDestination.line(for: setup, compatibleBaseURL: server?.url.absoluteString ?? settings.compatibleBaseURL,
                                             planWhileTalking: settings.voice.planWhileTalking)
-        usesCompatibleProvider = setup.distinctChoices.contains { $0.provider == .openAICompatible }
         presetDetail = PresetDetail(presetID: preset?.id, catalog: catalog)
         actorName = catalog.model(setup.actor)?.displayName ?? setup.actor.modelID
     }
@@ -42,11 +56,11 @@ public struct SetupSnapshot: Hashable, Sendable {
     public var needsServerURL: Bool { usesCompatibleProvider }
 
     /// True if going from `old` to `new` changes anything the snapshot reads: the preset,
-    /// role overrides, the OpenAI-compatible server, the measured checks, or "Plan while
-    /// I talk" (the screen line).
+    /// role overrides, the OpenAI-compatible server, the measured checks, "Plan while
+    /// I talk" (the screen line), or a key command (which keys are missing).
     public static func isAffected(from old: AppSettings, to new: AppSettings) -> Bool {
         old.presetID != new.presetID || old.roleOverrides != new.roleOverrides
             || old.compatibleBaseURL != new.compatibleBaseURL || old.measuredChecks != new.measuredChecks
-            || old.voice.planWhileTalking != new.voice.planWhileTalking
+            || old.voice.planWhileTalking != new.voice.planWhileTalking || old.keyCommands != new.keyCommands
     }
 }

@@ -56,6 +56,17 @@ public enum SetupResolver {
         throw RuntimeError("Unknown setup \"\(value)\". Use a preset (\(ids)) or a path to a setup .json file.")
     }
 
+    /// The server address the `--setup` value carries: a catalog preset's `baseURL`, or
+    /// that of a preset in a setup file. Nil for a bare `ModelSetup` or none set.
+    public static func serverAddress(for value: String, catalog: ModelCatalog, fileManager: FileManager = .default) -> String? {
+        let key = slug(value)
+        if let p = catalog.presets.first(where: { slug($0.id) == key || slug($0.name) == key }) { return p.baseURL }
+        let path = (value as NSString).expandingTildeInPath
+        guard let data = fileManager.contents(atPath: path) else { return nil }
+        if (try? JSONDecoder().decode(ModelSetup.self, from: data)) != nil { return nil }
+        return (try? JSONDecoder().decode(CatalogPreset.self, from: data))?.baseURL
+    }
+
     /// A setup file is a `ModelSetup` (`{"actor": {...}, "watcher": {...}}`) or a
     /// preset (`{"id": ..., "setup": {...}}`).
     public static func decode(_ data: Data) throws -> ModelSetup {

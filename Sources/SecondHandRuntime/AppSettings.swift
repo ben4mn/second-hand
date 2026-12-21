@@ -75,12 +75,17 @@ public struct AppSettings: Codable, Hashable, Sendable {
     /// "Plan before acting": the planner writes a plan before the first action and the
     /// actor waits for it (`AgentSettings.planFirst`). Setups without a planner ignore it.
     public var planFirst: Bool
+    /// "Key from a command": a command line per server host (`ServerAddress.hostKey`)
+    /// whose output is the OpenAI-compatible key for that host. Only the app's own UI
+    /// sets these: never a catalog file, a preset, a model, the screen or the
+    /// environment. A command is only ever run for its own host.
+    public var keyCommands: [String: String]
 
     public init(presetID: String = "anthropic-fast", roleOverrides: [String: ModelChoice] = [:],
                 compatibleBaseURL: String = RuntimeCatalog.localBaseURL.absoluteString, hotkey: HotkeySpec = .default,
                 cursorSpeed: MoveSpeed = .fast, blockedApps: [String] = [], auditDirectory: String? = nil,
                 showOverlay: Bool = true, measuredChecks: [ReadinessCheckResult] = [], onboardingDone: Bool = false,
-                voice: VoiceSettings = VoiceSettings(), planFirst: Bool = false) {
+                voice: VoiceSettings = VoiceSettings(), planFirst: Bool = false, keyCommands: [String: String] = [:]) {
         self.presetID = presetID
         self.roleOverrides = roleOverrides
         self.compatibleBaseURL = compatibleBaseURL
@@ -93,11 +98,12 @@ public struct AppSettings: Codable, Hashable, Sendable {
         self.onboardingDone = onboardingDone
         self.voice = voice
         self.planFirst = planFirst
+        self.keyCommands = keyCommands
     }
 
     private enum CodingKeys: String, CodingKey {
         case presetID, roleOverrides, compatibleBaseURL, hotkey, cursorSpeed, blockedApps, auditDirectory, showOverlay, measuredChecks, onboardingDone
-        case voice, planFirst
+        case voice, planFirst, keyCommands
     }
 
     /// Missing fields take their defaults, so older settings keep loading.
@@ -116,6 +122,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         onboardingDone = try c.decodeIfPresent(Bool.self, forKey: .onboardingDone) ?? d.onboardingDone
         voice = (try? c.decodeIfPresent(VoiceSettings.self, forKey: .voice)) ?? d.voice
         planFirst = (try? c.decodeIfPresent(Bool.self, forKey: .planFirst)) ?? d.planFirst
+        keyCommands = (try? c.decodeIfPresent([String: String].self, forKey: .keyCommands)) ?? d.keyCommands
     }
 
     // MARK: Setup
@@ -172,14 +179,44 @@ public struct AppSettings: Codable, Hashable, Sendable {
         return SetupGrader.grade(s, catalog: catalog, measured: measured(for: s))
     }
 
-    /// Providers the current setup needs keys for (local servers need none).
+    /// Providers the current setup needs keys for. A server on this Mac needs none: the
+    /// rule reads the address the setup really uses (`compatibleServer`).
     public func providersNeedingKeys(catalog: ModelCatalog) -> [ProviderKind] {
         var out: [ProviderKind] = []
         for c in setup(catalog: catalog).distinctChoices where !out.contains(c.provider) {
-            if c.provider == .openAICompatible, let url = URL(string: compatibleBaseURL), OpenAICompatibleOptions.isLocal(url) { continue }
+            if c.provider == .openAICompatible, case .success(let server) = compatibleServer(catalog: catalog), !server.needsKey { continue }
             out.append(c.provider)
         }
         return out
+    }
+
+    /// The OpenAI-compatible server this setup talks to: its own address (a preset's
+    /// `baseURL`), else the address in Settings, else the local default.
+    public func compatibleServer(catalog: ModelCatalog) -> Result<ServerAddress, ServerAddressError> {
+        ServerAddress.resolve(setup: preset(catalog: catalog)?.baseURL, settings: compatibleBaseURL)
+    }
+
+    /// The command saved for `host`, if any.
+    public func keyCommand(forHost host: String) -> String? {
+        let c = keyCommands[host.lowercased()]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return c.isEmpty ? nil : c
+    }
+
+    /// Saves (or, with nil or blank text, removes) the command for `host`.
+    public mutating func setKeyCommand(_ command: String?, forHost host: String) {
+        let key = host.lowercased()
+        let c = command?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if c.isEmpty { keyCommands[key] = nil } else { keyCommands[key] = c }
+    }
+
+    /// The key command in force for this setup: one saved for exactly the host its
+    /// OpenAI-compatible models talk to, when that server needs a key. Nil otherwise (a
+    /// command saved for another host is never run here).
+    public func activeKeyCommand(catalog: ModelCatalog) -> (command: String, host: String)? {
+        guard setup(catalog: catalog).distinctChoices.contains(where: { $0.provider == .openAICompatible }),
+              case .success(let server) = compatibleServer(catalog: catalog), server.needsKey,
+              let command = keyCommand(forHost: server.hostKey) else { return nil }
+        return (command, server.hostKey)
     }
 
     /// The agent's settings for a run of `setup`: "Plan before acting" only when the
@@ -197,7 +234,9 @@ public struct AppSettings: Codable, Hashable, Sendable {
     }
 
     public func liveConfiguration(catalog: ModelCatalog, keys: any APIKeyResolver = KeychainKeyResolver()) -> LiveConfiguration {
-        LiveConfiguration(catalog: catalog, keys: keys, compatibleBaseURL: URL(string: compatibleBaseURL),
+        // The address the setup really uses (a run with an invalid one is refused before it starts).
+        let server = try? compatibleServer(catalog: catalog).get()
+        return LiveConfiguration(catalog: catalog, keys: keys, compatibleBaseURL: server?.url,
                           cursorSpeed: cursorSpeed,
                           blockedBundleIDs: Set(blockedApps.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }),
                           auditLocation: auditURL, showOverlay: showOverlay)

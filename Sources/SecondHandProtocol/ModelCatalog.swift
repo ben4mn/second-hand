@@ -117,9 +117,15 @@ public struct CatalogPreset: Hashable, Sendable, Codable, Identifiable {
     public var weak: Bool?
     /// Optional end-to-end evidence; see `TaskResults`.
     public var taskResults: TaskResults?
+    /// The server this preset's OpenAI-compatible models talk to (`http` or `https`, with
+    /// a host), e.g. `https://gateway.example.com/v1`. Bundled presets leave it unset; a
+    /// preset in the user's override file may set it. When set it is used instead of the
+    /// app's global server address (a `--base-url` flag or the environment variable still
+    /// win in the CLI). A preset never carries a key or a key command.
+    public var baseURL: String?
 
     public init(id: String, name: String, summary: String, setup: ModelSetup, warning: String? = nil, weak: Bool? = nil,
-                taskResults: TaskResults? = nil) {
+                taskResults: TaskResults? = nil, baseURL: String? = nil) {
         self.id = id
         self.name = name
         self.summary = summary
@@ -127,6 +133,7 @@ public struct CatalogPreset: Hashable, Sendable, Codable, Identifiable {
         self.warning = warning
         self.weak = weak
         self.taskResults = taskResults
+        self.baseURL = baseURL
     }
 }
 

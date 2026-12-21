@@ -117,10 +117,12 @@ longer.
 The executor reports user input. The loop aborts the turn, interrupts the model,
 releases everything held (`abortAll`) and pauses; `resume(note:)` continues with an
 `userInterrupted` note. Escape twice stops the task, also while waiting for a
-confirmation or an answer. Other input while the loop waits for the user is how the user
-answers (the HUD's Allow, Deny or answer field), so it does not pause the task: the
-answer clears the latch it left in Hands and the next command waits out the normal quiet
-period. Input after the answer is a takeover again.
+confirmation or an answer. While the loop waits for the user Hands keeps watching. An
+answer given with the mouse or keyboard in the app's own UI (the HUD's Allow, Deny or
+answer field, or the CLI's terminal) clears the latch that input left, without stopping
+the watch, and the next command waits out the normal quiet period. A spoken or
+programmatic answer excuses nothing: input during the wait pauses the task. Input after
+any answer is a takeover, also before the next command starts.
 
 ### Readiness gate
 

@@ -141,11 +141,14 @@ public struct AgentDependencies: Sendable {
     public var roles: [ModelRole: any ModelSession]
     /// Where every command and receipt is recorded.
     public var audit: (any AuditSink)?
+    /// Hands' interrupt latch, for an executor that has one (the runtime wires
+    /// `InputExecutor`). Nil: the executor has no latch to keep watching or clear.
+    public var latch: InterruptLatch?
 
     public init(frames: any FrameSource, executor: any ActionExecutor, overlay: any OverlayRenderer,
                 model: any ModelSession, safety: any SafetyPolicy,
                 context: (any ActionContextProvider)? = nil, clock: any TimeSource = SystemTimeSource(),
-                roles: [ModelRole: any ModelSession] = [:], audit: (any AuditSink)? = nil) {
+                roles: [ModelRole: any ModelSession] = [:], audit: (any AuditSink)? = nil, latch: InterruptLatch? = nil) {
         self.frames = frames
         self.executor = executor
         self.overlay = overlay
@@ -155,12 +158,39 @@ public struct AgentDependencies: Sendable {
         self.clock = clock
         self.roles = roles
         self.audit = audit
+        self.latch = latch
     }
 
     /// The session for `role`: its own, or the actor's.
     public func session(for role: ModelRole) -> any ModelSession {
         role == .actor ? model : (roles[role] ?? model)
     }
+}
+
+/// Hands' interrupt latch while the loop waits for the user. `ActionExecutor.abortAll`
+/// would also stop Hands watching, so the user's input after an answer would not count
+/// as a takeover; these never do that.
+public struct InterruptLatch: Sendable {
+    /// Real input from now on latches and is reported, even before the next command.
+    public var watch: @Sendable () async -> Void
+    /// Clears the latch the answering input left and keeps watching. Releases nothing.
+    public var clear: @Sendable () async -> Void
+
+    public init(watch: @escaping @Sendable () async -> Void, clear: @escaping @Sendable () async -> Void) {
+        self.watch = watch
+        self.clear = clear
+    }
+}
+
+/// How the user gave an answer. Only the first kind excuses mouse and keyboard input.
+public enum AnswerSource: String, Hashable, Sendable {
+    /// With the mouse or keyboard in the app's own UI (the HUD) or at its terminal. Hands
+    /// saw that input: it gave the answer and is not a takeover.
+    case userInterface
+    /// Spoken. Mouse or keyboard input while the user talked did not give the answer.
+    case voice
+    /// By code or a policy (CLI `--on-confirm`, tests). No input gave the answer.
+    case programmatic
 }
 
 /// How the loop paces itself.
@@ -245,6 +275,9 @@ public struct AgentSettings: Hashable, Sendable {
     /// After the user starts talking over the agent, the longest wait for the utterance
     /// to end. Then the task carries on as if only noise was heard.
     public var maxSpeechWaitMs: Int = 30_000
+    /// After an answer given in the app's UI, how long an interrupt for input from before
+    /// the answer may take to arrive and still be put down to the answer.
+    public var answerInputGraceMs: Int = 500
     /// Identifies this run in the audit log.
     public var sessionID: String = UUID().uuidString
 
@@ -329,17 +362,13 @@ public actor AgentLoop {
     private var lastInterruptKind: UserInterrupt.Kind?
     /// An interrupt that arrived between turns: the next turn must not run.
     private var unhandledInterrupt: UserInterrupt.Kind?
-    /// An interrupt ignored while waiting for the user (they may be clicking the prompt).
-    /// Answering clears the executor's latch it left (`userAnswered`).
+    /// An interrupt that arrived while waiting for the user: the input that answers (in
+    /// the HUD), or a takeover if the answer came another way (`userAnswered`).
     private var ignoredInterrupt: UserInterrupt.Kind?
-    /// When the user last answered a question or confirmation, and how many interrupt
-    /// events had arrived by then. Input from before that moment gave the answer. Cleared
-    /// once the late event of that input has been handled: one latch gives one event.
-    private var lastAnswer: (at: MonotonicInstant, interrupts: Int)?
-    /// The newest interrupt event.
-    private var lastInterrupt: UserInterrupt?
-    /// True while a command is inside `executor.execute`.
-    private var executing = false
+    /// The last answer given in the app's UI and when it was applied: an interrupt for
+    /// input from before it that arrives within `answerInputGraceMs` belongs to it. Cleared
+    /// once used (one latch gives one event).
+    private var lastUIAnswerAt: MonotonicInstant?
     /// Interrupt events received so far.
     private var interruptCount = 0
     /// Commands waiting for the interrupt event that goes with an `.interrupted` receipt.
@@ -407,7 +436,7 @@ public actor AgentLoop {
         startInterruptMonitor()
         unhandledInterrupt = nil
         ignoredInterrupt = nil
-        lastAnswer = nil
+        lastUIAnswerAt = nil
         self.task = task
         turnNumber = 0
         pendingUserText = task
@@ -439,31 +468,35 @@ public actor AgentLoop {
     }
 
     /// Answers the question `id`. Ignored unless that question is the one pending.
-    public func answer(id: PromptID, text: String) {
+    /// `source`: how the user gave it; only `.userInterface` excuses the mouse and
+    /// keyboard input that came during the wait.
+    public func answer(id: PromptID, text: String, source: AnswerSource = .programmatic) {
         guard case .waitingForUser(.question) = state, pendingPromptID == id else { return }
-        resolveWait(.answer(text))
+        resolveWait(.answer(text, source))
     }
 
     /// Approves or declines the confirmation `id`. Ignored unless that confirmation is the
     /// one pending: an answer meant for an earlier prompt never approves a later one.
-    public func confirm(id: PromptID, approved: Bool) {
+    /// `source` as for `answer(id:text:source:)`.
+    public func confirm(id: PromptID, approved: Bool, source: AnswerSource = .programmatic) {
         guard case .waitingForUser(.confirmation) = state, pendingPromptID == id else { return }
-        resolveWait(.confirmed(approved))
+        resolveWait(.confirmed(approved, source))
     }
 
-    /// Answers whatever question is pending.
-    @available(*, deprecated, message: "Pass the prompt's id: answer(id:text:)")
+    /// Answers whatever question is pending. Voice answers this way, so the answer counts
+    /// as spoken (`.voice`): input during the wait is a takeover.
+    @available(*, deprecated, message: "Pass the prompt's id: answer(id:text:source:)")
     public func answer(_ text: String) {
         guard case .waitingForUser(.question) = state else { return }
-        resolveWait(.answer(text))
+        resolveWait(.answer(text, .voice))
     }
 
     /// Approves or declines whatever confirmation is pending, even one that replaced the
-    /// prompt the user saw.
-    @available(*, deprecated, message: "Pass the prompt's id: confirm(id:approved:)")
+    /// prompt the user saw. Counts as given in the app's UI (the HUD's Allow and Deny).
+    @available(*, deprecated, message: "Pass the prompt's id: confirm(id:approved:source:)")
     public func confirm(_ approved: Bool) {
         guard case .waitingForUser(.confirmation) = state else { return }
-        resolveWait(.confirmed(approved))
+        resolveWait(.confirmed(approved, .userInterface))
     }
 
     /// Stops the task: aborts input, interrupts the model, ends any wait (a role call,
@@ -752,10 +785,14 @@ public actor AgentLoop {
                 pendingPromptID = id
                 updateContinuation.yield(.question(q, id: id))
                 handle(.needsUser(.question(q)))
-                switch await waitForUser() {
-                case .answer(let a):
+                let (reply, takeover) = await waitForUser()
+                switch reply {
+                case .answer(let a, _):
                     pendingNotes.append(.userAnswered(a))
                     handle(.userAnswered(a))
+                    // Input during the wait did not give this answer: the user took over, and
+                    // the next turn must not run.
+                    if let takeover { unhandledInterrupt = takeover }
                 case .stop, .confirmed:
                     return finishStopped()
                 }
@@ -1149,14 +1186,7 @@ public actor AgentLoop {
         if t.abort != nil || stopRequested { return } // stopped or interrupted while drawing
         t.frameBeforeLastInput = dependencies.frames.latest()?.id ?? frameID
         if t.frameBeforeFirstInput == nil { t.frameBeforeFirstInput = t.frameBeforeLastInput }
-        var receipt = await execute(c, mapper: mapper)
-        if receipt.outcome == .interrupted, t.abort == nil, !t.retriedAfterAnswer, await refusedBecauseOfTheAnswer(turn: t) {
-            // The executor was still latched by the input that answered the prompt, so it
-            // posted nothing. Clear the latch and run the command again (after the quiet period).
-            t.retriedAfterAnswer = true
-            await dependencies.executor.abortAll(reason: "user answered")
-            if t.abort == nil, !stopRequested { receipt = await execute(c, mapper: mapper) }
-        }
+        let receipt = await execute(c, mapper: mapper)
         if !c.textAlreadyStreamed { await record(.commandToExecuted, from: parsedAt, to: receipt.finishedAt, seq: c.seq, turn: t.number) }
         addReceipt(receipt, t)
         await audit(c, verdict: verdict, context: context, receipt: receipt)
@@ -1180,26 +1210,7 @@ public actor AgentLoop {
             requestedAt = nil
             await record(.firstAction, from: requested, to: clock.now(), turn: turnNumber)
         }
-        executing = true
-        defer { executing = false }
         return await dependencies.executor.execute(c, mapper: mapper)
-    }
-
-    /// After an answer, the first command can come back `.interrupted` because of the
-    /// input that gave the answer, before its interrupt event has arrived. Waits (bounded,
-    /// as for any `.interrupted` receipt) for that event; true if it belongs to the answer.
-    private func refusedBecauseOfTheAnswer(turn t: TurnState) async -> Bool {
-        guard let answer = lastAnswer else { return false }
-        if interruptCount == answer.interrupts { await waitForInterruptEvent(after: answer.interrupts) }
-        // Any input after the answer is a takeover and has aborted the turn by now.
-        guard t.abort == nil, interruptCount > answer.interrupts, let last = lastInterrupt, Self.gaveTheAnswer(last, answer.at) else { return false }
-        lastAnswer = nil // used: a later refusal is never put down to this answer
-        return true
-    }
-
-    /// True for mouse or keyboard input from before (or at) the answer.
-    private static func gaveTheAnswer(_ i: UserInterrupt, _ answeredAt: MonotonicInstant) -> Bool {
-        (i.kind == .mouse || i.kind == .keyboard) && i.at <= answeredAt
     }
 
     private func runTiming(_ c: ParsedCommand, turn t: TurnState) async {
@@ -1258,12 +1269,19 @@ public actor AgentLoop {
         pendingPromptID = id
         updateContinuation.yield(.confirmationNeeded(reason: reason, id: id))
         handle(.needsUser(.confirmation(reason)))
-        switch await waitForUser() {
-        case .confirmed(true):
+        let (reply, takeover) = await waitForUser()
+        if let takeover, case .confirmed(let approved, _) = reply {
+            // Input during the wait did not give this answer: the user took over.
+            handle(.userConfirmed(approved: approved))
+            await abortTurn(.userInterrupt(takeover))
+            return false
+        }
+        switch reply {
+        case .confirmed(true, _):
             handle(.userConfirmed(approved: true))
             t.approvedConfirmations += 1
             return true
-        case .confirmed(false):
+        case .confirmed(false, _):
             handle(.userConfirmed(approved: false))
             t.declined = true
             await abortTurn(.declined)
@@ -1468,17 +1486,13 @@ public actor AgentLoop {
 
     private func userInterrupted(_ i: UserInterrupt) async {
         lastInterruptKind = i.kind
-        lastInterrupt = i
         interruptCount += 1
         defer { wakeInterruptWaiters() }
-        if state.isActive, let answer = lastAnswer, Self.gaveTheAnswer(i, answer.at) {
-            // Input from before the answer, delivered after it: the click or key that gave the
-            // answer, not a takeover. Clear the latch it left, unless a command is in Hands:
-            // that one comes back interrupted and runs again (`refusedBecauseOfTheAnswer`).
-            if !executing {
-                lastAnswer = nil
-                await dependencies.executor.abortAll(reason: "user answered")
-            }
+        if state.isActive, i.kind == .mouse || i.kind == .keyboard, let answeredAt = lastUIAnswerAt, i.at <= answeredAt,
+           clock.now().nanoseconds <= answeredAt.nanoseconds &+ UInt64(max(0, settings.answerInputGraceMs)) * 1_000_000 {
+            // The click or key that answered in the app's UI, delivered after the answer: its
+            // latch was cleared with the answer. Anything else is a takeover.
+            lastUIAnswerAt = nil
             return
         }
         switch state {
@@ -1523,12 +1537,16 @@ public actor AgentLoop {
         if !t.modelFinished.value { await dependencies.model.interrupt() }
     }
 
-    private func waitForUser() async -> UserReply {
+    /// Waits for the user's answer. Hands keeps watching throughout: the answer, or a
+    /// takeover (input during the wait that did not give the answer), comes back with it.
+    private func waitForUser() async -> (UserReply, takeover: UserInterrupt.Kind?) {
         if stopRequested || Task.isCancelled || unhandledInterrupt == .doubleEscape {
             pendingPromptID = nil
-            return .stop
+            return (.stop, nil)
         }
         unhandledInterrupt = nil // the loop is already waiting for the user
+        ignoredInterrupt = nil
+        await dependencies.latch?.watch() // input during the wait is noticed, even before any command ran
         // A cancelled run (the caller went away) stops instead of waiting forever.
         let reply = await withTaskCancellationHandler {
             await withCheckedContinuation { userWait = $0 }
@@ -1536,20 +1554,27 @@ public actor AgentLoop {
             Task { await self.resolveWait(.stop) }
         }
         pendingPromptID = nil // answered or stopped: no id answers anything now
-        if case .stop = reply { return reply }
-        await userAnswered()
-        return reply
+        switch reply {
+        case .stop: return (reply, nil)
+        case .answer(_, let source), .confirmed(_, let source): return (reply, await userAnswered(source))
+        }
     }
 
-    /// The user answered, most likely with the mouse or keyboard in the HUD. Hands saw that
-    /// input and, once the agent had acted, latched as if the user took over. It did not:
-    /// clear the latch, so the next command only waits out the normal quiet period. The
-    /// latch already released whatever Hands held.
-    private func userAnswered() async {
-        lastAnswer = (clock.now(), interruptCount)
-        guard ignoredInterrupt != nil else { return }
+    /// The user answered. With the mouse or keyboard in the app's UI, Hands saw that input
+    /// (the event tap sees it before the app does) and latched: clear the latch and keep
+    /// watching, so input after the answer is a takeover. Spoken or programmatic: no input
+    /// gave the answer, so input during the wait is a takeover, returned here. The latch
+    /// stays, and the next command is refused until the loop has paused.
+    private func userAnswered(_ source: AnswerSource) async -> UserInterrupt.Kind? {
+        let ignored = ignoredInterrupt
         ignoredInterrupt = nil
-        await dependencies.executor.abortAll(reason: "user answered")
+        guard source == .userInterface else {
+            lastUIAnswerAt = nil
+            return ignored
+        }
+        lastUIAnswerAt = clock.now()
+        await dependencies.latch?.clear()
+        return nil
     }
 
     private func resolveWait(_ reply: UserReply) {
@@ -1619,8 +1644,8 @@ public actor AgentLoop {
 // MARK: - Internal types
 
 private enum UserReply: Sendable {
-    case answer(String)
-    case confirmed(Bool)
+    case answer(String, AnswerSource)
+    case confirmed(Bool, AnswerSource)
     case stop
 }
 
@@ -1653,8 +1678,6 @@ private final class TurnState {
     var approvedConfirmations = 0
     var approvedSeqs: Set<Int> = []
     var typedSoFar: [Int: String] = [:]
-    /// A command already ran again after an answer's latch (`refusedBecauseOfTheAnswer`).
-    var retriedAfterAnswer = false
     var error: ModelError?
     var stopReason: StopReason?
     var inputExecuted = 0

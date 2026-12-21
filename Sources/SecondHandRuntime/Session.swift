@@ -1,6 +1,7 @@
 import Foundation
 import SecondHandAgent
 import SecondHandCore
+import SecondHandInput
 import SecondHandProtocol
 import SecondHandSafety
 import Synchronization
@@ -203,9 +204,13 @@ public actor Session {
         self.hands = hands
         var roles: [ModelRole: any ModelSession] = [:]
         for (role, rs) in c.sessions where role != .actor { roles[role] = rs.session }
+        // The real Hands has an interrupt latch: keep it watching while the user answers.
+        let latch = (c.executor as? InputExecutor).map { input in
+            InterruptLatch(watch: { await input.watchForUserInput() }, clear: { await input.clearLatch() })
+        }
         let deps = AgentDependencies(frames: c.frames, executor: hands, overlay: ObservingOverlay(inner: c.overlay, emit: emit),
                                      model: actor.session, safety: c.safety, context: c.context, clock: c.clock,
-                                     roles: roles, audit: c.audit)
+                                     roles: roles, audit: c.audit, latch: latch)
         let loop = AgentLoop(dependencies: deps, settings: options.agent)
         self.loop = loop
         latency = loop.latency
@@ -359,27 +364,32 @@ public actor Session {
     }
 
     /// Approves or declines the confirmation `id` (from `.promptRequest`). Ignored unless
-    /// that confirmation is the one pending.
-    public func confirm(id: PromptID, approved: Bool) async {
-        await loop?.confirm(id: id, approved: approved)
+    /// that confirmation is the one pending. `source`: how the user answered. Pass
+    /// `.userInterface` from the HUD's buttons; only that kind excuses the mouse and
+    /// keyboard input during the wait (the click on Allow). Anything else, including the
+    /// default, treats such input as the user taking over.
+    public func confirm(id: PromptID, approved: Bool, source: AnswerSource = .programmatic) async {
+        await loop?.confirm(id: id, approved: approved, source: source)
     }
 
     /// Answers the question `id` (from `.promptRequest`). Ignored unless that question is
-    /// the one pending.
-    public func answer(id: PromptID, text: String) async {
-        await loop?.answer(id: id, text: text)
+    /// the one pending. `source` as for `confirm(id:approved:source:)`; a typed HUD answer
+    /// is `.userInterface`.
+    public func answer(id: PromptID, text: String, source: AnswerSource = .programmatic) async {
+        await loop?.answer(id: id, text: text, source: source)
     }
 
     /// Approves or declines whatever confirmation is pending, even one that replaced the
-    /// prompt the user saw.
-    @available(*, deprecated, message: "Pass the id from .promptRequest: confirm(id:approved:)")
+    /// prompt the user saw. Counts as answered in the HUD (`.userInterface`).
+    @available(*, deprecated, message: "Pass the id from .promptRequest: confirm(id:approved:source:)")
     public func confirm(_ approved: Bool) async {
         await loop?.confirm(approved)
     }
 
     /// Answers whatever question is pending. Voice answers questions this way
-    /// (`VoiceTarget`); it never confirms.
-    @available(*, deprecated, message: "Pass the id from .promptRequest: answer(id:text:)")
+    /// (`VoiceTarget`), so the answer counts as spoken: mouse or keyboard input during the
+    /// wait is a takeover. A typed HUD answer should use `answer(id:text:source:)`.
+    @available(*, deprecated, message: "Pass the id from .promptRequest: answer(id:text:source:)")
     public func answer(_ text: String) async {
         await loop?.answer(text)
     }

@@ -171,6 +171,20 @@ public actor InputExecutor: ActionExecutor {
         arbiter.resume()
     }
 
+    /// The agent is in control and waits for the user: real input from now on counts
+    /// (it latches and is reported), even before the next command. Nothing is released.
+    public func watchForUserInput() {
+        arbiter.engage()
+    }
+
+    /// Clears a latch the user's answer left (their click or keys in the app's own UI)
+    /// and keeps watching, so any input after the answer is a takeover. Unlike
+    /// `abortAll` it releases nothing and never stops watching.
+    public func clearLatch() {
+        arbiter.resume()
+        arbiter.engage()
+    }
+
     /// Releases every key and button Hands holds. Always leaves `held` empty, even if
     /// posting fails, and never waits on arbitration (it must run during an interrupt).
     public func releaseAll() async {

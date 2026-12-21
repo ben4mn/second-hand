@@ -77,13 +77,19 @@ model.events:
 executor.userInterrupts ─► executor.abortAll, model.interrupt() ─► paused
                            next turn carries TurnNote.userInterrupted(kind)
                            (between turns: the next turn does not run; a double Escape stops)
-                           while waiting for the user, mouse and keyboard input answers the
-                           prompt (HUD): it never pauses. Answering clears the executor's
-                           latch (abortAll; the latch already released held input) and the
-                           next command waits out the normal quiet period. An event for input
-                           from before the answer that arrives after it is handled the same;
-                           a command refused by that latch runs once more. Input after the
-                           answer is a takeover as usual.
+                           waiting for the user: Hands keeps watching (InterruptLatch.watch,
+                           also before any command ran). How the answer was given decides:
+                             in the app's UI (HUD, terminal; AnswerSource.userInterface): that
+                             input gave the answer, so the latch is cleared without stopping
+                             the watch (InterruptLatch.clear, never abortAll) and the next
+                             command waits out the normal quiet period. An event for input
+                             from before the answer that arrives within answerInputGraceMs
+                             (500 ms) after it is put down to the answer.
+                             spoken or programmatic: mouse or keyboard input during the wait
+                             is a takeover: the confirmed command does not run, the next turn
+                             is not sent, the run pauses.
+                           Input after any answer is a takeover as usual, also before the next
+                           command starts (the watch never stops).
 stop() ─► executor shut off for good, every wait (role call, timed wait, question) left
           at once, models interrupted but not waited for beyond stopGraceMs (300 ms)
 
@@ -105,14 +111,17 @@ it with the prompt (`AgentUpdate.question(_:id:)`, `.confirmationNeeded(reason:i
 `pendingPromptID` while it waits), and the runtime sends it as
 `SessionEvent.promptRequest(PromptRequest{id, prompt})` right before `.prompt(prompt)`.
 
-- `answer(id:text:)` answers only the question `id`, `confirm(id:approved:)` only the
-  confirmation `id`, and only while that prompt is the one pending. Any other answer is
+- `answer(id:text:source:)` answers only the question `id`, `confirm(id:approved:source:)`
+  only the confirmation `id`, and only while that prompt is the one pending. `source`
+  (`AnswerSource`: `userInterface`, `voice`, `programmatic`, default `programmatic`)
+  says how the user answered; only `userInterface` excuses the input that gave it. Any other answer is
   ignored and the pending prompt stays pending, so an answer meant for one prompt (a
   double click on Allow) can never approve the next one, which the user has not read.
 - The id is cleared when the wait ends (answered or stopped); a late answer for it does
   nothing.
 - `answer(_:)` and `confirm(_:)` without an id still answer whatever is pending, as they
-  always did. They are deprecated (on `AgentLoop` and `Session`).
+  always did. They are deprecated (on `AgentLoop` and `Session`). `confirm(_:)` counts as
+  answered in the HUD; `answer(_:)`, which voice also uses, counts as spoken.
 - Voice answers a question only (`VoiceTarget.answer`). An answer, by voice or with the
   confirmation's own id, never approves a confirmation.
 

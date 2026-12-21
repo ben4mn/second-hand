@@ -94,12 +94,14 @@ public struct CLIRunner: Sendable {
                         }
                         log("confirm: \(reason) -> \(approved ? "approved" : "denied")\(onConfirm == .ask ? "" : " (\(onConfirm.rawValue))")")
                         prompts.add(kind: "confirm", text: reason, answer: approved ? "approved" : "denied")
-                        await session.confirm(id: request.id, approved: approved)
+                        // Typed at the terminal: that input gave the answer. A flag: nothing did.
+                        await session.confirm(id: request.id, approved: approved, source: onConfirm == .ask ? .userInterface : .programmatic)
                     case .question(let q):
                         log("question: \(q) -> no answer (non-interactive)")
                         prompts.add(kind: "question", text: q, answer: nil)
                         await session.answer(id: request.id,
-                                             text: "Nobody can answer right now (non-interactive run). Continue without it if you can, or end with done and explain.")
+                                             text: "Nobody can answer right now (non-interactive run). Continue without it if you can, or end with done and explain.",
+                                             source: .programmatic)
                     }
                 default:
                     if !quiet, let line = Self.line(for: e) { log(line) }

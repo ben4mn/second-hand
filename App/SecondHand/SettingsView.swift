@@ -46,15 +46,14 @@ struct SettingsView: View {
 
 struct SetupPane: View {
     let model: AppModel
-    @State private var baseURL = ""
 
     var body: some View {
         Form {
             Section {
-                // One pop-up, not a list: any number of presets fits, and the page
+                // One pop-up, not a list: any number of setups fits, and the page
                 // keeps a single scroll area.
-                Picker("Preset", selection: Binding(get: { model.selectedPresetID ?? "" },
-                                                    set: { id in model.update { $0.selectPreset(id) } })) {
+                Picker("Setup", selection: Binding(get: { model.selectedPresetID ?? "" },
+                                                   set: { id in model.update { $0.selectPreset(id) } })) {
                     ForEach(model.presetOptions.filter(\.runnable)) { p in
                         Text(p.menuTitle).tag(p.id)
                     }
@@ -62,10 +61,13 @@ struct SetupPane: View {
                 if let card = model.presetDetail {
                     PresetCard(card: card)
                 }
+                if model.usesCompatibleProvider {
+                    ServerGroup(model: model)
+                }
             } header: {
                 Text("Model setup")
             } footer: {
-                Text("A preset picks a model for each job. The actor sees the screen and acts; the watcher checks the work; safety reviews risky actions; the planner plans long tasks.")
+                Text("A setup picks a model for each job. The actor sees the screen and acts; the watcher checks the work; safety reviews risky actions; the planner plans long tasks.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 
@@ -73,26 +75,17 @@ struct SetupPane: View {
                 ForEach(ModelRole.allCases, id: \.self) { role in
                     RolePicker(model: model, role: role)
                 }
-                if model.usesCompatibleProvider {
-                    LabeledContent("Server URL") {
-                        TextField("Server URL", text: $baseURL, prompt: Text(verbatim: RuntimeCatalog.localBaseURL.absoluteString), axis: .vertical)
-                            .lineLimit(1...3) // a long URL wraps instead of running out of the field
-                            .labelsHidden() // in a Form the title would show as a second label
-                            .multilineTextAlignment(.leading)
-                            .textFieldStyle(.roundedBorder)
-                            .onSubmit { model.update { $0.compatibleBaseURL = baseURL } }
-                    }
-                    Text("Ollama, LM Studio, vLLM or OpenRouter. Local servers need no key.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+                PlanFirstToggle(model: model)
             }
 
             Section("Readiness") {
                 HStack(alignment: .firstTextBaseline) {
-                    GradeBadge(grade: model.banner.grade, untested: model.banner.untested)
+                    GradeBadge(grade: model.banner.chipGrade)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(model.banner.title).font(.headline)
-                        Text(model.banner.basis).font(.caption).foregroundStyle(.secondary)
+                        Text(model.banner.title).font(.headline).fixedSize(horizontal: false, vertical: true)
+                        if !model.banner.basis.isEmpty {
+                            Text(model.banner.basis).font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                     Spacer()
                     checkButton
@@ -108,7 +101,6 @@ struct SetupPane: View {
             }
         }
         .formStyle(.grouped)
-        .onAppear { baseURL = model.settings.compatibleBaseURL }
     }
 
     private var checkButton: some View {
@@ -123,9 +115,49 @@ struct SetupPane: View {
         }
         .disabled(model.check == .running || !model.missingKeys.isEmpty)
         .help("Sends 10 drawn test screens to the actor model and times its clicks. Uses your API key; never touches your screen.")
+        .fixedSize()
     }
 
     private var checkStatus: some View { CheckStatusLine(model: model) }
+}
+
+/// The OpenAI-compatible server the setup talks to, in its own group of the detail card.
+private struct ServerGroup: View {
+    let model: AppModel
+    @State private var baseURL = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Server").font(.subheadline.weight(.semibold))
+            TextField("Server address", text: $baseURL, prompt: Text(verbatim: RuntimeCatalog.localBaseURL.absoluteString), axis: .vertical)
+                .lineLimit(1...3) // a long address wraps instead of running out of the field
+                .labelsHidden()
+                .multilineTextAlignment(.leading)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit { model.update { $0.compatibleBaseURL = baseURL } }
+            Text("Ollama, LM Studio, vLLM or OpenRouter. A server on this Mac needs no key.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 2)
+        .onAppear { baseURL = model.settings.compatibleBaseURL }
+    }
+}
+
+/// "Plan before acting" (`AppSettings.planFirst`), off and disabled without a planner.
+private struct PlanFirstToggle: View {
+    let model: AppModel
+
+    var body: some View {
+        let reason = PlanFirstSwitch.disabledReason(model.setup)
+        VStack(alignment: .leading, spacing: 2) {
+            Toggle(PlanFirstSwitch.title, isOn: Binding(get: { model.settings.planFirst && reason == nil },
+                                                        set: { v in model.update { $0.planFirst = v } }))
+                .disabled(reason != nil)
+            Text(reason.map { "\(PlanFirstSwitch.caption) \($0)" } ?? PlanFirstSwitch.caption)
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
 }
 
 /// The chosen preset in full: name, grade, summary, any warning, and each role's model.
@@ -136,14 +168,14 @@ private struct PresetCard: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(card.name).font(.body.weight(.medium))
-                GradeBadge(grade: card.grade, untested: card.untested)
+                GradeBadge(grade: card.chipGrade) // the pop-up above says "not tested yet"
             }
             Text(card.summary)
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if let w = card.warning {
-                NoticeLabel(text: w, symbol: "exclamationmark.triangle.fill", tint: .orange)
+                NoticeLabel(text: w, symbol: "exclamationmark.triangle.fill", tint: .attention)
             }
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 3) {
                 ForEach(card.roles, id: \.role) { r in
@@ -175,7 +207,7 @@ private struct RolePicker: View {
                 let choice = options.first { $0.id == id }?.choice
                 model.update { $0.setOverride(id == Self.presetDefault ? nil : choice, for: role) }
             })) {
-            Text("Preset: \(presetLabel)").tag(Self.presetDefault)
+            Text("Setup default: \(presetLabel)").tag(Self.presetDefault)
             Divider()
             ForEach(options) { o in
                 Text(o.recommended ? "\(o.title)  ★" : o.title).tag(o.id)
@@ -237,12 +269,12 @@ private struct KeyRow: View {
                 if needed { Text("used by this setup").font(.caption2).foregroundStyle(.secondary) }
                 Spacer()
                 if stored {
-                    NoticeLabel(text: "In Keychain", symbol: "checkmark.seal.fill", tint: .green)
+                    NoticeLabel(text: "In Keychain", symbol: "checkmark.seal.fill", tint: .success)
                 } else if model.hasEnvironmentKey(provider) {
                     NoticeLabel(text: "From \(provider.environmentVariable)", symbol: "terminal", tint: .secondary)
                 } else {
                     NoticeLabel(text: needed ? "Needed, not set" : "Not set", symbol: needed ? "exclamationmark.circle.fill" : "circle.dashed",
-                                tint: needed ? .red : .secondary)
+                                tint: needed ? .failure : .secondary)
                 }
             }
             HStack {
@@ -289,10 +321,10 @@ private struct VoiceSection: View {
         Section {
             if let notice = VoiceNotice.caption(model.voiceAvailability), !model.isListening {
                 // The reason, once (no separate status line saying the same).
-                NoticeLabel(text: notice, symbol: "mic.slash.fill", tint: .orange, font: .callout)
+                NoticeLabel(text: notice, symbol: "mic.slash.fill", tint: .attention, font: .callout)
             } else {
                 LabeledContent("Status") {
-                    NoticeLabel(text: status, symbol: statusSymbol, tint: supported ? .secondary : .orange, font: .body)
+                    NoticeLabel(text: status, symbol: statusSymbol, tint: supported ? .secondary : .attention, font: .body)
                         .multilineTextAlignment(.trailing)
                 }
             }
@@ -304,7 +336,7 @@ private struct VoiceSection: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Toggle("Plan while I talk", isOn: Binding(get: { model.settings.voice.planWhileTalking },
                                                               set: { v in model.update { $0.voice.planWhileTalking = v } }))
-                    Text("When you pause, starts screen capture and a planner call before the task is committed, so the task starts sooner. Only setups with a planner.")
+                    Text("When you pause, Second Hand starts to look at the screen and plan before you finish. Needs a setup with a planner.")
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -319,11 +351,16 @@ private struct VoiceSection: View {
         } header: {
             Text("Voice")
         } footer: {
-            Text("Press ⌘L in the command bar to talk. While a task runs, talk over the agent to redirect it, or say \"stop\". Speech is turned into text on this Mac: audio never leaves it, and neither audio nor what you said is saved or logged.")
+            // How to talk only where talking works.
+            Text((available ? "Press ⌘L in the command bar to talk. While a task runs, talk over the agent to redirect it, or say \"stop\". " : "")
+                 + "Speech is turned into text on this Mac: audio never leaves it, and neither audio nor what you said is saved or logged.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .onAppear { model.refreshVoiceAvailability() }
     }
+
+    /// Voice can be used now (not just checked: the microphone may be denied).
+    private var available: Bool { VoiceNotice.caption(model.voiceAvailability) == nil }
 
     /// False on macOS 15 or for a language the on-device model lacks.
     private var supported: Bool {
@@ -370,7 +407,7 @@ struct GeneralPane: View {
                 }
                 if let hotkeyError { Text(hotkeyError).font(.caption).foregroundStyle(.red) }
                 if !model.hotkeyAvailable, !recording {
-                    NoticeLabel(text: HotkeyNotice.settingsMessage(model.settings.hotkey), symbol: "exclamationmark.triangle.fill", tint: .orange)
+                    NoticeLabel(text: HotkeyNotice.settingsMessage(model.settings.hotkey), symbol: "exclamationmark.triangle.fill", tint: .attention)
                 }
             }
 

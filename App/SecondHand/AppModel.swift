@@ -209,7 +209,7 @@ final class AppModel {
     func hasEnvironmentKey(_ p: ProviderKind) -> Bool { environmentKeys.contains(p) }
 
     private func updateMissingKeys() {
-        let m = snapshot.providersNeedingKeys.filter { !storedKeys.contains($0) && !environmentKeys.contains($0) }
+        let m = KeyStatus.missing(needed: snapshot.providersNeedingKeys, stored: storedKeys, environment: environmentKeys)
         if m != missingKeys { missingKeys = m }
     }
 
@@ -314,7 +314,7 @@ final class AppModel {
         let config = settings.liveConfiguration(catalog: catalog,
                                                 keys: ChainedKeyResolver([EnvironmentKeyResolver(), KeychainKeyResolver()]))
         return Session(setup: setup, catalog: catalog, environment: LiveEnvironment(configuration: config),
-                       options: SessionOptions(measured: settings.measured(for: setup)))
+                       options: SessionOptions(agent: settings.agentSettings(for: setup), measured: settings.measured(for: setup)))
     }
 
     /// Folds a batch of events into the HUD with one change, so it redraws once.
@@ -426,20 +426,26 @@ final class AppModel {
         guard !task.isEmpty, !hud.isActive else { return }
         if !start(task) { commandText = task } // not ready: the bar shows why
     }
-    /// Allow is ignored until the gate arms it; Deny is never delayed.
-    func confirm(_ approved: Bool) {
-        if approved, !confirmationGate.mayAllow(now: Date()) { return }
+    /// Answers the confirmation `id`: the id the pill captured when it drew that prompt.
+    /// Nothing happens unless it is still the prompt on screen, so a button of an old
+    /// prompt never answers a newer one. Allow is ignored until the gate arms it; Deny is
+    /// never delayed. The answer is the user's, given in the app's own UI.
+    func confirm(_ approved: Bool, id: PromptID?) {
+        guard let id, id == hud.answerablePromptID, case .waiting(.confirm) = hud.mode else { return }
+        if approved, !confirmationGate.mayAllow(id, now: Date()) { return }
         confirmationGate.noteAnswered()
         updateAllowArming()
         pillPressed(approved ? .allow : .deny)
-        Task { await session?.confirm(approved) }
+        Task { await session?.confirm(id: id, approved: approved, source: .userInterface) }
     }
 
-    func answer(_ text: String) {
+    /// Answers the question `id`, under the same rule as `confirm`.
+    func answer(_ text: String, id: PromptID?) {
+        guard let id, id == hud.answerablePromptID, case .waiting(.question) = hud.mode else { return }
         confirmationGate.noteAnswered()
         updateAllowArming()
         pillPressed(.answer)
-        Task { await session?.answer(text) }
+        Task { await session?.answer(id: id, text: text, source: .userInterface) }
     }
 
     // MARK: Voice
@@ -612,6 +618,8 @@ final class AppModel {
                                      r.frameToFirstCommandP50Ms / 1000, r.groundingHits, r.groundingTargets)
                     + (r.basicFailures.isEmpty ? "" : ". Problems: \(r.basicFailures.joined(separator: ", "))")
                 check = .done(grade: report.readiness.grade, summary: summary)
+            } catch let e as ModelError {
+                check = .failed(ProviderProblem(e)?.text ?? e.message)
             } catch {
                 check = .failed(String(describing: error))
             }

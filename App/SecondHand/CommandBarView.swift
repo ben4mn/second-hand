@@ -74,7 +74,7 @@ struct CommandBarView: View {
                         Text(notice.text).foregroundStyle(.primary)
                     } icon: {
                         Image(systemName: notice.action == .restart ? "arrow.clockwise.circle.fill" : "lock.shield.fill")
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(Color.attention)
                     }
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
@@ -113,7 +113,7 @@ struct CommandBarView: View {
 
             HStack(spacing: 8) {
                 Button { showPresets.toggle() } label: {
-                    SetupChip(name: model.setupName, grade: banner.grade, untested: banner.untested)
+                    SetupChip(name: model.setupName, grade: banner.chipGrade)
                 }
                 .buttonStyle(.plain)
                 .help("Change the model setup. \(model.screenLine).")
@@ -136,7 +136,7 @@ struct CommandBarView: View {
                 } else if let hint = model.runHint {
                     let blocking = banner.style == .blocked || !model.missingKeys.isEmpty
                     NoticeLabel(text: hint, symbol: blocking ? "xmark.octagon.fill" : "exclamationmark.triangle.fill",
-                                tint: blocking ? .red : .orange)
+                                tint: blocking ? .failure : .attention)
                         .lineLimit(3)
                         .help(hint)
                 }
@@ -146,9 +146,9 @@ struct CommandBarView: View {
                         .toggleStyle(.checkbox)
                         .controlSize(.small)
                 }
-                if model.banner.untested, model.missingKeys.isEmpty, model.check != .running {
-                    // The hint asks for the readiness check: run it from here.
-                    Button("Check setup") { model.runCheck() }
+                if model.banner.notTested, model.missingKeys.isEmpty, model.check != .running {
+                    // The hint asks for the check: run it from here.
+                    Button("Check this setup") { model.runCheck() }
                         .controlSize(.small)
                         .help("Sends 10 drawn test screens to the actor model and times its clicks. Never touches your screen.")
                 }
@@ -252,7 +252,7 @@ struct PresetMenu: View {
                                     .lineLimit(2)
                                     .fixedSize(horizontal: false, vertical: true)
                                 Spacer(minLength: 16)
-                                GradeBadge(grade: p.grade, untested: p.untested)
+                                GradeBadge(grade: p.chipGrade, caption: true)
                                     .frame(width: 84, alignment: .leading) // chips line up
                             }
                             .padding(.horizontal, 8).padding(.vertical, 5)
@@ -264,7 +264,7 @@ struct PresetMenu: View {
             }
             .frame(maxHeight: 320)
             .fixedSize(horizontal: false, vertical: true)
-            .scrollIndicators(.visible) // a long list shows that it scrolls
+            .visibleScroller() // a long list shows that it scrolls
             Divider().padding(.vertical, 4)
             Text(GradeBadge.legend)
                 .font(.caption2)
@@ -298,10 +298,12 @@ private struct RecentRunRow: View {
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
                     .multilineTextAlignment(.leading)
+                    .help("\(run.task)\n\(run.summary)") // the whole task when it is cut
                 Spacer(minLength: 12)
                 Text(run.detail())
                     .font(.caption.monospacedDigit())
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
+                    .help(run.durationHelp)
             }
             .font(.callout)
             .padding(.horizontal, 8)
@@ -311,14 +313,13 @@ private struct RecentRunRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help("\(run.task)\n\(run.summary)")
-        .accessibilityLabel("\(run.task). \(run.summary)")
+        .accessibilityLabel("\(run.task). \(run.summary). \(run.durationHelp)")
     }
 
     private var tint: Color {
         switch run.outcome {
-        case .done: .green
-        case .failed: .red
+        case .done: .success
+        case .failed: .failure
         case .stopped: .secondary
         }
     }

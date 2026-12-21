@@ -1,4 +1,5 @@
 import AppKit
+import SecondHandAgent
 import SecondHandRuntime
 import SwiftUI
 
@@ -7,7 +8,6 @@ import SwiftUI
 /// while voice is on, a listening orb with the live caption and a mic toggle.
 struct HUDView: View {
     let model: AppModel
-    @State private var answer = ""
 
     private var hud: HUDState { model.hud }
     /// The HUD's voice state comes from the session's events; before the first one
@@ -44,16 +44,19 @@ struct HUDView: View {
             }
             switch hud.mode {
             case .waiting(.confirm(let reason)):
-                confirmRow(reason)
+                // Its own view per prompt: a button press can only answer the prompt it was drawn for.
+                confirmRow(reason, id: hud.answerablePromptID)
+                    .id(hud.promptRequest?.id)
             case .waiting(.question(let q)):
-                questionRow(q)
+                QuestionRow(question: q, id: hud.answerablePromptID) { text, id in model.answer(text, id: id) }
+                    .id(hud.promptRequest?.id) // a new question starts with an empty field
             case .paused(let p):
                 pausedRow(p)
             default:
                 EmptyView()
             }
             if let w = hud.warning, hud.isActive {
-                NoticeLabel(text: w, symbol: "exclamationmark.triangle.fill", tint: .orange)
+                NoticeLabel(text: w, symbol: "exclamationmark.triangle.fill", tint: .attention)
             }
         }
         .padding(.horizontal, 14)
@@ -137,12 +140,12 @@ struct HUDView: View {
 
     private var symbolColor: Color {
         switch hud.mode {
-        case .waiting, .paused: .orange
+        case .waiting, .paused: .attention
         case .finished:
             switch hud.result?.kind {
-            case .done?: .green
+            case .done?: .success
             case .stopped?: .secondary
-            default: .red
+            default: .failure
             }
         default: .accentColor
         }
@@ -177,21 +180,21 @@ struct HUDView: View {
         .truncationMode(.head)
     }
 
-    private func confirmRow(_ reason: String) -> some View {
+    private func confirmRow(_ reason: String, id: PromptID?) -> some View {
         HStack(spacing: 8) {
             Text(reason)
                 .font(.callout)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer()
-            Button { answerConfirmation(false) } label: { Label("Deny", systemImage: "xmark") }
+            Button { answerConfirmation(false, id: id) } label: { Label("Deny", systemImage: "xmark") }
                 .buttonStyle(.bordered)
                 .keyboardShortcut(.cancelAction)
                 .help("Deny (Esc)")
-            Button { answerConfirmation(true) } label: { Label("Allow", systemImage: "checkmark") }
+            Button { answerConfirmation(true, id: id) } label: { Label("Allow", systemImage: "checkmark") }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
                 .help("Allow (Return)")
-                .disabled(!model.allowArmed) // half a second after the prompt appears; never right after an answer
+                .disabled(!model.allowArmed || id == nil) // half a second after the prompt appears; never right after an answer
         }
         .controlSize(.regular)
         .padding(8)
@@ -201,32 +204,9 @@ struct HUDView: View {
     /// Return (Allow) and Escape (Deny) work only while the pill has keyboard focus, as a
     /// click on it gives. The agent posts no input while it waits here, and an event it
     /// posted just before the prompt appeared is refused: it carries the agent's tag.
-    private func answerConfirmation(_ approved: Bool) {
+    private func answerConfirmation(_ approved: Bool, id: PromptID?) {
         guard SyntheticInput.mayAnswerPrompt(triggeredBy: NSApp.currentEvent?.cgEvent) else { return }
-        model.confirm(approved)
-    }
-
-    private func questionRow(_ q: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(q).font(.callout)
-            HStack {
-                TextField("Your answer", text: $answer)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit(sendAnswer)
-                Button("Answer", action: sendAnswer)
-                    .buttonStyle(.bordered) // the standard disabled look while the field is empty
-                    .disabled(answer.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
-        }
-        .padding(8)
-        .background(.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-    }
-
-    private func sendAnswer() {
-        let a = answer.trimmingCharacters(in: .whitespaces)
-        guard !a.isEmpty else { return }
-        model.answer(a)
-        answer = ""
+        model.confirm(approved, id: id)
     }
 
     private func pausedRow(_ p: PauseInfo) -> some View {
@@ -234,7 +214,7 @@ struct HUDView: View {
             // The headline says why it paused, and Stop is in the header: once each.
             switch p {
             case .userTookOver, .requested: Text("Resume when you're ready.")
-            case .error(let m): Text(m).fixedSize(horizontal: false, vertical: true)
+            case .error(let m): Text(hud.pausedErrorText ?? m).fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
             Button("Resume") { model.resume() }
@@ -243,5 +223,44 @@ struct HUDView: View {
         .font(.callout)
         .padding(8)
         .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+}
+
+/// A question and the answer field. Built once per prompt (`.id`), so text typed for
+/// one question never goes to the next. Like Allow, Answer refuses an event the agent
+/// posted, and sends the id of the question it was drawn for.
+private struct QuestionRow: View {
+    let question: String
+    let id: PromptID?
+    let send: (String, PromptID?) -> Void
+    @State private var answer = ""
+
+    private var empty: Bool { answer.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(question).font(.callout)
+            HStack {
+                TextField("Your answer", text: $answer)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit(submit)
+                Button("Answer", action: submit)
+                    .buttonStyle(.bordered)
+                    .disabled(empty || id == nil)
+                    // The standard disabled look, with its outline kept so the button still shows.
+                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(Color.secondary.opacity(empty || id == nil ? 0.55 : 0)))
+            }
+        }
+        .padding(8)
+        .background(.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private func submit() {
+        guard SyntheticInput.mayAnswerPrompt(triggeredBy: NSApp.currentEvent?.cgEvent) else { return }
+        let a = answer.trimmingCharacters(in: .whitespaces)
+        guard !a.isEmpty else { return }
+        send(a, id)
+        answer = ""
     }
 }

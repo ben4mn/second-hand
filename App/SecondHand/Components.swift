@@ -1,41 +1,71 @@
+import AppKit
 import SecondHandProtocol
 import SecondHandRuntime
 import SwiftUI
 
-extension ReadinessGrade {
-    var tint: Color {
-        switch self {
-        case .A: .green
-        case .B: .teal
-        case .C: .yellow
-        case .F: .red
-        }
+extension Color {
+    /// Colours for symbols that carry meaning, at 4.5:1 or more against the window and
+    /// the pill in both appearances (the system orange, green and red are near 2:1 on
+    /// white). Darker in light mode, lighter in dark mode.
+    static let attention = adaptive(light: (0.66, 0.31, 0.0), dark: (1.0, 0.66, 0.30))
+    static let success = adaptive(light: (0.0, 0.47, 0.20), dark: (0.35, 0.85, 0.50))
+    static let failure = adaptive(light: (0.75, 0.10, 0.10), dark: (1.0, 0.45, 0.42))
+
+    private static func adaptive(light: (Double, Double, Double), dark: (Double, Double, Double)) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let c = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed: c.0, green: c.1, blue: c.2, alpha: 1)
+        })
     }
 }
 
-/// A small letter badge for a readiness grade.
+extension ReadinessGrade {
+    /// The badge's fill: dark enough under a white letter (C: light under a dark one).
+    var fill: Color {
+        switch self {
+        case .A: Color(.sRGB, red: 0.0, green: 0.47, blue: 0.20)
+        case .B: Color(.sRGB, red: 0.0, green: 0.42, blue: 0.48)
+        case .C: Color(.sRGB, red: 0.98, green: 0.80, blue: 0.18)
+        case .F: Color(.sRGB, red: 0.75, green: 0.10, blue: 0.10)
+        }
+    }
+
+    var letterColor: Color { self == .C ? Color.black.opacity(0.85) : .white }
+}
+
+/// A small letter badge for a readiness grade. No letter (a dash) when nothing measured
+/// or tested stands behind the grade (`ReadinessBanner.chipGrade` is nil).
 struct GradeBadge: View {
-    let grade: ReadinessGrade
-    var untested = false
+    let grade: ReadinessGrade?
+    /// Show "not tested" beside the dash (lists, where the legend is far away).
+    var caption = false
 
     var body: some View {
         HStack(spacing: 4) {
-            Text(grade.rawValue)
-                .font(.caption.weight(.bold).monospaced())
-                .foregroundStyle(grade == .C ? Color.black.opacity(0.75) : .white)
-                .frame(width: 18, height: 18)
-                .background(grade.tint.gradient, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-            if untested {
-                Text("untested").font(.caption2).foregroundStyle(.secondary)
+            Group {
+                if let grade {
+                    Text(grade.rawValue)
+                        .font(.caption.weight(.bold).monospaced())
+                        .foregroundStyle(grade.letterColor)
+                } else {
+                    Image(systemName: "minus")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.primary)
+                }
+            }
+            .frame(width: 18, height: 18)
+            .background(grade?.fill ?? Color.secondary.opacity(0.18), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            if grade == nil, caption {
+                Text("not tested").font(.caption2).foregroundStyle(.secondary)
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(untested ? "Grade \(grade.rawValue), untested" : "Grade \(grade.rawValue)")
+        .accessibilityLabel(grade.map { "Grade \($0.rawValue)" } ?? "Not tested yet")
         .help(GradeBadge.legend)
     }
 
     /// What the grades mean, for the tooltip and the legend line.
-    static let legend = "A: ready. B: ready, a little slower. C: may be slow or miss clicks. F: cannot drive the screen. Untested: its speed and click accuracy have not been measured yet."
+    static let legend = "A: ready. B: ready, a little slower. C: may be slow or miss clicks. F: cannot drive the screen. A dash: not tested yet, so there is no grade."
 }
 
 /// A notice that stays readable: the words in the primary text colour, the meaning in
@@ -60,8 +90,7 @@ struct NoticeLabel: View {
 /// "Anthropic Fast  [A]" capsule.
 struct SetupChip: View {
     let name: String
-    let grade: ReadinessGrade
-    var untested = false
+    let grade: ReadinessGrade?
 
     var body: some View {
         HStack(spacing: 6) {
@@ -69,7 +98,7 @@ struct SetupChip: View {
                 .foregroundStyle(.secondary)
             Text(name)
                 .lineLimit(1)
-            GradeBadge(grade: grade, untested: untested)
+            GradeBadge(grade: grade)
         }
         .font(.callout)
         .padding(.leading, 10)
@@ -88,26 +117,40 @@ struct ReadinessBannerView: View {
     /// False where the headline already shows just above (the Settings Readiness row).
     var showsTitle = true
 
+    /// Something to show: a box with nothing in it is never drawn.
+    private var hasContent: Bool {
+        showsTitle || !banner.messages.isEmpty || (banner.recommendation != nil && onUseRecommended != nil)
+            || (banner.allowsRunAnyway && runAnyway != nil)
+    }
+
     var body: some View {
-        if banner.style != .none {
+        if banner.style != .none, hasContent {
             VStack(alignment: .leading, spacing: 6) {
                 if showsTitle {
                     NoticeLabel(text: banner.title, symbol: banner.style == .blocked ? "xmark.octagon.fill" : "exclamationmark.triangle.fill",
-                                tint: banner.style == .blocked ? .red : .orange, font: .callout.weight(.semibold))
+                                tint: banner.style == .blocked ? .failure : .attention, font: .callout.weight(.semibold))
                 }
                 ForEach(banner.messages.prefix(3), id: \.self) { m in
                     Text(m).font(.caption).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
                 }
-                HStack {
-                    if let rec = banner.recommendation, let use = onUseRecommended {
-                        Button("Switch to \(rec.name)") { use(rec.id) }
-                            .controlSize(.small)
-                    }
-                    Spacer()
-                    if banner.allowsRunAnyway, let runAnyway {
-                        Toggle("Run anyway", isOn: runAnyway)
-                            .toggleStyle(.checkbox)
-                            .controlSize(.small)
+                let rec = onUseRecommended == nil ? nil : banner.recommendation
+                if rec != nil || (banner.allowsRunAnyway && runAnyway != nil) {
+                    HStack(alignment: .firstTextBaseline) {
+                        if let rec, let use = onUseRecommended {
+                            // Why to switch, then the button: never a button on its own.
+                            if let line = banner.recommendationLine {
+                                Text(line).font(.caption).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
+                            }
+                            Button("Switch to \(rec.name)") { use(rec.id) }
+                                .controlSize(.small)
+                                .fixedSize()
+                        }
+                        Spacer(minLength: 0)
+                        if banner.allowsRunAnyway, let runAnyway {
+                            Toggle("Run anyway", isOn: runAnyway)
+                                .toggleStyle(.checkbox)
+                                .controlSize(.small)
+                        }
                     }
                 }
             }
@@ -129,7 +172,7 @@ struct CheckStatusLine: View {
         switch model.check {
         case .idle:
             if let p = model.missingKeys.first {
-                Text("Add the \(p.displayName) key to run the check.").font(.caption).foregroundStyle(.secondary)
+                Text("Add the \(p.shortName) key to check this setup.").font(.caption).foregroundStyle(.secondary)
             }
         case .running:
             HStack(spacing: 6) {
@@ -142,7 +185,54 @@ struct CheckStatusLine: View {
                 Text(summary).font(.caption).fixedSize(horizontal: false, vertical: true)
             }
         case .failed(let m):
-            NoticeLabel(text: m, symbol: "xmark.octagon.fill", tint: .red)
+            NoticeLabel(text: m, symbol: "xmark.octagon.fill", tint: .failure)
         }
     }
+}
+
+/// A scroll indicator that stays on screen while the content is longer than its box
+/// (overlay scrollers hide until the user scrolls, so a long list did not show that it
+/// scrolls). It only shows; the system scroller still appears for dragging.
+struct VisibleScroller: ViewModifier {
+    private struct Metrics: Equatable {
+        var offset: CGFloat = 0
+        var content: CGFloat = 0
+        var container: CGFloat = 0
+    }
+
+    @State private var m = Metrics()
+
+    func body(content: Content) -> some View {
+        content
+            .scrollIndicators(.visible)
+            .onScrollGeometryChange(for: Metrics.self) { g in
+                Metrics(offset: g.contentOffset.y + g.contentInsets.top, content: g.contentSize.height, container: g.containerSize.height)
+            } action: { _, new in m = new }
+            .overlay(alignment: .trailing) {
+                if m.container > 0, m.content > m.container + 1 {
+                    GeometryReader { geo in
+                        let track = max(0, geo.size.height - 8)
+                        let thumb = max(28, track * m.container / m.content)
+                        let progress = min(1, max(0, m.offset / (m.content - m.container)))
+                        ZStack(alignment: .top) {
+                            Capsule().fill(Color.secondary.opacity(0.14))
+                            Capsule().fill(Color.secondary.opacity(0.55))
+                                .frame(height: thumb)
+                                .offset(y: (track - thumb) * progress)
+                        }
+                        .frame(width: 5, height: track)
+                        .padding(.vertical, 4)
+                    }
+                    .frame(width: 5)
+                    .padding(.trailing, 3)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
+            }
+    }
+}
+
+extension View {
+    /// See `VisibleScroller`.
+    func visibleScroller() -> some View { modifier(VisibleScroller()) }
 }

@@ -11,6 +11,11 @@ struct OnboardingView: View {
     /// One field per provider (a setup can need more than one key).
     @State private var keys: [ProviderKind: String] = [:]
     @State private var serverURL = ""
+    /// Step 2: the selected row's bottom edge in the step's content, and the height of
+    /// the box it scrolls in. The list starts at the top unless the selection is below it.
+    @State private var selectedRowBottom: CGFloat = 0
+    @State private var visibleHeight: CGFloat = 0
+    @State private var scrollDecided = false
 
     static let testTask = "open TextEdit and type hello"
     static let titles = ["Permissions", "Pick a setup", "Add your key", "Try it"]
@@ -25,7 +30,13 @@ struct OnboardingView: View {
         _step = State(initialValue: min(max(0, initialStep), Self.titles.count - 1))
     }
 
-    private var titles: [String] { Self.titles }
+    /// The step names; step 3 is named by what the setup needs ("Connect My Gateway").
+    private var titles: [String] {
+        var t = Self.titles
+        t[2] = OnboardingCopy.connectStepTitle(setupName: model.setupName, needsServer: model.needsServerURL,
+                                               keysNeeded: model.providersNeedingKeys)
+        return t
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -69,11 +80,18 @@ struct OnboardingView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 24)
                     .padding(.vertical, 16)
+                    .coordinateSpace(.named(Self.stepSpace))
                 }
-                .scrollIndicators(.visible) // a long list shows that it scrolls
-                // The saved preset is in view when the list is long (a user preset is last).
-                .onAppear { showSelectedPreset(proxy) }
-                .onChange(of: step) { showSelectedPreset(proxy) }
+                .visibleScroller() // a long list shows that it scrolls
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { visibleHeight = $0 }
+                // The list opens at the top; only a saved setup below the first screenful
+                // is scrolled into view (a user preset is last).
+                .onChange(of: selectedRowBottom) { showSelectedPreset(proxy) }
+                .onChange(of: visibleHeight) { showSelectedPreset(proxy) }
+                .onChange(of: step) {
+                    scrollDecided = false
+                    showSelectedPreset(proxy)
+                }
             }
 
             Divider()
@@ -114,9 +132,16 @@ struct OnboardingView: View {
         }
     }
 
+    private nonisolated static let stepSpace = "onboarding.step"
+
+    /// Once per visit to step 2, when both sizes are known: scroll only if the selected
+    /// row does not fit in the first screenful.
     private func showSelectedPreset(_ proxy: ScrollViewProxy) {
-        guard step == 1, let id = model.selectedPresetID else { return }
-        DispatchQueue.main.async { proxy.scrollTo(id, anchor: .center) }
+        guard step == 1, !scrollDecided, selectedRowBottom > 0, visibleHeight > 0, let id = model.selectedPresetID else { return }
+        scrollDecided = true
+        if selectedRowBottom > visibleHeight - 8 {
+            DispatchQueue.main.async { proxy.scrollTo(id, anchor: .center) }
+        }
     }
 
     /// Every runnable preset; the saved one is selected (`SetupPicker.selectedPresetID`).
@@ -132,7 +157,7 @@ struct OnboardingView: View {
                         Image(systemName: p.id == selected ? "largecircle.fill.circle" : "circle")
                             .foregroundStyle(p.id == selected ? Color.accentColor : .secondary)
                         VStack(alignment: .leading, spacing: 2) {
-                            HStack { Text(p.name).font(.body.weight(.medium)); GradeBadge(grade: p.grade, untested: p.untested) }
+                            HStack { Text(p.name).font(.body.weight(.medium)); GradeBadge(grade: p.chipGrade, caption: true) }
                             Text(p.summary)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -147,6 +172,9 @@ struct OnboardingView: View {
                 }
                 .buttonStyle(.plain)
                 .id(p.id)
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.stepSpace)).maxY } action: { bottom in
+                    if p.id == model.selectedPresetID { selectedRowBottom = bottom }
+                }
             }
             Text(GradeBadge.legend).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Text("You can change models per role later in Settings.").font(.caption).foregroundStyle(.secondary)
@@ -158,11 +186,11 @@ struct OnboardingView: View {
     private var keyStep: some View {
         let needed = model.providersNeedingKeys
         return VStack(alignment: .leading, spacing: 14) {
-            Text("\(model.setupName) runs on \(model.actorName).").font(.callout)
+            Text("Model: \(model.actorName)").font(.callout).foregroundStyle(.secondary)
             if model.needsServerURL {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Server URL").font(.body.weight(.medium))
-                    TextField("Server URL", text: $serverURL, prompt: Text(verbatim: RuntimeCatalog.localBaseURL.absoluteString), axis: .vertical)
+                    Text("Server address").font(.body.weight(.medium))
+                    TextField("Server address", text: $serverURL, prompt: Text(verbatim: RuntimeCatalog.localBaseURL.absoluteString), axis: .vertical)
                         .lineLimit(1...3)
                         .textFieldStyle(.roundedBorder)
                         .labelsHidden()
@@ -173,15 +201,15 @@ struct OnboardingView: View {
                 .onAppear { serverURL = model.settings.compatibleBaseURL }
             }
             if needed.isEmpty {
-                NoticeLabel(text: "This setup needs no API key.", symbol: "checkmark.circle.fill", tint: .green, font: .callout)
+                NoticeLabel(text: "This setup needs no API key.", symbol: "checkmark.circle.fill", tint: .success, font: .callout)
             } else {
                 ForEach(needed) { p in
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Text(p.displayName).font(.body.weight(.medium))
+                            Text("\(p.shortName) key").font(.body.weight(.medium))
                             Spacer()
                             if model.storedKeys.contains(p) {
-                                NoticeLabel(text: "In Keychain", symbol: "checkmark.seal.fill", tint: .green)
+                                NoticeLabel(text: "In Keychain", symbol: "checkmark.seal.fill", tint: .success)
                             } else if let url = p.keyHelpURL {
                                 Link("Get a key", destination: url).font(.caption)
                             }
@@ -214,11 +242,9 @@ struct OnboardingView: View {
             Text("Run a short test. Second Hand will open TextEdit and type \u{201C}hello\u{201D} using \(model.actorName). Move your mouse or press a key at any time to take over; press Esc twice to stop.")
                 .fixedSize(horizontal: false, vertical: true)
             ReadinessBannerView(banner: model.banner, runAnyway: Binding(get: { model.runAnyway }, set: { model.runAnyway = $0 }))
-            if let p = model.missingKeys.first {
+            if let notice = OnboardingCopy.testNotice(missingKeys: model.missingKeys, runHint: model.runHint, banner: model.banner) {
                 // Why "Run the test" is unavailable, once, and where to fix it.
-                NoticeLabel(text: "Add the \(p.displayName) key in step 3 first (Back).", symbol: "key.fill", tint: .orange)
-            } else if let hint = model.runHint, model.banner.style == .none {
-                NoticeLabel(text: hint, symbol: "exclamationmark.triangle.fill", tint: .orange)
+                NoticeLabel(text: notice, symbol: model.missingKeys.isEmpty ? "exclamationmark.triangle.fill" : "key.fill", tint: .attention)
             }
             HStack(spacing: 10) {
                 Button {
@@ -230,8 +256,8 @@ struct OnboardingView: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .disabled(!model.canRun(Self.testTask))
-                if model.banner.untested, model.missingKeys.isEmpty {
-                    // The banner asks for the readiness check: here it is.
+                if model.banner.notTested {
+                    // The banner asks for the check: here it is (it needs the key first).
                     Button { model.runCheck() } label: { Label("Check this setup", systemImage: "stopwatch") }
                         .controlSize(.large)
                         .disabled(model.check == .running || !model.missingKeys.isEmpty)
@@ -239,8 +265,13 @@ struct OnboardingView: View {
                 }
             }
             if model.missingKeys.isEmpty { CheckStatusLine(model: model) }
-            Text("Afterwards, press \(model.settings.hotkey.display) anywhere to give Second Hand a task.")
-                .font(.caption).foregroundStyle(.secondary)
+            if model.hotkeyAvailable {
+                Text(OnboardingCopy.shortcutLine(model.settings.hotkey, available: true))
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                NoticeLabel(text: OnboardingCopy.shortcutLine(model.settings.hotkey, available: false),
+                            symbol: "exclamationmark.triangle.fill", tint: .attention)
+            }
         }
     }
 

@@ -16,7 +16,7 @@ struct PermissionsView: View {
         VStack(alignment: .leading, spacing: 16) {
             if !embedded {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(center.allNeededGranted ? "Second Hand has what it needs" : "Second Hand needs a few permissions")
+                    Text(PermissionHeading.title(center)) // follows the state: one left, restart, done
                         .font(.title2.bold())
                     Text("Status updates while this window is open.")
                         .foregroundStyle(.secondary)
@@ -31,12 +31,12 @@ struct PermissionsView: View {
             }
             .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
 
-            if let line = PermissionSummary.line(center) {
+            // Where there is no heading to say it. A restart is said by its row only.
+            if embedded, let line = PermissionSummary.line(center) {
                 Label {
                     Text(line).foregroundStyle(.primary)
                 } icon: {
-                    Image(systemName: center.restartNeeded.isEmpty ? "checkmark.seal.fill" : "arrow.clockwise.circle.fill")
-                        .foregroundStyle(center.restartNeeded.isEmpty ? Color.green : Color.orange)
+                    Image(systemName: "checkmark.seal.fill").foregroundStyle(Color.success)
                 }
                 .font(.callout.weight(.medium))
                 .fixedSize(horizontal: false, vertical: true)
@@ -84,17 +84,27 @@ private struct PermissionRow: View {
                     }
                     .fixedSize() // buttons never shrink
                 case .restart?:
-                    Button("Restart", action: onRestart)
-                        .buttonStyle(.borderedProminent)
-                        .fixedSize()
+                    // One Restart button however many rows wait for it.
+                    if PermissionSummary.restartRow(center) == permission {
+                        Button("Restart", action: onRestart)
+                            .buttonStyle(.borderedProminent)
+                            .fixedSize()
+                    }
                 case nil:
                     EmptyView()
                 }
-                Button { center.openSettings(permission) } label: { Image(systemName: "gear") }
-                    .buttonStyle(.borderless)
-                    .help("Open \(permission.title) in System Settings")
-                    .accessibilityLabel("Open \(permission.title) in System Settings")
-                    .fixedSize()
+                if look.showsProgress {
+                    // Grant became a spinner: the way to System Settings stays plain to see.
+                    Button("Open System Settings") { center.openSettings(permission) }
+                        .help("Open \(permission.title) in System Settings")
+                        .fixedSize()
+                } else {
+                    Button("Open Settings") { center.openSettings(permission) }
+                        .buttonStyle(.link)
+                        .help("Open \(permission.title) in System Settings")
+                        .accessibilityLabel("Open \(permission.title) in System Settings")
+                        .fixedSize()
+                }
             }
             if !look.steps.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
@@ -108,7 +118,7 @@ private struct PermissionRow: View {
                     Label {
                         Text(help).foregroundStyle(.primary)
                     } icon: {
-                        Image(systemName: "questionmark.circle").foregroundStyle(.orange)
+                        Image(systemName: "questionmark.circle").foregroundStyle(Color.attention)
                     }
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
@@ -146,8 +156,8 @@ private struct PermissionRow: View {
     private func tint(_ tone: PermissionRowLook.Tone) -> Color {
         switch tone {
         case .neutral: .secondary
-        case .amber: .orange
-        case .green: .green
+        case .amber: .attention
+        case .green: .success
         }
     }
 }

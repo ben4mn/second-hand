@@ -274,6 +274,11 @@ extension NSScreen {
     }
 }
 
+/// Takes a window's first focus and draws nothing.
+private final class FocusSink: NSView {
+    override var acceptsFirstResponder: Bool { true }
+}
+
 /// Settings, onboarding and permissions windows (AppKit-managed so the hotkey and
 /// menu can open them from anywhere).
 @MainActor
@@ -353,6 +358,12 @@ final class WindowManager {
             w.styleMask = [.titled, .closable, .miniaturizable, .resizable]
             w.contentMinSize = settingsMinSize
             w.setContentSize(settingsSize)
+            // Settings opens at the top with no field focused: without a first responder
+            // of its own, AppKit would focus the first text field, select its text and
+            // scroll it into view.
+            let sink = FocusSink(frame: NSRect(x: 0, y: 0, width: 1, height: 1))
+            controller.view.addSubview(sink)
+            w.initialFirstResponder = sink
         } else {
             controller.sizingOptions = [.preferredContentSize]
             w.styleMask = [.titled, .closable, .miniaturizable]

@@ -1,5 +1,6 @@
 import AppKit
 import CryptoKit
+import SecondHandAgent
 import SecondHandCore
 import SecondHandProtocol
 import SecondHandRuntime
@@ -54,153 +55,172 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Screens
 
+    /// One screen in one state. `make` builds a fresh window each time it is called.
+    private struct Shot {
+        var name: String
+        var screen: String
+        var state: String
+        var make: @MainActor () async -> NSWindow
+    }
+
+    /// Every screen, each drawn in light and then in dark ("dark-" in front of its name).
     private func renderAll() async throws {
-        // Onboarding, each step, with the owner's 7 presets and his own preset chosen.
+        for shot in await shots() {
+            for dark in [false, true] {
+                let w = await shot.make()
+                try await window(dark ? "dark-\(shot.name)" : shot.name, screen: shot.screen, state: shot.state, dark: dark) { w }
+            }
+        }
+    }
+
+    private func shots() async -> [Shot] {
+        var out: [Shot] = []
+        func add(_ name: String, _ screen: String, _ state: String, _ make: @escaping @MainActor () async -> NSWindow) {
+            out.append(Shot(name: name, screen: screen, state: state, make: make))
+        }
+
+        // Onboarding: the owner's flow, his own gateway setup among 7 presets. Step 3 is
+        // before the key is saved; step 4 after.
         for step in 0..<OnboardingView.titles.count {
-            let model = Fixtures.model(catalog: Fixtures.catalog(shown: 7), settings: Fixtures.gatewaySettings())
-            try await onboarding("onboarding-step\(step + 1)", state: "Step \(step + 1), 7 presets, own gateway setup", model, step: step)
+            add("onboarding-step\(step + 1)", "Onboarding", "Step \(step + 1), 7 presets, own gateway setup") {
+                Self.onboarding(Fixtures.gatewayModel(keys: step == 2 ? [] : [.openAICompatible]), step: step)
+            }
         }
-        // Long lists: the last preset is chosen, so the list shows its end and its length.
+        add("onboarding-step4-no-key", "Onboarding", "Step 4, gateway key not saved yet") {
+            Self.onboarding(Fixtures.gatewayModel(keys: []), step: 3)
+        }
+        add("onboarding-step4-shortcut-taken", "Onboarding", "Step 4, the shortcut did not register") {
+            let m = Fixtures.gatewayModel()
+            m.loadPreview(hotkeyAvailable: false)
+            return Self.onboarding(m, step: 3)
+        }
+        add("onboarding-step2-anthropic", "Onboarding", "Step 2, Anthropic Fast chosen (fits: list opens at the top)") {
+            Self.onboarding(Fixtures.model(settings: Fixtures.settings(preset: "anthropic-fast")), step: 1)
+        }
+        // Long lists: the last preset is chosen, so the list scrolls to it and shows its length.
         for count in [10, 30] {
-            let cat = Fixtures.catalog(shown: count)
-            let model = Fixtures.model(catalog: cat, settings: Fixtures.settings(preset: Fixtures.lastPresetID(cat)))
-            try await onboarding("onboarding-step2-\(count)-presets", state: "Step 2, \(count) presets, last one chosen", model, step: 1)
+            add("onboarding-step2-\(count)-presets", "Onboarding", "Step 2, \(count) presets, last one chosen") {
+                let cat = Fixtures.catalog(shown: count)
+                return Self.onboarding(Fixtures.model(catalog: cat, settings: Fixtures.settings(preset: Fixtures.lastPresetID(cat))), step: 1)
+            }
         }
-        do {
-            let model = Fixtures.model(catalog: Fixtures.catalog(shown: 7), settings: Fixtures.gatewaySettings(),
-                                       permissions: await Fixtures.center(usable: [.accessibility, .microphone], waiting: .screenRecording))
-            try await onboarding("onboarding-step1-waiting", state: "Step 1, Screen Recording waiting", model, step: 0)
+        add("onboarding-step1-waiting", "Onboarding", "Step 1, Screen Recording waiting") {
+            Self.onboarding(Fixtures.gatewayModel(permissions: await Fixtures.center(usable: [.accessibility, .microphone], waiting: .screenRecording)), step: 0)
         }
 
         // Permissions window.
-        let permissionStates: [(String, String, PermissionCenter)] = [
-            ("permissions-none", "None granted", await Fixtures.center(usable: [])),
-            ("permissions-waiting", "Screen Recording waiting for you", await Fixtures.center(usable: [.accessibility, .microphone, .inputMonitoring], waiting: .screenRecording)),
-            ("permissions-waiting-long", "Input Monitoring waiting 25 s (stale-entry help)", await Fixtures.center(usable: [.accessibility, .microphone, .screenRecording], waiting: .inputMonitoring, waitedSeconds: 25)),
-            ("permissions-restart", "Screen Recording granted, restart needed", await Fixtures.center(usable: [.accessibility, .microphone, .inputMonitoring], restart: .screenRecording)),
-            ("permissions-all", "All granted", await Fixtures.center(usable: Set(AppPermission.allCases))),
+        let permissionStates: [(String, String, () async -> PermissionCenter)] = [
+            ("permissions-none", "None granted", { await Fixtures.center(usable: []) }),
+            ("permissions-one-left", "One needed permission left", { await Fixtures.center(usable: [.accessibility, .microphone, .inputMonitoring]) }),
+            ("permissions-waiting", "Screen Recording waiting for you", { await Fixtures.center(usable: [.accessibility, .microphone, .inputMonitoring], waiting: .screenRecording) }),
+            ("permissions-waiting-long", "Input Monitoring waiting 25 s (stale-entry help)", { await Fixtures.center(usable: [.accessibility, .microphone, .screenRecording], waiting: .inputMonitoring, waitedSeconds: 25) }),
+            ("permissions-restart", "Screen Recording granted, restart needed", { await Fixtures.center(usable: [.accessibility, .microphone, .inputMonitoring], restart: .screenRecording) }),
+            ("permissions-all", "All granted", { await Fixtures.center(usable: Set(AppPermission.allCases)) }),
         ]
         for (name, state, center) in permissionStates {
-            let model = Fixtures.model(permissions: center)
-            try await window(name, screen: "Permissions", state: state) {
-                WindowManager.makeWindow(id: "permissions", title: "Permissions") {
+            add(name, "Permissions", state) {
+                let model = Fixtures.model(permissions: await center())
+                return WindowManager.makeWindow(id: "permissions", title: "Permissions") {
                     PermissionsView(center: model.permissions).renderedActive()
                 }
             }
         }
 
         // Settings, every tab.
-        do {
+        add("settings-setup-gateway", "Settings", "Setup, own gateway setup chosen (no planner: plan switch off)") {
+            Self.settings(Fixtures.gatewayModel(), tab: .setup)
+        }
+        add("settings-setup-gateway-full", "Settings", "Setup, own gateway setup, whole page") {
+            Self.settings(Fixtures.gatewayModel(), tab: .setup, height: 1500)
+        }
+        add("settings-setup-plan-on", "Settings", "Setup, Anthropic Fast, Plan before acting on") {
+            var s = Fixtures.settings(preset: "anthropic-fast")
+            s.planFirst = true
+            return Self.settings(Fixtures.model(settings: s), tab: .setup, height: 1100)
+        }
+        add("settings-setup-instant", "Settings", "Setup, Anthropic Instant (no planner)") {
+            Self.settings(Fixtures.model(settings: Fixtures.settings(preset: "anthropic-instant")), tab: .setup, height: 1100)
+        }
+        add("settings-setup-30-presets", "Settings", "Setup, 30 presets, last one chosen") {
             let cat = Fixtures.catalog(shown: 30)
-            try await settings("settings-setup-gateway", state: "Setup, own gateway setup chosen",
-                               Fixtures.model(catalog: Fixtures.catalog(shown: 7), settings: Fixtures.gatewaySettings()), tab: .setup)
-            try await settings("settings-setup-30-presets", state: "Setup, 30 presets, last one chosen",
-                               Fixtures.model(catalog: cat, settings: Fixtures.settings(preset: Fixtures.lastPresetID(cat))), tab: .setup)
+            return Self.settings(Fixtures.model(catalog: cat, settings: Fixtures.settings(preset: Fixtures.lastPresetID(cat))), tab: .setup)
+        }
+        add("settings-setup-long-url-full", "Settings", "Setup, local preset, long loopback server address, whole page") {
             var local = Fixtures.settings(preset: "local")
             local.compatibleBaseURL = Fixtures.longServerURL
-            let localModel = Fixtures.model(settings: local)
-            try await settings("settings-setup-long-url", state: "Setup, local preset, long loopback server URL", localModel, tab: .setup)
-            try await settings("settings-setup-long-url-full", state: "Setup, local preset, long URL, whole page", localModel, tab: .setup, height: 1500)
-            try await settings("settings-setup-min-size", state: "Setup, smallest window",
-                               Fixtures.model(catalog: cat, settings: Fixtures.gatewaySettings()), tab: .setup, size: WindowManager.settingsMinSize)
+            return Self.settings(Fixtures.model(settings: local, keys: []), tab: .setup, height: 1500)
         }
-        try await settings("settings-keys", state: "API Keys, own gateway setup",
-                           Fixtures.model(catalog: Fixtures.catalog(shown: 7), settings: Fixtures.gatewaySettings(), keys: [.openAICompatible]), tab: .keys)
-        do {
-            let model = Fixtures.model(voice: .needsNewerSystem)
+        add("settings-setup-min-size", "Settings", "Setup, smallest window (opens at the top, nothing focused)") {
+            Self.settings(Fixtures.gatewayModel(catalog: Fixtures.catalog(shown: 30)), tab: .setup, size: WindowManager.settingsMinSize)
+        }
+        add("settings-keys", "Settings", "API Keys, own gateway setup") {
+            Self.settings(Fixtures.gatewayModel(), tab: .keys)
+        }
+        add("settings-general", "Settings", "General, shortcut not available, voice off") {
+            let model = Fixtures.gatewayModel(voice: .needsNewerSystem)
             model.loadPreview(hotkeyAvailable: false)
-            try await settings("settings-general", state: "General, shortcut not available, voice off", model, tab: .general)
-            try await settings("settings-general-full", state: "General, whole page", model, tab: .general, height: 1500)
+            return Self.settings(model, tab: .general)
         }
-        try await settings("settings-permissions", state: "Permissions, two granted, one restart needed",
-                           Fixtures.model(permissions: await Fixtures.center(usable: [.accessibility, .microphone], restart: .screenRecording)),
-                           tab: .permissions)
+        add("settings-general-full", "Settings", "General, voice ready, whole page") {
+            Self.settings(Fixtures.gatewayModel(), tab: .general, height: 1500)
+        }
+        add("settings-permissions", "Settings", "Permissions, two granted, one restart needed") {
+            Self.settings(Fixtures.gatewayModel(permissions: await Fixtures.center(usable: [.accessibility, .microphone, .inputMonitoring], restart: .screenRecording)),
+                          tab: .permissions)
+        }
 
-        // Command bar.
-        let bar: [(String, String, AppModel)] = [
-            ("command-bar-empty", "Empty, no history", Fixtures.model()),
+        // Command bar: the gateway flow (not tested yet), plus a tested grade C setup.
+        let bar: [(String, String, () async -> AppModel)] = [
+            ("command-bar-empty", "Empty, no history", { Fixtures.gatewayModel() }),
             ("command-bar-recent", "Empty, five recent runs", {
-                let m = Fixtures.model()
+                let m = Fixtures.gatewayModel()
                 m.loadPreview(recent: Fixtures.recentRuns())
                 return m
-            }()),
+            }),
             ("command-bar-typed", "Long text typed", {
-                let m = Fixtures.model()
+                let m = Fixtures.gatewayModel()
                 m.loadPreview(recent: Fixtures.recentRuns(), commandText: Fixtures.longTask)
                 return m
-            }()),
-            ("command-bar-permission", "Missing permission", Fixtures.model(permissions: await Fixtures.center(usable: [.accessibility, .inputMonitoring, .microphone]))),
-            ("command-bar-restart", "Screen Recording needs a restart",
-             Fixtures.model(permissions: await Fixtures.center(usable: [.accessibility, .inputMonitoring, .microphone], restart: .screenRecording))),
-            ("command-bar-caution", "Caution banner (grade C setup)",
-             Fixtures.model(settings: Fixtures.settings(preset: "openai"), keys: [.openAI])),
+            }),
+            ("command-bar-permission", "Missing permission", {
+                Fixtures.gatewayModel(permissions: await Fixtures.center(usable: [.accessibility, .inputMonitoring, .microphone]))
+            }),
+            ("command-bar-restart", "Screen Recording needs a restart", {
+                Fixtures.gatewayModel(permissions: await Fixtures.center(usable: [.accessibility, .inputMonitoring, .microphone], restart: .screenRecording))
+            }),
+            ("command-bar-caution", "Caution (tested grade C setup on this Mac)", {
+                Fixtures.model(settings: Fixtures.settings(preset: "local"), keys: [])
+            }),
         ]
-        for (name, state, model) in bar {
-            try await window(name, screen: "Command bar", state: state) { FloatingPanel.commandBar(Fixtures.commandBar(model).renderedActive()) }
+        for (name, state, make) in bar {
+            add(name, "Command bar", state) { FloatingPanel.commandBar(Fixtures.commandBar(await make()).renderedActive()) }
         }
-        do {
-            let cat = Fixtures.catalog(shown: 30)
-            let model = Fixtures.model(catalog: cat, settings: Fixtures.gatewaySettings())
-            try await window("command-bar-presets-30", screen: "Command bar", state: "Setup chip menu, 30 presets") {
-                let p = FloatingPanel(focusable: false)
-                let host = NSHostingView(rootView: PresetMenu(model: model, onPick: {}, onOpenSettings: {}).renderedActive())
-                p.contentView = host
-                p.setContentSize(host.fittingSize)
-                return p
-            }
+        add("command-bar-presets-30", "Command bar", "Setup chip menu, 30 presets") {
+            let model = Fixtures.gatewayModel(catalog: Fixtures.catalog(shown: 30))
+            let p = FloatingPanel(focusable: false)
+            let host = NSHostingView(rootView: PresetMenu(model: model, onPick: {}, onOpenSettings: {}).renderedActive())
+            p.contentView = host
+            p.setContentSize(host.fittingSize)
+            return p
+        }
+        add("command-bar-presets-7", "Command bar", "Setup chip menu, 7 presets (Anthropic Instant among them)") {
+            let model = Fixtures.gatewayModel()
+            let p = FloatingPanel(focusable: false)
+            let host = NSHostingView(rootView: PresetMenu(model: model, onPick: {}, onOpenSettings: {}).renderedActive())
+            p.contentView = host
+            p.setContentSize(host.fittingSize)
+            return p
         }
 
         // HUD.
         for (name, state, hud) in Fixtures.huds() {
-            let model = Fixtures.model()
-            model.loadPreview(hud: hud)
-            try await window(name, screen: "HUD", state: state) { Self.hudPanel(model) }
+            add(name, "HUD", state) {
+                let model = Fixtures.model()
+                model.loadPreview(hud: hud)
+                return Self.hudPanel(model)
+            }
         }
-
-        // Dark mode, for the key screens.
-        let dark: [(String, String, () async -> NSWindow)] = [
-            ("dark-onboarding-step2", "Onboarding step 2", {
-                let m = Fixtures.model(catalog: Fixtures.catalog(shown: 7), settings: Fixtures.gatewaySettings())
-                return WindowManager.makeWindow(id: "onboarding", title: "Welcome to Second Hand") {
-                    OnboardingView(model: m, onFinish: {}, onTestRun: { _ in }, initialStep: 1).renderedActive()
-                }
-            }),
-            ("dark-permissions-waiting", "Permissions, one waiting", {
-                let m = Fixtures.model(permissions: await Fixtures.center(usable: [.accessibility, .microphone, .inputMonitoring], waiting: .screenRecording))
-                return WindowManager.makeWindow(id: "permissions", title: "Permissions") { PermissionsView(center: m.permissions).renderedActive() }
-            }),
-            ("dark-settings-setup", "Settings, Setup", {
-                let m = Fixtures.model(catalog: Fixtures.catalog(shown: 7), settings: Fixtures.gatewaySettings())
-                return WindowManager.makeWindow(id: "settings", title: "Second Hand Settings") { SettingsView(model: m, tab: .setup).renderedActive() }
-            }),
-            ("dark-settings-general", "Settings, General", {
-                let m = Fixtures.model(voice: .needsNewerSystem)
-                m.loadPreview(hotkeyAvailable: false)
-                return WindowManager.makeWindow(id: "settings", title: "Second Hand Settings") { SettingsView(model: m, tab: .general).renderedActive() }
-            }),
-            ("dark-command-bar-permission", "Command bar, missing permission", {
-                let m = Fixtures.model(permissions: await Fixtures.center(usable: [.accessibility, .inputMonitoring, .microphone]))
-                return FloatingPanel.commandBar(Fixtures.commandBar(m).renderedActive())
-            }),
-            ("dark-command-bar-caution", "Command bar, caution", {
-                let m = Fixtures.model(settings: Fixtures.settings(preset: "openai"), keys: [.openAI])
-                return FloatingPanel.commandBar(Fixtures.commandBar(m).renderedActive())
-            }),
-            ("dark-hud-confirm", "HUD, confirmation", {
-                let m = Fixtures.model()
-                m.loadPreview(hud: Fixtures.huds().first { $0.0 == "hud-confirm" }!.2)
-                return Self.hudPanel(m)
-            }),
-            ("dark-hud-failed", "HUD, failure", {
-                let m = Fixtures.model()
-                m.loadPreview(hud: Fixtures.huds().first { $0.0 == "hud-failed" }!.2)
-                return Self.hudPanel(m)
-            }),
-        ]
-        for (name, state, make) in dark {
-            let w = await make()
-            try await window(name, screen: "Dark mode", state: state, dark: true) { w }
-        }
+        return out
     }
 
     private static func hudPanel(_ model: AppModel) -> NSWindow {
@@ -209,22 +229,17 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
         return p
     }
 
-    private func onboarding(_ name: String, state: String, _ model: AppModel, step: Int) async throws {
-        try await window(name, screen: "Onboarding", state: state) {
-            WindowManager.makeWindow(id: "onboarding", title: "Welcome to Second Hand") {
-                OnboardingView(model: model, onFinish: {}, onTestRun: { _ in }, initialStep: step).renderedActive()
-            }
+    private static func onboarding(_ model: AppModel, step: Int) -> NSWindow {
+        WindowManager.makeWindow(id: "onboarding", title: "Welcome to Second Hand") {
+            OnboardingView(model: model, onFinish: {}, onTestRun: { _ in }, initialStep: step).renderedActive()
         }
     }
 
-    private func settings(_ name: String, state: String, _ model: AppModel, tab: SettingsTab, height: CGFloat? = nil,
-                          size: NSSize? = nil) async throws {
-        try await window(name, screen: "Settings", state: state) {
-            let w = WindowManager.makeWindow(id: "settings", title: "Second Hand Settings") { SettingsView(model: model, tab: tab).renderedActive() }
-            if let size { w.setContentSize(size) }
-            if let height { w.setContentSize(NSSize(width: WindowManager.settingsSize.width, height: height)) }
-            return w
-        }
+    private static func settings(_ model: AppModel, tab: SettingsTab, height: CGFloat? = nil, size: NSSize? = nil) -> NSWindow {
+        let w = WindowManager.makeWindow(id: "settings", title: "Second Hand Settings") { SettingsView(model: model, tab: tab).renderedActive() }
+        if let size { w.setContentSize(size) }
+        if let height { w.setContentSize(NSSize(width: WindowManager.settingsSize.width, height: height)) }
+        return w
     }
 
     // MARK: Drawing
@@ -354,6 +369,13 @@ private enum Fixtures {
         return s
     }
 
+    /// The owner's flow: the gateway setup with its key saved (unless `keys` says not).
+    static func gatewayModel(catalog: ModelCatalog = catalog(shown: 7), settings: AppSettings = gatewaySettings(),
+                             keys: Set<ProviderKind> = [.openAICompatible], voice: VoiceAvailability? = .ready,
+                             permissions: PermissionCenter? = nil) -> AppModel {
+        model(catalog: catalog, settings: settings, keys: keys, voice: voice, permissions: permissions)
+    }
+
     /// Permissions: `usable` granted; `waiting` pressed Grant (`waitedSeconds` ago);
     /// `restart` granted in System Settings but not usable in this process.
     static func center(usable: Set<AppPermission> = Set(AppPermission.allCases), waiting: AppPermission? = nil,
@@ -391,7 +413,7 @@ private enum Fixtures {
         let now = Date()
         r.record(task: "Write a packing list in TextEdit for a weekend at the beach", result: RunResult(.done(summary: "Typed the list", verified: true)),
                  duration: 11, finishedAt: now.addingTimeInterval(-3 * 3600))
-        r.record(task: "Send the weekly report to the team", result: RunResult(.failed("No API key for Anthropic")),
+        r.record(task: "Send the weekly report to the team", result: RunResult(.failed("HTTP 401: invalid_api_key: Incorrect API key provided")),
                  duration: 2, finishedAt: now.addingTimeInterval(-50 * 60))
         r.record(task: "Tidy the desktop into folders by kind", result: RunResult(.stopped), duration: 40, finishedAt: now.addingTimeInterval(-20 * 60))
         r.record(task: longTask, result: RunResult(.done(summary: "Renamed 3 photos", verified: true)), duration: 10,
@@ -411,32 +433,57 @@ private enum Fixtures {
             h.apply(.command(click), now: start)
             return h
         }
+        func ask(_ h: inout HUDState, _ p: SessionPrompt) {
+            h.apply(.promptRequest(PromptRequest(id: PromptID(), prompt: p)))
+            h.apply(.prompt(p))
+        }
         var ready = HUDState(task: longTask, startedAt: start)
         ready.apply(.preparing, now: start)
         var working = running()
         working.apply(.say("I can see the Finder window with three photos. I will rename the first one to its Date Modified value, then do the other two the same way, and check the names when I am done."))
+        var planning = HUDState(task: longTask, startedAt: start)
+        planning.apply(.started(task: longTask), now: start)
+        planning.apply(.state(.thinking), now: start)
+        planning.apply(.activity(.planning))
+        var checking = running()
+        checking.apply(.state(.thinking))
+        checking.apply(.activity(.checkingResult))
+        var recovering = running()
+        recovering.apply(.state(.thinking))
+        recovering.apply(.activity(.recovering))
+        var slow = running()
+        slow.apply(.state(.thinking))
+        slow.apply(.warning("Model error (network); retrying"))
         var confirm = running()
-        confirm.apply(.prompt(.confirm("Click \"Send\" in Mail to email the weekly report to the whole team?")))
+        ask(&confirm, .confirm("Replace the file \"2026-12-01.jpg\" that is already in this folder?"))
         var question = running()
-        question.apply(.prompt(.question("There are two folders named Photos. Which one should I use, the one on the Desktop or the one in Documents?")))
+        ask(&question, .question("Two photos have the same Date Modified, 2026-12-03. Should the second one be 2026-12-03-2 or should I skip it?"))
         var paused = running()
         paused.apply(.paused(.userTookOver(.mouse)))
+        var pausedError = running()
+        pausedError.apply(.paused(.error("HTTP 429: rate_limit_error: Number of requests has exceeded your rate limit")))
         var done = running()
         done.apply(.finished(.done(summary: "Renamed IMG_0412, IMG_0413 and IMG_0415 to 2026-12-01, 2026-12-03 and 2026-12-04.", verified: true)),
                    now: start.addingTimeInterval(14))
         var failed = running()
-        failed.apply(.paused(.error("The model provider returned an error.")))
-        failed.apply(.finished(.failed("""
-            The model provider returned HTTP 529 (overloaded) three times in a row.
-            Second Hand stopped so it would not act on an old screen.
-            Try again in a minute, or switch to another setup in Settings.
-            """)), now: start.addingTimeInterval(14))
+        failed.apply(.paused(.error("HTTP 529: overloaded_error: Overloaded")))
+        failed.apply(.finished(.failed("HTTP 529: overloaded_error: Overloaded")), now: start.addingTimeInterval(14))
+        var keyRefused = HUDState(task: longTask, startedAt: start)
+        keyRefused.apply(.preparing, now: start)
+        keyRefused.apply(.finished(.failed("Could not start the actor model (gateway/fast-model): HTTP 401: invalid_api_key: Incorrect API key provided")),
+                         now: start.addingTimeInterval(2))
         return [("hud-getting-ready", "Getting ready, long task", ready),
                 ("hud-working-say", "Working, three-line say", working),
+                ("hud-planning", "Planning before the first action", planning),
+                ("hud-checking-result", "Checking the result", checking),
+                ("hud-trying-another-way", "Recovering: trying another way", recovering),
+                ("hud-model-slow", "The model is retried", slow),
                 ("hud-confirm", "Confirmation prompt", confirm),
                 ("hud-question", "Question prompt", question),
                 ("hud-paused", "Paused after takeover", paused),
+                ("hud-paused-error", "Paused on a rate limit, in plain words", pausedError),
                 ("hud-done", "Done", done),
-                ("hud-failed", "Long multi-line failure", failed)]
+                ("hud-failed", "Failed on an overloaded provider, in plain words", failed),
+                ("hud-failed-key", "Key refused at start, in plain words", keyRefused)]
     }
 }

@@ -70,6 +70,9 @@ model.events:
      .user:    say ─► UI/TTS; ask/confirm ─► waitingForUser; done ─► remember done
   .textDelta ─► UI only;  .speech ─► audio out
   .turnFinished ─► parser.finish() (run the rest) ─► turnDrained(done:)
+  no event within firstByteTimeoutMs of send, or none for streamIdleTimeoutMs after that
+                ─► model.interrupt(), the turn fails with a retryable network error:
+                   resent if no input ran (maxTurnRetries), else paused(error)
 
 executor.userInterrupts ─► executor.abortAll, model.interrupt() ─► paused
                            next turn carries TurnNote.userInterrupted(kind)
@@ -164,4 +167,6 @@ radius 48 pt, JPEG quality 0.7, longest wait for a barged-in utterance to end
 `secondhand run --plan-first` turns it on). Every `done` is checked by the watcher
 (`verifyDone` true). `verifyDoneOnlyWhenUnseen` (off; `--verify-done unseen`) skips the
 check when the turn that wrote `done` ran no input and the screen has not changed since
-the frame the actor saw; `--verify-done never` turns the check off.
+the frame the actor saw; `--verify-done never` turns the check off. An actor turn
+whose stream sends nothing for 20 s after `send` (`firstByteTimeoutMs`), or goes quiet
+for 30 s once it has started (`streamIdleTimeoutMs`), is cancelled; 0 turns a limit off.

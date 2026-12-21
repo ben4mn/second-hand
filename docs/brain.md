@@ -41,7 +41,13 @@ error).
   errors are retried before the stream starts: exponential backoff from 0.5 s,
   capped at 8 s, honoring `retry-after`, up to 3 retries. A stream that fails after
   it started ends the turn with a retryable `ModelError`; the agent loop decides
-  whether to resend.
+  whether to resend. The loop also cancels an actor turn whose stream sends nothing
+  within `firstByteTimeoutMs` (20 s) of `send`, or nothing for `streamIdleTimeoutMs`
+  (30 s) after its first event, instead of waiting for `URLSession`'s 60 s request
+  timeout. Nothing ran yet: the same input is resent (`maxTurnRetries`). Input ran: the
+  loop pauses with the error. The first-byte limit also bounds the client's own retries
+  before the stream opens, so a long `retry-after` chain is cut at 20 s and the loop
+  resends.
 - **Interrupt.** `interrupt()` cancels the HTTP task and emits
   `turnFinished(.interrupted)` at once; the partial reply stays in history.
 - **Connections.** One ephemeral `URLSession` per client (HTTP/2 reuse). `start`

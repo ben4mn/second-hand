@@ -220,6 +220,13 @@ public struct AgentSettings: Hashable, Sendable {
     public var maxTurnRetries: Int = 2
     /// Longest wait for a watcher, safety or planner reply.
     public var roleTimeoutMs: Int = 10_000
+    /// Actor turns: the longest wait from `send` to the stream's first event. Then the
+    /// request is cancelled and the turn fails with a retryable error (resent if no input
+    /// ran). 0 turns the limit off.
+    public var firstByteTimeoutMs: Int = 20_000
+    /// Actor turns: the longest gap between two stream events once the first arrived.
+    /// Handled like `firstByteTimeoutMs`. 0 turns the limit off.
+    public var streamIdleTimeoutMs: Int = 30_000
     /// After an `.interrupted` receipt, the longest wait for the matching `UserInterrupt`
     /// (it says which kind). Input is already released by then.
     public var interruptEventGraceMs: Int = 2000
@@ -823,11 +830,13 @@ public actor AgentLoop {
         if speech != nil { await abortTurn(.userInterrupt(.voice)) } // talked over while sending
         if stopRequested { await abortTurn(.stopped) }
         let finishedFlag = state.modelFinished
+        let pulse = StreamPulse()
         let reader = Task { [settings, clock = dependencies.clock] in
-            await Self.read(channel: channel, sink: itemSink, finished: finishedFlag, initialFrame: sent.frame.encoded.frameID,
+            await Self.read(channel: channel, sink: itemSink, finished: finishedFlag, pulse: pulse, initialFrame: sent.frame.encoded.frameID,
                             instantTyping: settings.instantTyping && settings.mode == .streaming,
                             buffered: settings.mode == .classic, clock: clock)
         }
+        let watchdog = watchStream(turn: number, sentAt: sendAt, pulse: pulse, finished: finishedFlag)
 
         var firstTokenAt: MonotonicInstant?
         var sawFirstCommand = false
@@ -859,6 +868,7 @@ public actor AgentLoop {
                 issues = parseIssues
             }
         }
+        watchdog.cancel()
         // After a stop a silent model may never end its turn; the reader then ends when the
         // session closes.
         if finishedFlag.value || !stopRequested { await reader.value }
@@ -879,6 +889,9 @@ public actor AgentLoop {
             result.end = .interrupted(k)
         case .stopped?:
             result.end = .continue
+        case .stalled?:
+            // The request was cancelled: retried like any retryable error if nothing ran.
+            result.end = .failed(state.error?.message ?? "The model stopped sending")
         default:
             if let q = state.question {
                 result.end = .question(q)
@@ -904,10 +917,48 @@ public actor AgentLoop {
         return result
     }
 
+    /// Watches the actor's stream for one turn: no first event within
+    /// `firstByteTimeoutMs` of `send`, or no event for `streamIdleTimeoutMs` after that,
+    /// cancels the request (`streamStalled`). Runs on the loop's clock.
+    private func watchStream(turn number: Int, sentAt: MonotonicInstant, pulse: StreamPulse, finished: Flag) -> Task<Void, Never> {
+        let first = settings.firstByteTimeoutMs, idle = settings.streamIdleTimeoutMs
+        guard first > 0 || idle > 0 else { return Task {} }
+        return Task { [weak self, clock = dependencies.clock] in
+            while !Task.isCancelled, !finished.value {
+                let last = pulse.last
+                if last != nil, idle <= 0 { return } // spoke, and gaps are not limited
+                if last == nil, first <= 0 {
+                    // No limit on the first event: look again an idle period later.
+                    do { try await clock.agentSleep(ms: idle) } catch { return }
+                    continue
+                }
+                let limit = last == nil ? first : idle
+                let deadline = (last ?? sentAt).nanoseconds &+ UInt64(limit) * 1_000_000
+                let now = clock.now().nanoseconds
+                if now >= deadline {
+                    await self?.streamStalled(turn: number, firstEvent: last == nil, afterMs: limit)
+                    return
+                }
+                do { try await clock.agentSleep(nanoseconds: deadline - now) } catch { return }
+            }
+        }
+    }
+
+    /// The actor's stream went quiet: cancel the request and fail the turn with a
+    /// retryable error. `runTurnWithRetries` resends it if no input ran; otherwise the
+    /// loop pauses as on any provider error in the middle of a turn.
+    private func streamStalled(turn number: Int, firstEvent: Bool, afterMs ms: Int) async {
+        guard let t = turn, t.number == number, t.abort == nil, !t.modelFinished.value, !stopRequested else { return }
+        let seconds = ms % 1000 == 0 ? "\(ms / 1000)" : String(format: "%.1f", Double(ms) / 1000)
+        let message = firstEvent ? "No reply from the model within \(seconds) s" : "The model stopped sending for \(seconds) s"
+        t.error = ModelError(kind: .network, message: message, retryable: true)
+        await abortTurn(.stalled)
+    }
+
     /// Reads one turn's events. Commands go to `sink` as soon as they parse (streaming)
     /// or all at once after `turnFinished` (classic).
-    private static func read(channel: SessionChannel, sink: AsyncStream<TurnItem>.Continuation, finished: Flag, initialFrame: FrameID,
-                             instantTyping: Bool, buffered: Bool, clock: any TimeSource) async {
+    private static func read(channel: SessionChannel, sink: AsyncStream<TurnItem>.Continuation, finished: Flag, pulse: StreamPulse,
+                             initialFrame: FrameID, instantTyping: Bool, buffered: Bool, clock: any TimeSource) async {
         var parser = ActionStreamParser(options: .init(instantTyping: instantTyping, initialFrame: initialFrame))
         var held: [TurnItem] = []
         var sawToken = false
@@ -916,6 +967,7 @@ public actor AgentLoop {
         }
         defer { sink.finish() }
         while let e = await channel.next() {
+            pulse.beat(clock.now())
             switch e {
             case .actionText(let t):
                 if !sawToken { sawToken = true; sink.yield(.firstToken(clock.now())) }
@@ -1447,6 +1499,8 @@ private final class TurnState {
     enum Abort: Hashable {
         case userInterrupt(UserInterrupt.Kind)
         case stale, blocked, declined, question, stopped
+        /// The actor's stream went quiet (`firstByteTimeoutMs`, `streamIdleTimeoutMs`).
+        case stalled
     }
 
     let number: Int
@@ -1478,6 +1532,14 @@ private final class TurnState {
         self.items = items
         self.sentFrame = sentFrame
     }
+}
+
+/// When the actor's stream last sent anything (nil: nothing yet). Written by the reader,
+/// read by the stream watchdog.
+private final class StreamPulse: Sendable {
+    private let state = Mutex<MonotonicInstant?>(nil)
+    var last: MonotonicInstant? { state.withLock { $0 } }
+    func beat(_ at: MonotonicInstant) { state.withLock { $0 = at } }
 }
 
 /// A thread-safe one-way flag.

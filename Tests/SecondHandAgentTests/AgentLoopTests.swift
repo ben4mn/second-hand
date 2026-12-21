@@ -656,6 +656,54 @@ struct AgentLoopTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
+    func streamTimeoutsHaveTheirDefaults() {
+        #expect(AgentSettings().firstByteTimeoutMs == 20_000)
+        #expect(AgentSettings().streamIdleTimeoutMs == 30_000)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aStreamWithNoFirstByteIsCancelledAndTheTurnRetried() async throws {
+        let rig = Rig(turns: [VM.turn(ttftMs: 25_000, ["click 1,1"]), VM.turn(["done \"ok\""])])
+        let updates = rig.loop.updates
+        let warned = Task {
+            for await u in updates {
+                if case .warning(let m) = u { return m }
+                if case .turnFinished(2, _) = u { return "" } // no warning before the last turn ended
+            }
+            return ""
+        }
+        let start = rig.clock.now()
+        #expect(await rig.loop.run(task: "the task") == .done(summary: "ok", verified: nil))
+        #expect(await rig.actor.interrupts >= 1, "the stalled request was cancelled")
+        let sent = await rig.actor.sent
+        #expect(sent.count == 2)
+        #expect(sent[1].userText == "the task", "the same input goes out again")
+        #expect(await rig.hands.records.isEmpty, "the stalled turn's click never ran")
+        let retryAt = try #require(await rig.actor.sentAt.last)
+        let waited = retryAt.seconds(since: start) * 1000
+        #expect(waited >= 20_000 && waited < 21_000, "cut at the first-byte timeout, not URLSession's 60 s (\(waited) ms)")
+        #expect(await warned.value == "Model error (network); retrying")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aStreamThatGoesQuietAfterInputFailsTheTurn() async throws {
+        let rig = Rig(turns: [[.init(event: .actionText("click 1,1\n"), afterMs: 700), .init(event: .actionText("done\n"), afterMs: 40_000)]])
+        let outcome = await rig.loop.run(task: "x")
+        #expect(outcome == .paused(.error("The model stopped sending for 30 s")))
+        #expect(await rig.hands.records.count == 1, "the click ran before the stream went quiet")
+        #expect(await rig.actor.sent.count == 1, "input ran, so the turn is not sent again")
+        #expect(await rig.actor.interrupts >= 1)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aSlowButSteadyStreamIsNotCutShort() async throws {
+        let rig = Rig(turns: [VM.turn(ttftMs: 15_000, msPerLine: 50_000, ["say \"one\"", "say \"two\"", "done \"slow\""])])
+        #expect(await rig.loop.run(task: "x") == .done(summary: "slow", verified: nil))
+        #expect(await rig.actor.interrupts == 0)
+        #expect(await rig.actor.sent.count == 1)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
     func fatalErrorPauses() async {
         let error = ModelError(kind: .auth, message: "bad key")
         let rig = Rig(turns: [[.init(event: .error(error), afterMs: 100), .init(event: .turnFinished(TokenUsage(), .error), afterMs: 0)]])

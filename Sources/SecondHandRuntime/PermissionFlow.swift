@@ -212,7 +212,7 @@ public struct PermissionRowLook: Hashable, Sendable {
                 showsReset = true
             }
         case .restartNeeded:
-            statusText = "Granted. Restart Second Hand to finish"
+            statusText = "Granted, needs a restart"
             symbol = "arrow.clockwise.circle.fill"
             tone = .amber
             action = .restart
@@ -404,14 +404,37 @@ public final class PermissionCenter {
     }
 }
 
-/// The line under the rows.
+/// The Permissions window's heading, which follows the state: what is still off comes
+/// first, then a restart, then done. Only the permissions a run needs count.
+public enum PermissionHeading {
+    @MainActor
+    public static func title(_ center: PermissionCenter) -> String {
+        title(off: center.missingForRun.filter { center.status(AppPermission($0)) != .restartNeeded }.count,
+              restartNeeded: center.missingForRun.contains { center.status(AppPermission($0)) == .restartNeeded })
+    }
+
+    /// `off`: needed permissions not granted; `restartNeeded`: a needed one is granted but
+    /// waits for a restart.
+    public static func title(off: Int, restartNeeded: Bool) -> String {
+        switch off {
+        case 0: restartNeeded ? "Restart Second Hand to finish" : "Second Hand has what it needs"
+        case 1: "One permission left"
+        default: "Second Hand needs a few permissions"
+        }
+    }
+}
+
+/// The line under the rows where there is no heading (onboarding, the Settings tab).
+/// A restart is said once, by its row (status and the Restart button), not here.
 public enum PermissionSummary {
     @MainActor
     public static func line(_ center: PermissionCenter) -> String? {
-        if !center.restartNeeded.isEmpty { return "Restart Second Hand to finish granting \(Phrase.list(center.restartNeeded.map(\.title)))." }
-        if center.allNeededGranted { return "All set. Second Hand has every permission it needs." }
-        return nil
+        center.allNeededGranted && center.restartNeeded.isEmpty ? "All set. Second Hand has every permission it needs." : nil
     }
+
+    /// The one row that carries the Restart button when several wait for a restart.
+    @MainActor
+    public static func restartRow(_ center: PermissionCenter) -> AppPermission? { center.restartNeeded.first }
 }
 
 // MARK: - Coming back after a restart

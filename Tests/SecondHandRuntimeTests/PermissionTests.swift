@@ -70,7 +70,7 @@ private func at(_ s: TimeInterval) -> Date { t0.addingTimeInterval(s) }
     #expect(look.help?.contains("older build") == true && look.showsReset)
     f.observe(usable: false, live: true, now: at(26))
     look = PermissionRowLook(f, now: at(26))
-    #expect(look.statusText == "Granted. Restart Second Hand to finish" && look.tone == .amber && look.action == .restart)
+    #expect(look.statusText == "Granted, needs a restart" && look.tone == .amber && look.action == .restart)
     f.observe(usable: true, live: nil, now: at(27))
     look = PermissionRowLook(f, now: at(27))
     #expect(look.statusText == "Granted" && look.tone == .green && look.action == nil && look.steps.isEmpty)
@@ -183,6 +183,33 @@ final class MemoryAsked: AskedStore, @unchecked Sendable {
     center.setLive(false, for: "permissions")
     #expect(center.pollInterval == nil)
     #expect(PermissionSummary.line(center) == "All set. Second Hand has every permission it needs.")
+}
+
+@MainActor
+@Test func theHeadingFollowsTheStateAndARestartIsSaidOnce() async {
+    #expect(PermissionHeading.title(off: 3, restartNeeded: false) == "Second Hand needs a few permissions")
+    #expect(PermissionHeading.title(off: 1, restartNeeded: true) == "One permission left", "what is still off comes first")
+    #expect(PermissionHeading.title(off: 0, restartNeeded: true) == "Restart Second Hand to finish")
+    #expect(PermissionHeading.title(off: 0, restartNeeded: false) == "Second Hand has what it needs")
+
+    let sys = FakePermissionSystem()
+    sys.usable = [.accessibility, .microphone, .inputMonitoring]
+    let center = PermissionCenter(system: sys, asked: MemoryAsked(), autoPoll: false, now: { at(0) })
+    #expect(PermissionHeading.title(center) == "One permission left")
+    #expect(PermissionSummary.line(center) == nil)
+    sys.live[.screenRecording] = true
+    await center.tick()
+    #expect(center.status(.screenRecording) == .restartNeeded)
+    #expect(PermissionHeading.title(center) == "Restart Second Hand to finish")
+    #expect(PermissionSummary.line(center) == nil, "the row says it, with its Restart button: no third time below")
+    #expect(PermissionSummary.restartRow(center) == .screenRecording)
+    sys.usable.insert(.screenRecording)
+    center.refresh()
+    #expect(PermissionHeading.title(center) == "Second Hand has what it needs")
+    // The microphone is optional: without it a run still has what it needs.
+    sys.usable.remove(.microphone)
+    center.refresh()
+    #expect(PermissionHeading.title(center) == "Second Hand has what it needs")
 }
 
 // MARK: - Coming back after a restart

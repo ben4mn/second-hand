@@ -56,10 +56,11 @@ private func record(_ runs: inout RecentRuns, _ task: String, _ outcome: Session
     let r = runs.runs[0]
     #expect(r.menuTitle.count <= 60 && r.menuTitle.hasSuffix("…"))
     #expect(!r.menuTitle.contains("\n"))
-    #expect(r.detail(now: t0.addingTimeInterval(20)) == "1:15 · just now")
-    #expect(r.detail(now: t0.addingTimeInterval(3 * 60 + 5)) == "1:15 · 3 min ago")
-    #expect(r.detail(now: t0.addingTimeInterval(2 * 3600 + 100)) == "1:15 · 2 h ago")
-    #expect(r.detail(now: t0.addingTimeInterval(3 * 86400)) == "1:15 · 3 d ago")
+    #expect(r.detail(now: t0.addingTimeInterval(20)) == "1 min 15 s · just now")
+    #expect(r.durationHelp == "Took 1 minute 15 seconds")
+    #expect(r.detail(now: t0.addingTimeInterval(3 * 60 + 5)) == "1 min 15 s · 3 min ago")
+    #expect(r.detail(now: t0.addingTimeInterval(2 * 3600 + 100)) == "1 min 15 s · 2 h ago")
+    #expect(r.detail(now: t0.addingTimeInterval(3 * 86400)) == "1 min 15 s · 3 d ago")
 }
 
 @Test func upAndDownStepThroughEarlierTasksLikeAShell() {

@@ -28,9 +28,29 @@ public struct RecentRun: Hashable, Sendable, Identifiable {
         return line.count > 60 ? String(line.prefix(59)) + "…" : line
     }
 
-    /// "0:12 · 3 min ago": how long it took and when it finished.
+    /// "12 s · 3 min ago": how long it took and when it finished.
     public func detail(now: Date = Date()) -> String {
-        "\(HUDState.formatElapsed(duration)) · \(Self.age(now.timeIntervalSince(finishedAt)))"
+        "\(Self.shortDuration(duration)) · \(Self.age(now.timeIntervalSince(finishedAt)))"
+    }
+
+    /// The tooltip for the duration: "Took 12 seconds".
+    public var durationHelp: String { "Took \(Self.longDuration(duration))" }
+
+    /// "6 s", "1 min 5 s", "2 min".
+    static func shortDuration(_ t: TimeInterval) -> String {
+        let s = Int(max(0, t).rounded())
+        if s < 60 { return "\(s) s" }
+        let (m, r) = (s / 60, s % 60)
+        return r == 0 ? "\(m) min" : "\(m) min \(r) s"
+    }
+
+    /// "6 seconds", "1 minute 5 seconds".
+    static func longDuration(_ t: TimeInterval) -> String {
+        let s = Int(max(0, t).rounded())
+        func unit(_ n: Int, _ word: String) -> String { "\(n) \(word)\(n == 1 ? "" : "s")" }
+        if s < 60 { return unit(s, "second") }
+        let (m, r) = (s / 60, s % 60)
+        return r == 0 ? unit(m, "minute") : "\(unit(m, "minute")) \(unit(r, "second"))"
     }
 
     static func age(_ seconds: TimeInterval) -> String {

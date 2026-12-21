@@ -560,6 +560,12 @@ extension Session: VoiceTarget {
         await loop?.userFinishedSpeaking(utterance)
     }
 
+    /// The question pending now (voice binds its answer to it when the user starts to speak).
+    public func pendingQuestionID() async -> PromptID? {
+        guard used, outcome == nil, let loop, case .waitingForUser(.question) = await loop.state else { return nil }
+        return await loop.pendingPromptID
+    }
+
     /// Plans ahead for a draft task (a warm session that has not run yet).
     public func prepare(draft: String) async {
         guard !used else { return }

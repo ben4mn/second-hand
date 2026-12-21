@@ -1,0 +1,123 @@
+import Foundation
+import SecondHandProtocol
+
+/// A model provider failure in plain words: what happened and what to do. The view
+/// shows `text`; the technical message stays for Copy.
+///
+/// A run's outcome carries the provider's message only (`SessionOutcome.failed`,
+/// `PauseInfo.error`), so `init?(message:)` reads it: the HTTP status the providers put
+/// first ("HTTP 401: ..."), the error types they name, and the loop's own time-out
+/// lines. Where a typed `ModelError` exists (the readiness check), `init?(_:)` uses its
+/// kind as well.
+public enum ProviderProblem: String, Hashable, Sendable, CaseIterable {
+    /// 401 or 403: the key was refused.
+    case keyRefused
+    /// 401 or 403 for a key a command printed (`CommandKeyResolver`).
+    case commandKeyRefused
+    /// 429.
+    case rateLimited
+    /// 5xx, 529, "overloaded".
+    case providerTrouble
+    /// No reply, or the reply stopped, within the time limit.
+    case timedOut
+    /// The server could not be reached.
+    case noConnection
+
+    public var text: String {
+        switch self {
+        case .keyRefused: "The server refused the key. Check the key in Settings."
+        case .commandKeyRefused: "The server refused the key from your command. Sign in again with your tool, then try again."
+        case .rateLimited: "The model provider is limiting requests. Try again in a moment."
+        case .providerTrouble: "The model provider is having trouble. Try again."
+        case .timedOut: "The model did not answer in time."
+        case .noConnection: "No connection to the model server."
+        }
+    }
+
+    /// The same problem for a key that came from a command (only a refused key differs).
+    public func forCommandKey(_ fromCommand: Bool) -> ProviderProblem {
+        fromCommand && self == .keyRefused ? .commandKeyRefused : self
+    }
+
+    /// From a typed error: the message first (it holds the HTTP status), then the kind.
+    public init?(_ error: ModelError) {
+        if let p = ProviderProblem(message: error.message) {
+            self = p
+            return
+        }
+        let m = error.message.lowercased()
+        switch error.kind {
+        case .auth:
+            // A key that is not there was never refused: the caller says "add a key".
+            if m.contains("no api key") || m.contains("could not read the api key") { return nil }
+            self = .keyRefused
+        case .rateLimited:
+            self = m.contains("overloaded") ? .providerTrouble : .rateLimited
+        case .network:
+            self = Self.mentionsTimeOut(m) ? .timedOut : .noConnection
+        case .provider:
+            guard error.retryable else { return nil }
+            self = .providerTrouble
+        case .invalidRequest, .cancelled:
+            return nil
+        }
+    }
+
+    /// From a message as a run's outcome carries it. Nil when it is not a provider failure
+    /// these words fit (the message is then shown as it is).
+    public init?(message: String) {
+        let m = message.lowercased()
+        if let status = Self.httpStatus(m) {
+            switch status {
+            case 401, 403: self = .keyRefused
+            case 408: self = .timedOut
+            case 429: self = m.contains("overloaded") ? .providerTrouble : .rateLimited
+            case 500...599: self = .providerTrouble
+            default: return nil
+            }
+            return
+        }
+        if ["authentication_error", "permission_error", "invalid x-api-key", "invalid api key", "invalid_api_key", "incorrect api key"]
+            .contains(where: m.contains) {
+            self = .keyRefused
+        } else if m.contains("overloaded") || m.contains("api_error") || m.contains("server_error") || m.contains("internal server error")
+                    || m.contains("bad gateway") || m.contains("service unavailable") {
+            self = .providerTrouble
+        } else if m.contains("rate_limit") || m.contains("rate limit") || m.contains("too many requests") {
+            self = .rateLimited
+        } else if m.contains("no reply from the model within") || m.contains("the model stopped sending for") || Self.mentionsTimeOut(m) {
+            self = .timedOut
+        } else if m.contains("network error") || m.contains("offline") || m.contains("not connected to the internet")
+                    || m.contains("could not connect to the server") || m.contains("cannot connect") || m.contains("connection refused")
+                    || m.contains("hostname could not be found") || m.contains("cannot find host") || m.contains("network connection was lost") {
+            self = .noConnection
+        } else {
+            return nil
+        }
+    }
+
+    static func mentionsTimeOut(_ lowercased: String) -> Bool {
+        lowercased.contains("timed out") || lowercased.contains("timeout")
+    }
+
+    /// The status of "HTTP 429" (or "http 429:") in a message.
+    static func httpStatus(_ lowercased: String) -> Int? {
+        guard let r = lowercased.range(of: "http ") else { return nil }
+        let digits = lowercased[r.upperBound...].prefix(3)
+        guard digits.count == 3, digits.allSatisfy(\.isNumber) else { return nil }
+        return Int(digits)
+    }
+}
+
+/// Which provider refused a key, from the failure message and the setup: a model that
+/// failed to start names its role ("Could not start the watcher model (...)"); an error
+/// in the middle of a run is the actor's (only the actor's errors pause or fail a run).
+public enum KeyRefusal {
+    public static func provider(message: String, setup: ModelSetup) -> ProviderKind? {
+        guard ProviderProblem(message: message) == .keyRefused else { return nil }
+        for role in ModelRole.allCases where message.hasPrefix("Could not start the \(role.rawValue) model") {
+            return setup.choice(for: role).provider
+        }
+        return setup.actor.provider
+    }
+}

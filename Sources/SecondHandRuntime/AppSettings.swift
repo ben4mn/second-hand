@@ -1,4 +1,5 @@
 import Foundation
+import SecondHandAgent
 import SecondHandCore
 import SecondHandProtocol
 import SecondHandProviders
@@ -71,12 +72,15 @@ public struct AppSettings: Codable, Hashable, Sendable {
     public var measuredChecks: [ReadinessCheckResult]
     public var onboardingDone: Bool
     public var voice: VoiceSettings
+    /// "Plan before acting": the planner writes a plan before the first action and the
+    /// actor waits for it (`AgentSettings.planFirst`). Setups without a planner ignore it.
+    public var planFirst: Bool
 
     public init(presetID: String = "anthropic-fast", roleOverrides: [String: ModelChoice] = [:],
                 compatibleBaseURL: String = RuntimeCatalog.localBaseURL.absoluteString, hotkey: HotkeySpec = .default,
                 cursorSpeed: MoveSpeed = .fast, blockedApps: [String] = [], auditDirectory: String? = nil,
                 showOverlay: Bool = true, measuredChecks: [ReadinessCheckResult] = [], onboardingDone: Bool = false,
-                voice: VoiceSettings = VoiceSettings()) {
+                voice: VoiceSettings = VoiceSettings(), planFirst: Bool = false) {
         self.presetID = presetID
         self.roleOverrides = roleOverrides
         self.compatibleBaseURL = compatibleBaseURL
@@ -88,11 +92,12 @@ public struct AppSettings: Codable, Hashable, Sendable {
         self.measuredChecks = measuredChecks
         self.onboardingDone = onboardingDone
         self.voice = voice
+        self.planFirst = planFirst
     }
 
     private enum CodingKeys: String, CodingKey {
         case presetID, roleOverrides, compatibleBaseURL, hotkey, cursorSpeed, blockedApps, auditDirectory, showOverlay, measuredChecks, onboardingDone
-        case voice
+        case voice, planFirst
     }
 
     /// Missing fields take their defaults, so older settings keep loading.
@@ -110,6 +115,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         measuredChecks = (try? c.decodeIfPresent([ReadinessCheckResult].self, forKey: .measuredChecks)) ?? d.measuredChecks
         onboardingDone = try c.decodeIfPresent(Bool.self, forKey: .onboardingDone) ?? d.onboardingDone
         voice = (try? c.decodeIfPresent(VoiceSettings.self, forKey: .voice)) ?? d.voice
+        planFirst = (try? c.decodeIfPresent(Bool.self, forKey: .planFirst)) ?? d.planFirst
     }
 
     // MARK: Setup
@@ -174,6 +180,14 @@ public struct AppSettings: Codable, Hashable, Sendable {
             out.append(c.provider)
         }
         return out
+    }
+
+    /// The agent's settings for a run of `setup`: "Plan before acting" only when the
+    /// setup has a planner to wait for.
+    public func agentSettings(for setup: ModelSetup) -> AgentSettings {
+        var a = AgentSettings()
+        a.planFirst = planFirst && setup.planner != nil
+        return a
     }
 
     // MARK: Paths and wiring

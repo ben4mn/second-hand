@@ -127,7 +127,7 @@ func pumpDropsIgnoredEventsAndBatchesTheRestInOrder() async throws {
     let tested = SetupSnapshot(settings: AppSettings(presetID: "fast"), catalog: cat).banner
     #expect(tested.basis == "Tested: passed 10 of 10 real test tasks (2026-12-14)")
     let estimated = SetupSnapshot(settings: AppSettings(presetID: "slow"), catalog: cat).banner
-    #expect(estimated.basis == "Estimated from the model catalog; not tested")
+    #expect(estimated.basis == "Estimated from the model catalog")
     var custom = AppSettings(presetID: "fast")
     custom.setOverride(TestCatalog.slow, for: .watcher)
     #expect(SetupSnapshot(settings: custom, catalog: cat).banner.basis.hasPrefix("Estimated"), "the preset's tests do not cover a changed setup")

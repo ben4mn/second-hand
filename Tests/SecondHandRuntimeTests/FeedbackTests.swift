@@ -88,7 +88,8 @@ import Testing
     #expect(RunResult(.stopped).headline == "Stopped")
     let afterError = RunResult(.stopped, pausedError: "Rate limited by the provider")
     #expect(afterError.kind == .failed && afterError.staysUntilClosed, "a stop caused by an error stays")
-    #expect(afterError.headline == "Stopped after an error" && afterError.detail == "Rate limited by the provider")
+    #expect(afterError.headline == "Stopped after an error" && afterError.detail == ProviderProblem.rateLimited.text)
+    #expect(afterError.technical == "Rate limited by the provider", "the provider's words stay for Copy")
     #expect(RunResult(.timedOut).staysUntilClosed)
     #expect(RunResult(.blockedByReadiness("cannot see")).headline == "Did not start")
 }

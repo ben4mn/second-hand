@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import SecondHandAgent
 import Testing
 @testable import SecondHandRuntime
 
@@ -92,28 +93,39 @@ private func mouse(_ type: CGEventType, at p: CGPoint = CGPoint(x: 40, y: 40), o
 @Test func allowWaitsAfterAPromptAppearsAndAfterEveryAnswer() {
     let t0 = Date(timeIntervalSince1970: 500)
     func at(_ s: TimeInterval) -> Date { t0.addingTimeInterval(s) }
+    func request(_ id: PromptID, _ text: String) -> SessionEvent { .promptRequest(PromptRequest(id: id, prompt: .confirm(text))) }
     var gate = ConfirmationGate()
     #expect(!gate.mayAllow(now: t0), "no prompt yet")
     #expect(ConfirmationGate.armDelay == 0.5)
 
-    gate.observe(.prompt(.confirm("Send the email to Pat?")), now: at(0))
+    let first = PromptID()
+    gate.observe(request(first, "Send the email to Pat?"), now: at(0))
     #expect(!gate.mayAllow(now: at(0.49)), "a double-click cannot approve what just appeared")
     #expect(gate.mayAllow(now: at(0.5)))
+    #expect(gate.mayAllow(first, now: at(0.5)))
     #expect(gate.armsAt == at(0.5))
-    // The loop's state change for the same prompt keeps the clock.
+    // The loop's state change and the id-less prompt event for it change nothing.
     gate.observe(.state(.waitingForUser(.confirmation("Send the email to Pat?"))), now: at(0.3))
-    #expect(gate.mayAllow(now: at(0.5)))
+    gate.observe(.prompt(.confirm("Send the email to Pat?")), now: at(0.3))
+    gate.observe(request(first, "Send the email to Pat?"), now: at(0.4))
+    #expect(gate.mayAllow(now: at(0.5)), "the same request seen again keeps the clock")
 
-    gate.observe(.prompt(.confirm("Delete 40 files?")), now: at(0.6))
-    #expect(!gate.mayAllow(now: at(1.0)), "new text restarts the wait")
-    #expect(gate.mayAllow(now: at(1.1)))
+    let second = PromptID()
+    gate.observe(request(second, "Delete 40 files?"), now: at(0.6))
+    #expect(!gate.mayAllow(now: at(1.0)), "a new prompt restarts the wait")
+    #expect(gate.mayAllow(second, now: at(1.1)))
+    #expect(!gate.mayAllow(first, now: at(1.1)), "Allow for the prompt it replaced never works")
 
     gate.noteAnswered()
     #expect(!gate.mayAllow(now: at(5)), "after an answer, nothing until the next prompt")
     #expect(gate.armsAt == nil)
     gate.observe(.state(.acting), now: at(5))
     #expect(!gate.mayAllow(now: at(6)))
-    gate.observe(.prompt(.confirm("Delete 40 files?")), now: at(6))
+    let third = PromptID()
+    gate.observe(request(third, "Delete 40 files?"), now: at(6))
     #expect(!gate.mayAllow(now: at(6.2)), "the same text asked again is a new prompt")
-    #expect(gate.mayAllow(now: at(6.5)))
+    #expect(gate.mayAllow(third, now: at(6.5)))
+
+    gate.observe(.promptRequest(PromptRequest(id: PromptID(), prompt: .question("Which file?"))), now: at(7))
+    #expect(!gate.mayAllow(now: at(9)), "a question leaves nothing to allow")
 }

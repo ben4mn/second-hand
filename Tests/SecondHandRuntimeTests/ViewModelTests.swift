@@ -15,7 +15,7 @@ import Testing
     let cat = TestCatalog.catalog
     let a = ReadinessBanner(SetupGrader.grade(TestCatalog.fastSetup, catalog: cat), catalog: cat)
     #expect(a.grade == .A && a.style == .none && !a.allowsRunAnyway && a.mayRun(runAnyway: false))
-    #expect(a.basis == "Estimated from the model catalog; not tested")
+    #expect(a.basis == "Estimated from the model catalog")
 
     let c = ReadinessBanner(SetupGrader.grade(ModelSetup(actor: TestCatalog.slow), catalog: cat), catalog: cat)
     #expect(c.grade == .C)
@@ -66,7 +66,7 @@ import Testing
     #expect(options.map(\.id) == ["fast", "blind", "slow", "live"])
     #expect(options.last?.runnable == false)
     #expect(options.first { $0.id == "blind" }?.grade == .F)
-    #expect(options.first { $0.id == "slow" }?.warning == "slow")
+    #expect(options.first { $0.id == "slow" }?.warning == "slow.", "a warning is a sentence")
 }
 
 @Test func roleModelMenus() {
@@ -352,7 +352,7 @@ func setupCheckerGradesFromMeasurements() async throws {
     #expect(options.first { $0.id == "fast" }?.menuTitle == "Fast One (A)")
     #expect(options.first { $0.id == "slow" }?.menuTitle == "Slow (C)")
     let untested = PresetOption(id: "x", name: "New", summary: "", warning: nil, grade: .C, untested: true, runnable: true)
-    #expect(untested.menuTitle == "New (C, untested)")
+    #expect(untested.menuTitle == "New (not tested yet)", "no letter for a grade nothing stands behind")
 }
 
 @Test func thePresetCardSaysWhatEachRoleUses() throws {

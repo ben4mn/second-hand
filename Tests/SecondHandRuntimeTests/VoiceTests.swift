@@ -104,6 +104,12 @@ actor FakeVoiceTarget: VoiceTarget {
     func userFinishedSpeaking(_ utterance: Utterance) { calls.append("finished:\(utterance.text)") }
     func prepare(draft: String) { calls.append("prepare:\(draft)") }
     func answer(_ text: String) { calls.append("answer:\(text)") }
+    var question: PromptID?
+    func setQuestion(_ id: PromptID?) { question = id }
+    func pendingQuestionID() -> PromptID? { question }
+    func answer(id: PromptID, text: String, source: AnswerSource) {
+        calls.append("answer:\(id == question ? "pending" : "other"):\(source.rawValue):\(text)")
+    }
     func stop() { calls.append("stop") }
     func discard() { calls.append("discard") }
     func noteVoice(_ event: VoiceEvent) { noted.append(event) }
@@ -536,4 +542,67 @@ func transcribePrintsResultsAndTheTranscript() async {
 struct TranscribeFailure: Error, CustomStringConvertible {
     let description: String
     init(_ d: String) { description = d }
+}
+
+// MARK: - Spoken answers carry the question's id
+
+@Test(.timeLimit(.minutes(1)))
+func aSpokenAnswerGoesToTheQuestionOnScreenWhenTheUserBeganToSpeak() async {
+    let source = FakeVoiceSource()
+    let c = controller(source)
+    let target = FakeVoiceTarget(mode: .running(.waitingForUser(.question("Which folder?"))))
+    let asked = PromptID()
+    await target.setQuestion(asked)
+    await c.attach(target)
+    await c.startListening()
+    await deliver([.speechStarted, .utteranceEnded(Utterance(text: "Desktop"))], to: source, c)
+    #expect(await target.calls == ["answer:pending:voice:Desktop"], "answered by id, as spoken")
+
+    // A new question replaces the first while the user is still talking: the answer keeps
+    // the first one's id, which the session ignores, so the new question is never answered.
+    await deliver([.speechStarted], to: source, c)
+    await target.setQuestion(PromptID())
+    await deliver([.utteranceEnded(Utterance(text: "Documents"))], to: source, c)
+    #expect(await target.calls.last == "answer:other:voice:Documents")
+    await c.close()
+}
+
+@Test(.timeLimit(.minutes(1)))
+func voiceNeverAnswersAConfirmationOrAQuestionAskedAfterTheUserBeganToSpeak() async {
+    let source = FakeVoiceSource()
+    let c = controller(source)
+    let target = FakeVoiceTarget(mode: .running(.waitingForUser(.confirmation("Send it?"))))
+    await target.setQuestion(PromptID()) // even if one were reported
+    await c.attach(target)
+    await c.startListening()
+    await deliver([.speechStarted, .utteranceEnded(Utterance(text: "yes, allow it"))], to: source, c)
+    #expect(await target.calls.isEmpty, "a confirmation is never answered by voice")
+
+    // Speech that began before the question existed does not answer it.
+    await target.setMode(.running(.idle))
+    await deliver([.speechStarted], to: source, c)
+    await target.setMode(.running(.waitingForUser(.question("Which folder?"))))
+    await deliver([.utteranceEnded(Utterance(text: "Desktop"))], to: source, c)
+    #expect(await target.calls.isEmpty)
+    await c.close()
+}
+
+@Test(.timeLimit(.minutes(3)))
+func aSpokenAnswerAnswersARealSessionsQuestion() async throws {
+    let env = FakeEnvironment(turns: [[.action("ask \"Which folder?\"\n")], [.action("done \"opened\"\n")]])
+    let session = makeSession(env)
+    let rec = EventRecorder(session)
+    let source = FakeVoiceSource()
+    let c = controller(source)
+    await c.attach(session)
+    await c.startListening()
+    async let outcome = session.run(task: "open the folder")
+    let request = try #require(await rec.waitFor { $0.promptRequest != nil }?.promptRequest)
+    #expect(await eventually { await session.pendingQuestionID() == request.id })
+    await source.emit(.speechStarted)
+    await source.emit(.utteranceEnded(Utterance(text: "Desktop")))
+    #expect(await outcome == .done(summary: "opened", verified: nil))
+    let second = try #require(await env.actor.sentInputs.dropFirst().first)
+    #expect(second.notes.contains(.userAnswered("Desktop")))
+    await c.close()
 }

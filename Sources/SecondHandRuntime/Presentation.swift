@@ -22,37 +22,61 @@ public struct ReadinessBanner: Hashable, Sendable {
     public var grade: ReadinessGrade
     public var style: Style
     public var title: String
-    /// Reasons, worst first (info-level notes left out of the banner).
+    /// Reasons, worst first (info-level notes left out of the banner), each a sentence.
+    /// None repeats the title or the basis line.
     public var messages: [String]
     /// Every note, for the settings detail list.
     public var allNotes: [String]
     /// A better preset to switch to.
     public var recommendation: CatalogPreset?
+    /// Why to switch, one sentence beside the button: "Anthropic Fast is tested and graded A."
+    public var recommendationLine: String?
+    /// What the letter rests on: "Tested: ...", "Measured on this Mac ...", "Estimated
+    /// from the model catalog". Empty when there is no letter (`notTested`).
     public var basis: String
-    /// The actor's speed or accuracy was never measured: show "untested" beside the grade.
+    /// The actor's speed or accuracy was never measured (no check, no test results, no
+    /// verified catalog numbers).
     public var untested: Bool
 
     public var allowsRunAnyway: Bool { style == .blocked }
+
+    /// Nothing measured or tested stands behind the grade: its C is a cap, not a result.
+    /// The chip shows a dash and the headline says so ("Not tested yet").
+    public var notTested: Bool { untested && grade != .F }
+
+    /// The chip's letter, nil for a dash.
+    public var chipGrade: ReadinessGrade? { notTested ? nil : grade }
+
+    /// The headline of an untested setup, and what the hint and banner say for it.
+    public static let notTestedTitle = "Not tested yet. Check this setup to see its speed and accuracy."
 
     /// `taskResults`: the preset's real test tasks, when the setup is the preset's own.
     public init(_ r: SetupReadiness, catalog: ModelCatalog, measuredAt: Date? = nil, taskResults: TaskResults? = nil) {
         grade = r.grade
         untested = r.untested
+        let notTested = r.untested && r.grade != .F
         switch r.grade {
         case .A, .B:
             style = .none
             title = r.grade == .A ? "Ready" : "Ready, a little slower"
         case .C:
             style = .caution
-            title = r.untested ? "Untested setup: it may be slow or miss clicks" : "This setup may be slow or miss clicks"
+            title = notTested ? Self.notTestedTitle : "This setup may be slow or miss clicks"
         case .F:
             style = .blocked
             title = "This setup cannot drive the screen well"
         }
-        messages = r.warnings.filter { $0.severity != .info }.map(\.message)
-        if messages.isEmpty, style != .none { messages = r.warnings.map(\.message) }
-        allNotes = r.warnings.map(\.message)
-        recommendation = r.recommendedPresetID.flatMap { catalog.preset(id: $0) }
+        let worthShowing = r.warnings.filter { $0.severity != .info }.map(\.message)
+        messages = worthShowing.isEmpty && style != .none ? r.warnings.map(\.message) : worthShowing
+        if notTested { messages.removeAll(where: Self.saysUntested) } // the headline says it
+        messages = messages.map(Self.sentence)
+        allNotes = r.warnings.map(\.message).filter { !notTested || !Self.saysUntested($0) }.map(Self.sentence)
+        let rec = r.recommendedPresetID.flatMap { catalog.preset(id: $0) }
+        recommendation = rec
+        recommendationLine = rec.map { p in
+            let g = SetupGrader.grade(preset: p, catalog: catalog)
+            return p.taskResults != nil ? "\(p.name) is tested and graded \(g.grade.rawValue)." : "\(p.name) is graded \(g.grade.rawValue)."
+        }
         // The measured or tested fact first, saying plainly which it is.
         switch r.basis {
         case .catalog:
@@ -61,7 +85,7 @@ public struct ReadinessBanner: Hashable, Sendable {
                 let repeated = "Passed \(t.passed) of \(t.total) test tasks"
                 messages.removeAll { $0.hasPrefix(repeated) }
             } else {
-                basis = "Estimated from the model catalog; not tested"
+                basis = notTested ? "" : "Estimated from the model catalog"
             }
         case .measured:
             if let d = measuredAt {
@@ -70,6 +94,16 @@ public struct ReadinessBanner: Hashable, Sendable {
                 basis = "Measured on this Mac by the readiness check"
             }
         }
+    }
+
+    /// A grader note that says a model is untested ("... is untested: ...; run the readiness check").
+    static func saysUntested(_ message: String) -> Bool { message.contains(" is untested") }
+
+    /// Ends `text` with a full stop unless it ends a sentence already.
+    public static func sentence(_ text: String) -> String {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let last = t.last, !".!?".contains(last) else { return t }
+        return t + "."
     }
 
     /// Whether Run is allowed: grade F only with the user's explicit "Run anyway".
@@ -92,9 +126,15 @@ public struct PresetOption: Hashable, Sendable, Identifiable {
 }
 
 extension PresetOption {
-    /// An item of the Settings preset pop-up: "Anthropic Fast (A)", "OpenAI (C, untested)".
+    /// Graded on nothing measured or tested: the chip shows a dash, not the C cap.
+    public var notTested: Bool { untested && grade != .F }
+
+    /// The chip's letter, nil for a dash.
+    public var chipGrade: ReadinessGrade? { notTested ? nil : grade }
+
+    /// An item of the Settings setup pop-up: "Anthropic Fast (A)", "My Gateway (not tested yet)".
     public var menuTitle: String {
-        "\(name) (\(grade.rawValue)\(untested ? ", untested" : ""))"
+        notTested ? "\(name) (not tested yet)" : "\(name) (\(grade.rawValue))"
     }
 }
 
@@ -112,13 +152,19 @@ public struct PresetDetail: Hashable, Sendable {
     public var untested: Bool
     /// Actor, planner, watcher and safety, with the model each uses.
     public var roles: [Role]
+    /// The setup names a planner (`AgentSettings.planFirst` can wait for its plan).
+    public var hasPlanner: Bool
+
+    public var notTested: Bool { untested && grade != .F }
+    public var chipGrade: ReadinessGrade? { notTested ? nil : grade }
 
     public init?(presetID: String?, catalog: ModelCatalog) {
         guard let id = presetID, let p = catalog.preset(id: id) else { return nil }
         let graded = SetupGrader.grade(preset: p, catalog: catalog)
         name = p.name
         summary = p.summary
-        warning = p.warning
+        warning = p.warning.map(ReadinessBanner.sentence)
+        hasPlanner = p.setup.planner != nil
         grade = graded.grade
         untested = graded.untested
         func title(_ c: ModelChoice) -> String { catalog.model(c)?.displayName ?? c.modelID }
@@ -150,7 +196,7 @@ public enum SetupPicker {
     public static func presets(_ catalog: ModelCatalog) -> [PresetOption] {
         let all = catalog.presets.map { p -> PresetOption in
             let graded = SetupGrader.grade(preset: p, catalog: catalog)
-            return PresetOption(id: p.id, name: p.name, summary: p.summary, warning: p.warning,
+            return PresetOption(id: p.id, name: p.name, summary: p.summary, warning: p.warning.map(ReadinessBanner.sentence),
                          grade: graded.grade, untested: graded.untested,
                          runnable: RuntimeCatalog.isRunnable(p, catalog: catalog))
         }
@@ -202,12 +248,65 @@ public enum CommandBarLogic {
 
     /// The hint under the text field, if any.
     public static func hint(banner: ReadinessBanner, runAnyway: Bool, missingKeys: [ProviderKind]) -> String? {
-        if let p = missingKeys.first { return "Add your \(p.displayName) API key in Settings." }
+        if let p = missingKeys.first { return "Add your \(p.shortName) API key in Settings." }
         switch banner.style {
         case .blocked: return runAnyway ? "Running anyway: \(banner.messages.first ?? banner.title)" : banner.messages.first ?? banner.title
-        case .caution: return banner.messages.first
+        case .caution: return banner.notTested ? ReadinessBanner.notTestedTitle : banner.messages.first ?? banner.title
         case .none: return nil
         }
+    }
+}
+
+// MARK: - Keys and onboarding
+
+extension ProviderKind {
+    /// The name in a sentence ("Add the OpenAI-compatible key"): the display name without
+    /// its examples.
+    public var shortName: String { self == .openAICompatible ? "OpenAI-compatible" : displayName }
+}
+
+public enum KeyStatus {
+    /// Providers the setup needs a key for (`AppSettings.providersNeedingKeys`: a
+    /// loopback server needs none) that have no key: none saved in the Keychain, none in
+    /// the environment, and no active key command.
+    public static func missing(needed: [ProviderKind], stored: Set<ProviderKind>, environment: Set<ProviderKind>,
+                               fromCommand: Set<ProviderKind> = []) -> [ProviderKind] {
+        needed.filter { !stored.contains($0) && !environment.contains($0) && !fromCommand.contains($0) }
+    }
+}
+
+/// Words of the welcome guide that depend on the setup and the app's state.
+public enum OnboardingCopy {
+    /// Step 3's title, named by what the setup needs: its server ("Connect My Gateway"),
+    /// else its key ("Add your Anthropic key").
+    public static func connectStepTitle(setupName: String, needsServer: Bool, keysNeeded: [ProviderKind]) -> String {
+        if needsServer || keysNeeded.isEmpty { return "Connect \(setupName)" }
+        return keysNeeded.count == 1 ? "Add your \(keysNeeded[0].shortName) key" : "Add your keys"
+    }
+
+    /// The last line of the test step: the shortcut, or why it does not work.
+    public static func shortcutLine(_ hotkey: HotkeySpec, available: Bool) -> String {
+        available ? "Afterwards, press \(hotkey.display) anywhere to give Second Hand a task."
+            : "\(hotkey.display) is not working: another app or macOS already uses it. Choose a different shortcut in Settings, General."
+    }
+
+    /// Why "Run the test" cannot start, once, and where to fix it. Nil when it can.
+    public static func testNotice(missingKeys: [ProviderKind], runHint: String?, banner: ReadinessBanner) -> String? {
+        if let p = missingKeys.first { return "Add the \(p.shortName) key in step 3 first (Back)." }
+        // The banner says why already when there is one.
+        return banner.style == .none ? runHint : nil
+    }
+}
+
+/// The "Plan before acting" switch (`AppSettings.planFirst`).
+public enum PlanFirstSwitch {
+    public static let title = "Plan before acting"
+    public static let caption = "Starts slower. Can help on long tasks."
+    public static let noPlannerReason = "This setup has no planner."
+
+    /// Why the switch is off and disabled, nil when it can be used.
+    public static func disabledReason(_ setup: ModelSetup) -> String? {
+        setup.planner == nil ? noPlannerReason : nil
     }
 }
 
@@ -240,6 +339,18 @@ public struct HUDState: Hashable, Sendable {
     /// The error the run is paused on, until it resumes. A stop that follows it reads as
     /// a failure ("Stopped after an error").
     public var pausedError: String?
+    /// The newest prompt the session asked, with the id that answers it. It stays until
+    /// the next one replaces it: the loop's state and its prompts come on two streams,
+    /// so a state change may arrive between a prompt and its request.
+    public var promptRequest: PromptRequest?
+    /// What the session waits on (planning, checking the result, recovering), nil when
+    /// it waits on nothing.
+    public var activity: SessionActivity?
+    /// The model failed or went quiet and the turn is being sent again.
+    public var modelRetrying = false
+    /// The setup's key for the failing provider came from a command (a refused key then
+    /// reads "Sign in again with your tool").
+    public var keyFromCommand = false
 
     public init() {}
 
@@ -255,6 +366,11 @@ public struct HUDState: Hashable, Sendable {
         switch event {
         case .readiness:
             break
+        case .promptRequest(let r):
+            promptRequest = r
+            mode = .waiting(r.prompt)
+            activity = nil
+            modelRetrying = false
         case .preparing:
             mode = .preparing
             if startedAt == nil { startedAt = now }
@@ -282,27 +398,58 @@ public struct HUDState: Hashable, Sendable {
         case .command(let c):
             currentCommand = Self.describe(c)
             commandCount += 1
+            modelRetrying = false
         case .say(let s):
             lastSay = s
+            modelRetrying = false
         case .prompt(let p):
             mode = .waiting(p)
         case .paused(let p):
             mode = .paused(p)
+            activity = nil
+            modelRetrying = false
             if case .error(let m) = p { pausedError = m }
         case .resumed:
             mode = .running
             warning = nil
             pausedError = nil
         case .warning(let w):
-            warning = w
+            // The loop's retry line is technical: the pill says it in plain words instead.
+            if Self.isRetryWarning(w) { modelRetrying = true } else { warning = w }
+        case .activity(let a):
+            activity = a
+            if a != nil { modelRetrying = false }
         case .finished(let o):
             mode = .finished(o)
             finishedAt = now
+            activity = nil
+            modelRetrying = false
         case .voice(let e):
             voice.apply(e)
-        case .thought, .receipt, .plan, .watcher, .latency, .teardown, .activity, .promptRequest:
+        case .thought, .receipt, .plan, .watcher, .latency, .teardown:
             break
         }
+    }
+
+    /// The id to answer the prompt on screen with: the newest request, if it is the
+    /// prompt shown. Nil while the shown prompt's own request has not arrived yet.
+    public var answerablePromptID: PromptID? {
+        guard case .waiting(let p) = mode, let r = promptRequest, r.prompt == p else { return nil }
+        return r.id
+    }
+
+    /// The loop's line when it sends a failed or silent turn again
+    /// ("Model error (network); retrying").
+    public static func isRetryWarning(_ w: String) -> Bool {
+        w.hasPrefix("Model error (") && w.hasSuffix("; retrying")
+    }
+
+    /// The pill's line while the model is retried.
+    public static let retryingLine = "The model is slow. Trying again"
+
+    /// The error the run is paused on, in plain words when it is a provider failure.
+    public var pausedErrorText: String? {
+        pausedError.map { m in ProviderProblem(message: m).map { $0.forCommandKey(keyFromCommand).text } ?? m }
     }
 
     /// False for events `apply` ignores, so a UI can drop them before they reach the
@@ -327,7 +474,7 @@ public struct HUDState: Hashable, Sendable {
     /// How the run ended, once it has.
     public var result: RunResult? {
         guard case .finished(let o) = mode else { return nil }
-        return RunResult(o, pausedError: pausedError)
+        return RunResult(o, pausedError: pausedError, keyFromCommand: keyFromCommand)
     }
 
     /// Headline text.
@@ -348,19 +495,27 @@ public struct HUDState: Hashable, Sendable {
 
     /// The line under the headline: what the agent is doing now, in plain words, else
     /// the task. While it waits on the user (a prompt, a pause) or has finished, the
-    /// task: the last command would be stale.
+    /// task: the last command would be stale. A retry or a wait (planning, checking the
+    /// result) comes before the last command, which is stale then too.
     public var subtitle: String {
         switch mode {
         case .finished, .waiting, .paused: task
-        default: currentCommand ?? (task.isEmpty ? "Starting…" : task)
+        default: doingLine ?? (task.isEmpty ? "Starting…" : task)
         }
+    }
+
+    /// What the agent is doing, in plain words, while it runs.
+    private var doingLine: String? {
+        if modelRetrying { return Self.retryingLine }
+        if let activity { return activity.label }
+        return currentCommand
     }
 
     /// True when `subtitle` is what the agent is doing (one line); false when it is the
     /// task, which wraps so it is never cut.
     public var subtitleIsCommand: Bool {
         switch mode {
-        case .preparing, .running: currentCommand != nil
+        case .preparing, .running: doingLine != nil
         default: false
         }
     }
@@ -423,6 +578,17 @@ public struct HUDState: Hashable, Sendable {
     }
 }
 
+extension SessionActivity {
+    /// The pill's plain-word line for the wait.
+    public var label: String {
+        switch self {
+        case .planning: "Planning"
+        case .checkingResult: "Checking the result"
+        case .recovering: "Trying another way"
+        }
+    }
+}
+
 /// The pill's buttons. The ones after which the agent goes on typing give the
 /// keyboard back, so its keys never land in the pill.
 public enum HUDAction: Hashable, Sendable {
@@ -452,19 +618,27 @@ public struct RunResult: Hashable, Sendable {
     /// "Done", "Failed", "Stopped after an error", ...
     public var headline: String
     /// The summary or the error message in full, nil when there is nothing more to say.
+    /// A provider failure reads in plain words (`ProviderProblem`).
     public var detail: String?
+    /// The provider's own message behind a plain-word `detail`, for Copy.
+    public var technical: String?
+    /// The plain-word problem, when the failure is one.
+    public var problem: ProviderProblem?
 
     /// How long a result that does not stay is shown. The countdown stops while the
     /// pointer is over the pill.
     public static let hideAfterSeconds: TimeInterval = 15
 
     /// `pausedError` is the error the run was paused on when it stopped: that stop
-    /// reads as a failure.
-    public init(_ outcome: SessionOutcome, pausedError: String? = nil) {
+    /// reads as a failure. `keyFromCommand`: the key of the setup's failing provider came
+    /// from a command, so a refused key says to sign in again with that tool.
+    public init(_ outcome: SessionOutcome, pausedError: String? = nil, keyFromCommand: Bool = false) {
         func text(_ s: String) -> String? {
             let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
             return t.isEmpty ? nil : t
         }
+        technical = nil
+        problem = nil
         switch outcome {
         case .done(let summary, let verified):
             kind = .done
@@ -493,13 +667,23 @@ public struct RunResult: Hashable, Sendable {
                 detail = nil
             }
         }
+        // A provider failure says what happened and what to do; the message stays for Copy.
+        if kind == .failed, let m = detail, let p = ProviderProblem(message: m) {
+            problem = p.forCommandKey(keyFromCommand)
+            technical = m
+            detail = p.forCommandKey(keyFromCommand).text
+        }
     }
 
     /// A failure stays on screen until the user closes it or starts another task.
     public var staysUntilClosed: Bool { kind == .failed }
 
-    /// Headline and message, for Copy.
-    public var fullText: String { detail.map { "\(headline): \($0)" } ?? headline }
+    /// Headline and message, for Copy. A plain-word failure keeps the provider's own
+    /// message on the lines after it.
+    public var fullText: String {
+        let head = detail.map { "\(headline): \($0)" } ?? headline
+        return technical.map { "\(head)\n\nDetails: \($0)" } ?? head
+    }
 
     /// The first line of `fullText`, at most 100 characters, for lists and menus.
     public var oneLine: String {

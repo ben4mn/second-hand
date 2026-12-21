@@ -100,6 +100,14 @@ public protocol VoiceTarget: AnyObject, Sendable {
     func userFinishedSpeaking(_ utterance: Utterance) async
     /// Plan ahead for a draft task (a warm session only).
     func prepare(draft: String) async
+    /// The question waiting for an answer now, nil when none is (a confirmation is
+    /// never one: voice never approves).
+    func pendingQuestionID() async -> PromptID?
+    /// Answers the question `id`; ignored unless that question is the one pending.
+    /// Voice passes `.voice`.
+    func answer(id: PromptID, text: String, source: AnswerSource) async
+    /// Answers whatever question is pending. Kept for older callers; the controller
+    /// answers by id.
     func answer(_ text: String) async
     func stop() async
     /// Ends a warm session that never ran.
@@ -140,6 +148,9 @@ public actor VoiceController {
     private var target: (any VoiceTarget)?
     private var consumer: Task<Void, Never>?
     private var rawAudio = false
+    /// The question that was waiting when the user started to speak: the utterance
+    /// answers that one and no other (a question that replaced it is not answered).
+    private var questionAtSpeechStart: PromptID?
     /// True while the microphone is on.
     public private(set) var isListening = false
     /// Events handled so far.
@@ -210,6 +221,13 @@ public actor VoiceController {
             }
         }
         if case .running = mode, !event.isAudio { await target?.noteVoice(event) }
+        if case .speechStarted = event {
+            if case .running(.waitingForUser(.question)) = mode {
+                questionAtSpeechStart = await target?.pendingQuestionID()
+            } else {
+                questionAtSpeechStart = nil
+            }
+        }
         for action in VoiceRouting.actions(for: event, mode: mode, liveAudio: live, options: options) {
             await apply(action, event)
         }
@@ -225,7 +243,10 @@ public actor VoiceController {
         case .finishSpeech(let u):
             await target?.userFinishedSpeaking(u)
         case .answer(let text):
-            await target?.answer(text)
+            // Only the question on screen when the user began to speak; never a confirmation.
+            guard let id = questionAtSpeechStart else { break }
+            questionAtSpeechStart = nil
+            await target?.answer(id: id, text: text, source: .voice)
         case .stopTask:
             await target?.stop()
         case .planAhead(let draft):

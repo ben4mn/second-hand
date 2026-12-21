@@ -67,32 +67,37 @@ public struct PillMouseGate: Hashable, Sendable {
 }
 
 /// Allow (a click or Return) is ignored for half a second after a confirmation
-/// appears or its text changes, and after any answer until the next prompt arrives,
-/// so a double-click cannot approve a second prompt that replaced the first under
-/// the pointer before the user read it. Deny is never delayed.
+/// appears, and after any answer until the next prompt arrives, so a double-click
+/// cannot approve a second prompt that replaced the first under the pointer before the
+/// user read it. Deny is never delayed. A prompt is known by its id
+/// (`SessionEvent.promptRequest`): the same words asked again are a new prompt, and
+/// Allow for an id that is not the one on screen never works.
 public struct ConfirmationGate: Hashable, Sendable {
     public static let armDelay: TimeInterval = 0.5
 
-    public private(set) var prompt: String?
+    /// The confirmation on screen.
+    public private(set) var promptID: PromptID?
     public private(set) var shownAt: Date?
     public private(set) var answered = false
 
     public init() {}
 
-    /// Folds a session event: a confirmation prompt, or the loop waiting on one.
+    /// Folds a session event: a prompt's request. A question in its place leaves
+    /// nothing to allow.
     public mutating func observe(_ event: SessionEvent, now: Date) {
-        switch event {
-        case .prompt(.confirm(let reason)), .state(.waitingForUser(.confirmation(let reason))):
-            promptShown(reason, at: now)
-        default:
-            break
+        guard case .promptRequest(let r) = event else { return }
+        switch r.prompt {
+        case .confirm: promptShown(r.id, at: now)
+        case .question:
+            promptID = nil
+            shownAt = nil
+            answered = false
         }
     }
 
-    public mutating func promptShown(_ reason: String, at now: Date) {
-        // The prompt's own event and the loop's state change both arrive for one prompt.
-        if reason == prompt, shownAt != nil, !answered { return }
-        prompt = reason
+    public mutating func promptShown(_ id: PromptID, at now: Date) {
+        if id == promptID, shownAt != nil { return } // the same prompt, seen again
+        promptID = id
         shownAt = now
         answered = false
     }
@@ -109,5 +114,10 @@ public struct ConfirmationGate: Hashable, Sendable {
     public func mayAllow(now: Date) -> Bool {
         guard let armsAt else { return false }
         return now >= armsAt
+    }
+
+    /// Allow for the confirmation `id` works now: it is the one on screen and the wait is over.
+    public func mayAllow(_ id: PromptID, now: Date) -> Bool {
+        id == promptID && mayAllow(now: now)
     }
 }

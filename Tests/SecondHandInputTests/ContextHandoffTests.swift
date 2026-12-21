@@ -63,6 +63,43 @@ import SecondHandCore
         #expect(lookups.points == [target, target])
     }
 
+    /// Review finding: `key tab` then `type`: the agent's lookup for the typing starts a
+    /// millisecond after the Tab, before the app has moved focus to a password field. The
+    /// gate must look for itself.
+    @Test func theAgentsOwnInputJustBeforeTheLookupForcesAFreshOne() async throws {
+        let lookups = FakeContextProvider()
+        let rig = rig(lookups)
+        let handoff = try #require(rig.handoff)
+        await rig.run(.key([KeyChord([], .named(.tab))]))
+        rig.clock.advance(0.001)
+        _ = await handoff.agentProvider.context(at: nil)
+        await rig.run(.typeDelta("hunter2"), seq: 2)
+        #expect(lookups.points.count == 3, "the key's own gate check, the agent's lookup, then the gate's own")
+    }
+
+    @Test func theAgentsInputAfterTheLookupBeganForcesAFreshOne() async throws {
+        let lookups = FakeContextProvider()
+        let rig = rig(lookups)
+        let handoff = try #require(rig.handoff)
+        await rig.run(.hold(.key(.named(.shift))))
+        rig.clock.advance(2)
+        _ = await handoff.agentProvider.context(at: target)
+        await rig.executor.releaseAll() // the agent lets go of shift after the lookup began
+        await rig.run(click, seq: 2)
+        #expect(lookups.points.count == 3, "the hold's check, the agent's lookup, then the click's own")
+    }
+
+    @Test func aLookupAfterASecondWithoutInputIsReused() async throws {
+        let lookups = FakeContextProvider()
+        let rig = rig(lookups)
+        let handoff = try #require(rig.handoff)
+        await rig.run(.key([KeyChord([], .named(.tab))]))
+        rig.clock.advance(Double(handoff.agentQuietMs) / 1000 + 0.001)
+        _ = await handoff.agentProvider.context(at: target)
+        await rig.run(click, seq: 2)
+        #expect(lookups.points.count == 2, "the key's check and the agent's lookup, reused by the click's gate")
+    }
+
     @Test func withoutAHandoffTheGateAlwaysLooksUp() async {
         let lookups = FakeContextProvider()
         let rig = Rig(gate: { _, _ in .allow }, context: lookups)

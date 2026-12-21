@@ -203,8 +203,11 @@ InputExecutor(..., gate: { command, context in
 **One lookup per command where safe.** The loop looks up the element under each
 input command for its review; through `ContextHandoff` the gate reuses that lookup
 instead of a second one, but only for the same point, when it started at most 50 ms ago,
-no real user input arrived since (`InputArbiter.lastUserInputAt`), and no other check
-used it. After a safety-model call or a confirmation the loop looks up again right
+no real user input arrived since (`InputArbiter.lastUserInputAt`), Hands posted nothing
+from 1 s before it started until the gate check (`InputExecutor.lastPostedAt`: the
+agent's own Tab can move focus to a password field a moment later), and no other check
+used it. In practice that is the first command of a turn; commands chained right after
+other input are looked up again. After a safety-model call or a confirmation the loop looks up again right
 before the command runs, so the gate never gets a lookup from before a wait. An executor
 without a handoff (the script runner) always looks up itself.
 

@@ -56,6 +56,8 @@ public actor InputExecutor: ActionExecutor {
     /// What Hands holds down right now.
     public private(set) var held = HeldState()
     private var pointer: CGPoint?
+    /// When Hands last posted an event (its own input), on `clock`.
+    public private(set) var lastPostedAt: MonotonicInstant?
     private var abortEpoch: UInt64 = 0
     private var isShutOff = false
     private var busy = false
@@ -191,17 +193,17 @@ public actor InputExecutor: ActionExecutor {
         let p = currentPointer()
         for b in held.buttons.reversed() {
             if let e = factory.mouse(EventFactory.type(b, .up), at: p, button: b, clickState: 1, flags: held.flags) {
-                _ = sink.post(e)
+                _ = send(e)
             }
             held.release(button: b)
         }
         for code in held.keys.reversed() {
-            if let e = factory.key(code, down: false, flags: held.flags) { _ = sink.post(e) }
+            if let e = factory.key(code, down: false, flags: held.flags) { _ = send(e) }
             held.release(key: code)
         }
         for m in held.modifiers.reversed() {
             held.release(modifier: m)
-            if let e = factory.modifier(m, flags: held.flags) { _ = sink.post(e) }
+            if let e = factory.modifier(m, flags: held.flags) { _ = send(e) }
         }
         held = HeldState()
     }
@@ -261,7 +263,7 @@ public actor InputExecutor: ActionExecutor {
         if let gate {
             let anchor = command.anchor.map { mapper.screenPoint($0) }
             let context: ActionContext
-            if let reused = contextHandoff?.take(at: anchor, userInputAt: arbiter.lastUserInputAt) {
+            if let reused = contextHandoff?.take(at: anchor, userInputAt: arbiter.lastUserInputAt, agentInputAt: lastPostedAt) {
                 context = reused // the agent looked this up for this command just now
             } else {
                 context = await (contextProvider ?? contextHandoff?.provider)?.context(at: anchor) ?? ActionContext()
@@ -320,7 +322,7 @@ public actor InputExecutor: ActionExecutor {
     private func post(_ event: CGEvent?, _ t: Token) throws {
         try checkpoint(t)
         guard let event else { throw HandsError.eventCreationFailed }
-        guard sink.post(event) else { throw HandsError.postFailed }
+        guard send(event) else { throw HandsError.postFailed }
     }
 
     private func pause(_ seconds: Double, _ t: Token) async throws {
@@ -330,6 +332,13 @@ public actor InputExecutor: ActionExecutor {
     }
 
     private func currentPointer() -> CGPoint { pointer ?? locator.current() }
+
+    /// Posts one synthetic event and notes when (`lastPostedAt`).
+    private func send(_ event: CGEvent) -> Bool {
+        guard sink.post(event) else { return false }
+        lastPostedAt = clock.now()
+        return true
+    }
 
     private func perform(_ command: Command, mapper: CoordinateMapper, token t: Token) async throws {
         switch command {
@@ -471,8 +480,8 @@ public actor InputExecutor: ActionExecutor {
                 guard let down = factory.unicode(s, down: true), let up = factory.unicode(s, down: false) else {
                     throw HandsError.eventCreationFailed
                 }
-                guard sink.post(down) else { throw HandsError.postFailed }
-                guard sink.post(up) else { throw HandsError.postFailed }
+                guard send(down) else { throw HandsError.postFailed }
+                guard send(up) else { throw HandsError.postFailed }
             case .key(let k):
                 let code = KeyCodes.code(for: k)
                 try keyDown(code, flags: held.flags, t)

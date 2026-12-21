@@ -91,6 +91,20 @@ Then each command first waits out the quiet period: pointer 600 ms, click
 If quiet does not come within `maxQuietWait` (3 s) the command returns
 `interrupted`. Key and button ups count for quiet but never emit.
 
+Around a prompt the arbiter records every key and button event with its own stamp
+(`EventStamp`: nanoseconds or mach ticks, whichever is the one plausible reading near
+now, else the callback time) and decides what the person did around the answer
+(`beginPrompt`, `answered`, `openWindow`, `beginCommand`, `closePrompt`; docs/agent-loop.md,
+"Answers and the user's input"). Before an answer given in the app is judged,
+`InputExecutor.syncWithTap()` posts a **tap-sync marker**: a pointer move to where the
+pointer already is, whose user data is `EventTag.marker(n)` (`pack("2NDMK") << 24 | n`)
+instead of the tag. The tap delivers in order, so once it reports the marker
+(`InputArbiter.lastMarkerSeen`) every earlier event has been classified; if it does not
+within `tapSyncTimeout` (200 ms), the answer counts as the person having acted. Markers
+are never input, never interrupt and do not count as Hands' own input (`lastPostedAt`).
+A `CGEvent`'s user data can be set only once (a later set is ignored), so the marker is
+built directly with its own value, never stamped with the tag first.
+
 Two user Escape downs within 1.0 s (inclusive, autorepeat ignored) emit
 `doubleEscape` (= stop), engaged or not. While engaged, the first Esc is also a
 `keyboard` interrupt (pause), the second the stop.
@@ -125,7 +139,17 @@ fields are never read. AX calls use a 250 ms messaging timeout.
 
 `ActionContext` gained three fields for this (`targetAXDescription`,
 `targetAXValue`, `targetIsSecureTextField`); the change is additive with
-defaults, so existing callers compile unchanged.
+defaults, so existing callers compile unchanged. With no point the element is the one
+with keyboard focus.
+
+`AXTargetLookup` reads the same element by identity for the agent's checks (`AXTarget`):
+the element itself and its window (`AXRef`, compared with `CFEqual`), its app's process
+id, the frontmost app, whether it is Second Hand's own (`isOwnProcess`), and for the
+model's focus line its app name, role description and title (never its value). The
+runtime adapts it to the agent's `TargetIdentifying` (`LiveContext`). The agent uses it
+for the last-moment check of approved commands and for the keyboard-focus rule: keys and
+typing run only where the model saw or put the focus (docs/agent-loop.md, "See before
+you type").
 
 ## Overlay
 

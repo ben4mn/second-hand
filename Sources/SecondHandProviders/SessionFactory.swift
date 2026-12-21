@@ -72,16 +72,33 @@ public struct ProviderSessionFactory: Sendable {
         }
     }
 
-    /// True for a loopback host (this machine): `localhost`, `127.x.x.x`, `::1`.
-    public static func isLoopback(_ url: URL?) -> Bool {
+    /// True for a server on this machine or the local network, where a cold model load
+    /// can take long: loopback (`localhost`, 127/8, `::1`), private IPv4 (10/8,
+    /// 172.16/12, 192.168/16), link-local (169.254/16, `fe80::/10`), unique local IPv6
+    /// (`fc00::/7`), and `.local` names.
+    public static func isLocalNetwork(_ url: URL?) -> Bool {
         guard var host = url?.host()?.lowercased() else { return false }
         if host.hasPrefix("[") && host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
-        return host == "localhost" || host == "::1" || host.hasPrefix("127.")
+        if host == "localhost" || host.hasSuffix(".local") || host.hasSuffix(".localhost") { return true }
+        let octets = host.split(separator: ".").compactMap { UInt8($0) }
+        if octets.count == 4, host.split(separator: ".").count == 4 {
+            switch (octets[0], octets[1]) {
+            case (127, _), (10, _), (192, 168), (169, 254): return true
+            case (172, let b) where (16...31).contains(b): return true
+            default: return false
+            }
+        }
+        if host.contains(":") {
+            if host == "::1" { return true }
+            let first = host.split(separator: ":", omittingEmptySubsequences: false).first.flatMap { UInt16($0, radix: 16) } ?? 0
+            return (first & 0xFE00) == 0xFC00 || (first & 0xFFC0) == 0xFE80
+        }
+        return false
     }
 
     public func capabilities(for choice: ModelChoice) -> ProviderCapabilities {
         var caps = Self.defaultCapabilities(choice.provider)
-        caps.isLocal = Self.isLoopback(baseURL(for: choice.provider))
+        caps.isLocal = Self.isLocalNetwork(baseURL(for: choice.provider))
         if let m = catalog.model(choice) {
             switch m.coordinateSpace {
             case .pixels: caps.preferredCoordinates = .pixels

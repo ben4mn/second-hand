@@ -86,3 +86,34 @@ private func mouse(_ type: CGEventType, at p: CGPoint = CGPoint(x: 40, y: 40), o
     gate.modeChanged(.running)
     #expect(!gate.acceptsMouse)
 }
+
+// MARK: - Allow waits half a second
+
+@Test func allowWaitsAfterAPromptAppearsAndAfterEveryAnswer() {
+    let t0 = Date(timeIntervalSince1970: 500)
+    func at(_ s: TimeInterval) -> Date { t0.addingTimeInterval(s) }
+    var gate = ConfirmationGate()
+    #expect(!gate.mayAllow(now: t0), "no prompt yet")
+    #expect(ConfirmationGate.armDelay == 0.5)
+
+    gate.observe(.prompt(.confirm("Send the email to Pat?")), now: at(0))
+    #expect(!gate.mayAllow(now: at(0.49)), "a double-click cannot approve what just appeared")
+    #expect(gate.mayAllow(now: at(0.5)))
+    #expect(gate.armsAt == at(0.5))
+    // The loop's state change for the same prompt keeps the clock.
+    gate.observe(.state(.waitingForUser(.confirmation("Send the email to Pat?"))), now: at(0.3))
+    #expect(gate.mayAllow(now: at(0.5)))
+
+    gate.observe(.prompt(.confirm("Delete 40 files?")), now: at(0.6))
+    #expect(!gate.mayAllow(now: at(1.0)), "new text restarts the wait")
+    #expect(gate.mayAllow(now: at(1.1)))
+
+    gate.noteAnswered()
+    #expect(!gate.mayAllow(now: at(5)), "after an answer, nothing until the next prompt")
+    #expect(gate.armsAt == nil)
+    gate.observe(.state(.acting), now: at(5))
+    #expect(!gate.mayAllow(now: at(6)))
+    gate.observe(.prompt(.confirm("Delete 40 files?")), now: at(6))
+    #expect(!gate.mayAllow(now: at(6.2)), "the same text asked again is a new prompt")
+    #expect(gate.mayAllow(now: at(6.5)))
+}

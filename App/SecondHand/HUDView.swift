@@ -167,6 +167,7 @@ struct HUDView: View {
             Button("Allow") { answerConfirmation(true) }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
+                .disabled(!model.allowArmed) // half a second after the prompt appears; never right after an answer
         }
         .controlSize(.regular)
         .padding(8)

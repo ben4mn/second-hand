@@ -49,6 +49,9 @@ final class AppModel {
     /// Bumped each time the command bar opens: the bar's view is built once, and resets
     /// its focus and popovers on this.
     private(set) var commandBarOpenCount = 0
+    /// Allow works: half a second after a confirmation appears, and not again after an
+    /// answer until the next prompt (`ConfirmationGate`). Deny always works.
+    private(set) var allowArmed = false
 
     @ObservationIgnored private let store: any SettingsStore
     @ObservationIgnored private let keychain = KeychainStore()
@@ -63,6 +66,8 @@ final class AppModel {
     @ObservationIgnored private var hideTask: Task<Void, Never>?
     /// Up and Down in the command bar.
     @ObservationIgnored private var historyCursor = TaskHistoryCursor()
+    @ObservationIgnored private var confirmationGate = ConfirmationGate()
+    @ObservationIgnored private var armTask: Task<Void, Never>?
     /// Called when the hotkey setting changes (the app re-registers it).
     @ObservationIgnored var onHotkeyChange: ((HotkeySpec) -> Void)?
     /// Called when a run starts or ends (the app shows or hides the HUD).
@@ -219,6 +224,8 @@ final class AppModel {
         warmSession = nil
         session = s
         setHUD(HUDState(task: task)) // the pill names the task at once
+        confirmationGate = ConfirmationGate()
+        updateAllowArming()
         onHUDVisibility?(true)
         onTaskStarted?()
         commandText = ""
@@ -246,12 +253,35 @@ final class AppModel {
     private func apply(_ batch: [SessionEvent]) {
         var h = hud
         var outcome: SessionOutcome?
+        let gateBefore = confirmationGate
+        let now = Date()
         for e in batch {
-            h.apply(e)
+            h.apply(e, now: now)
+            confirmationGate.observe(e, now: now)
             if case .finished(let o) = e { outcome = o }
         }
         setHUD(h)
+        if confirmationGate != gateBefore { updateAllowArming() }
         if let outcome { finished(outcome) }
+    }
+
+    /// Turns Allow on when the gate says so (a timer covers the half second).
+    private func updateAllowArming() {
+        armTask?.cancel()
+        armTask = nil
+        guard let armsAt = confirmationGate.armsAt else {
+            if allowArmed { allowArmed = false }
+            return
+        }
+        let wait = armsAt.timeIntervalSinceNow
+        let armed = wait <= 0
+        if allowArmed != armed { allowArmed = armed }
+        guard !armed else { return }
+        armTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(wait))
+            guard !Task.isCancelled, let self else { return }
+            self.allowArmed = self.confirmationGate.mayAllow(now: Date())
+        }
     }
 
     private func setHUD(_ new: HUDState) {
@@ -316,12 +346,18 @@ final class AppModel {
         onPromptAnswered?()
         Task { await session?.resume() }
     }
+    /// Allow is ignored until the gate arms it; Deny is never delayed.
     func confirm(_ approved: Bool) {
+        if approved, !confirmationGate.mayAllow(now: Date()) { return }
+        confirmationGate.noteAnswered()
+        updateAllowArming()
         onPromptAnswered?()
         Task { await session?.confirm(approved) }
     }
 
     func answer(_ text: String) {
+        confirmationGate.noteAnswered()
+        updateAllowArming()
         onPromptAnswered?()
         Task { await session?.answer(text) }
     }

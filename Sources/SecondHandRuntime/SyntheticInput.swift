@@ -1,4 +1,6 @@
 import CoreGraphics
+import Foundation
+import SecondHandAgent
 import SecondHandInput
 
 /// Tells Second Hand's own synthetic events from the user's, for the app's windows.
@@ -62,4 +64,50 @@ public struct PillMouseGate: Hashable, Sendable {
     }
 
     public var acceptsMouse: Bool { !agentMayAct || userPointerInside }
+}
+
+/// Allow (a click or Return) is ignored for half a second after a confirmation
+/// appears or its text changes, and after any answer until the next prompt arrives,
+/// so a double-click cannot approve a second prompt that replaced the first under
+/// the pointer before the user read it. Deny is never delayed.
+public struct ConfirmationGate: Hashable, Sendable {
+    public static let armDelay: TimeInterval = 0.5
+
+    public private(set) var prompt: String?
+    public private(set) var shownAt: Date?
+    public private(set) var answered = false
+
+    public init() {}
+
+    /// Folds a session event: a confirmation prompt, or the loop waiting on one.
+    public mutating func observe(_ event: SessionEvent, now: Date) {
+        switch event {
+        case .prompt(.confirm(let reason)), .state(.waitingForUser(.confirmation(let reason))):
+            promptShown(reason, at: now)
+        default:
+            break
+        }
+    }
+
+    public mutating func promptShown(_ reason: String, at now: Date) {
+        // The prompt's own event and the loop's state change both arrive for one prompt.
+        if reason == prompt, shownAt != nil, !answered { return }
+        prompt = reason
+        shownAt = now
+        answered = false
+    }
+
+    /// The user answered (either way): Allow waits for the next prompt.
+    public mutating func noteAnswered() { answered = true }
+
+    /// When Allow starts to work for the prompt on screen; nil after an answer.
+    public var armsAt: Date? {
+        guard !answered, let shownAt else { return nil }
+        return shownAt.addingTimeInterval(Self.armDelay)
+    }
+
+    public func mayAllow(now: Date) -> Bool {
+        guard let armsAt else { return false }
+        return now >= armsAt
+    }
 }

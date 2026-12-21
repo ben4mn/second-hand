@@ -30,7 +30,8 @@ public enum LatencyStage: String, Hashable, Sendable, CaseIterable, Codable {
     /// A planner call the loop waited for: the plan before the first turn (`planFirst`) or
     /// a recovery plan.
     case plan
-    /// The run was requested → the first input command is handed to Hands.
+    /// The run was requested → the first input command is handed to Hands, leaving out
+    /// time the run spent paused.
     case firstAction
     /// The watcher's check of `done`, encode included.
     case doneCheck
@@ -156,11 +157,14 @@ public final class AgentLatency: Sendable {
         trail.withLock { $0.removeAll() }
     }
 
+    /// 2: task stages (`LatencyStage.taskStages`) and `task`. Version 1 reports still decode.
+    public static let reportVersion = 2
+
     public func report(metadata: [String: String] = [:]) -> AgentLatencyReport {
         var summary: [String: StageSummary] = [:]
         for s in recorder.summaries() { summary[s.stage] = s }
         let samples = all()
-        return AgentLatencyReport(version: 1, metadata: metadata, window: recorder.window, summary: summary,
+        return AgentLatencyReport(version: Self.reportVersion, metadata: metadata, window: recorder.window, summary: summary,
                                   samples: samples.map { .init(stage: $0.stage, ms: $0.milliseconds, seq: $0.seq, turn: $0.turn) },
                                   task: TaskLatency(samples))
     }

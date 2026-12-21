@@ -217,7 +217,7 @@ into the same `AgentLatency`.
 |---|---|
 | `startup` | `Session.run` called → components up, model sessions started, first frame ready |
 | `plan` | a planner call the loop waits for starts → its plan is in (the `planFirst` plan, a recovery plan) |
-| `firstAction` | the run was requested (`run(task:…, startupNanoseconds:)` counts the caller's startup) → the first input command is handed to Hands |
+| `firstAction` | the run was requested (`run(task:…, startupNanoseconds:)` counts the caller's startup) → the first input command is handed to Hands, minus any time the run was paused |
 | `doneCheck` | the watcher's check of `done` starts (encode included) → its answer is in |
 | `teardown` | the loop ended → input released, overlay hidden, capture, models and audit closed |
 | `taskTotal` | `Session.run` called → teardown finished |
@@ -225,10 +225,10 @@ into the same `AgentLatency`.
 `AgentLoop.latency` (`AgentLatency`) records each stage into Core's
 `LatencyRecorder` (keyed by `stage.rawValue`, nearest-rank percentiles, the same
 type SecondHandBench uses) and keeps the command and turn of every sample;
-`exportJSON(metadata:)` writes the summaries plus samples, and (additive, version
-still 1) a `task` object with `startupMs`, `planMs`, `firstActionMs`, `doneCheckMs`,
+`exportJSON(metadata:)` writes the summaries plus samples, and (report `version` 2, so
+a strict older decoder fails cleanly on the new stage names) a `task` object with `startupMs`, `planMs`, `firstActionMs`, `doneCheckMs`,
 `teardownMs` and `totalMs`: each the sum of that stage's samples, absent when none was
-recorded. Reports written before it decode with `task` nil. `secondhand run
+recorded. Version 1 reports still decode, with `task` nil. `secondhand run
 --latency-json` writes this report plus `usage`, `prompts` and `turns`. Frame → first command
 (the readiness headline) is recorded directly as `frameToFirstCommand`; it equals
 `captureToEncoded + encode→send + sendToFirstToken + firstTokenToFirstCommand`.

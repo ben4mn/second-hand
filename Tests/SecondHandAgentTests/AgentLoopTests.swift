@@ -1023,6 +1023,23 @@ struct AgentLoopTests {
         #expect(report.summary["frameToFirstCommand"] != nil, "the per-turn stages are still there")
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func firstActionLeavesOutTimeSpentPaused() async throws {
+        let error = ModelError(kind: .auth, message: "bad key")
+        let rig = Rig(turns: [[.init(event: .error(error), afterMs: 100), .init(event: .turnFinished(TokenUsage(), .error), afterMs: 0)],
+                              VM.turn(["click 10,10", "done"])])
+        #expect(await rig.loop.run(task: "x") == .paused(.error("bad key")))
+        try await rig.clock.sleep(ms: 5000) // the user takes a while to resume
+        #expect(await rig.loop.resume() == .done(summary: "", verified: nil))
+        let task = try #require(rig.loop.latency.report().task)
+        // Turn 1: encode 15 + 100 ms to the error. Turn 2: encode 15 + 700 ms to the click.
+        #expect(task.firstActionMs == Double(15 + 100 + 15 + 700), "the 5 s pause is not time to the first action")
+    }
+
+    @Test func reportsWithTaskStagesAreVersionTwo() {
+        #expect(AgentLatency().report().version == 2, "an older strict decoder fails cleanly on the new stages")
+    }
+
     @Test func aReportWithoutTaskStagesStillDecodes() throws {
         let old = #"{"version":1,"metadata":{"mode":"streaming"},"window":512,"summary":{},"samples":[{"stage":"turnTotal","ms":812.5,"turn":1}]}"#
         let report = try JSONDecoder().decode(AgentLatencyReport.self, from: Data(old.utf8))

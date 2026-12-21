@@ -357,6 +357,9 @@ public actor AgentLoop {
     private var planned = false
     /// When the run was requested (the loop's clock), for the `firstAction` stage; nil once recorded.
     private var requestedAt: MonotonicInstant?
+    /// Since when the run is paused, and how long it was paused before the first action.
+    private var pausedSince: MonotonicInstant?
+    private var pausedNanoseconds: UInt64 = 0
 
     // Turn state
     private var turn: TurnState?
@@ -440,6 +443,8 @@ public actor AgentLoop {
         guard state == .idle || isPaused else { return .paused(.error("A task is already running")) }
         let now = clock.now().nanoseconds
         requestedAt = MonotonicInstant(nanoseconds: now > startupNanoseconds ? now - startupNanoseconds : 0)
+        pausedSince = nil
+        pausedNanoseconds = 0
         startInterruptMonitor()
         unhandledInterrupt = nil
         ignoredInterrupt = nil
@@ -458,7 +463,13 @@ public actor AgentLoop {
         speech = nil
         handle(.userMessage(task))
         await takeSpeculation(for: task)
-        return await drive()
+        return notePause(await drive())
+    }
+
+    /// Remembers when a run paused, so the pause does not count as time to the first action.
+    private func notePause(_ outcome: RunOutcome) -> RunOutcome {
+        if case .paused = outcome { pausedSince = clock.now() }
+        return outcome
     }
 
     /// Continues a paused task with a fresh frame.
@@ -470,8 +481,13 @@ public actor AgentLoop {
         ignoredInterrupt = nil
         speech = nil
         if let note { pendingNotes.append(.text(note)) }
+        if let since = pausedSince {
+            let now = clock.now().nanoseconds
+            if now > since.nanoseconds { pausedNanoseconds &+= now - since.nanoseconds }
+            pausedSince = nil
+        }
         handle(.resume)
-        return await drive()
+        return notePause(await drive())
     }
 
     /// Answers the question `id`. Ignored unless that question is the one pending.
@@ -1251,7 +1267,10 @@ public actor AgentLoop {
         doneRejectedSinceInput = false
         if let requested = requestedAt {
             requestedAt = nil
-            await record(.firstAction, from: requested, to: clock.now(), turn: turnNumber)
+            let now = clock.now().nanoseconds
+            let elapsed = now > requested.nanoseconds ? now - requested.nanoseconds : 0
+            latency.record(LatencySample(stage: .firstAction, nanoseconds: elapsed > pausedNanoseconds ? elapsed - pausedNanoseconds : 0,
+                                         turn: turnNumber))
         }
         return await dependencies.executor.execute(c, mapper: mapper)
     }

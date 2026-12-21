@@ -94,8 +94,8 @@ public struct CLIRunner: Sendable {
                         }
                         log("confirm: \(reason) -> \(approved ? "approved" : "denied")\(onConfirm == .ask ? "" : " (\(onConfirm.rawValue))")")
                         prompts.add(kind: "confirm", text: reason, answer: approved ? "approved" : "denied")
-                        // Typed at the terminal: that input gave the answer. A flag: nothing did.
-                        await session.confirm(id: request.id, approved: approved, source: onConfirm == .ask ? .userInterface : .programmatic)
+                        // Typed at the terminal: that is the answering act. A flag: nothing gave it.
+                        await session.confirm(id: request.id, approved: approved, source: onConfirm == .ask ? .terminal : .programmatic)
                     case .question(let q):
                         log("question: \(q) -> no answer (non-interactive)")
                         prompts.add(kind: "question", text: q, answer: nil)

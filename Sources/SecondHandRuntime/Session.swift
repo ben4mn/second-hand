@@ -207,12 +207,8 @@ public actor Session {
         var roles: [ModelRole: any ModelSession] = [:]
         for (role, rs) in c.sessions where role != .actor { roles[role] = rs.session }
         // The real Hands has an interrupt latch: keep it watching while the user answers.
-        let latch = (c.executor as? InputExecutor).map { input in
-            InterruptLatch(watch: { await input.watchForUserInput() },
-                           openWindow: { await input.openPreCommandWindow(ignoringInputBefore: $0) },
-                           inWindow: { await input.isInPreCommandWindow },
-                           waitForQuiet: { await input.waitForUserQuiet() })
-        }
+        // The real Hands knows the person's input around a prompt; the loop asks it.
+        let latch = (c.executor as? InputExecutor).map(InputExecutorLatch.init)
         let deps = AgentDependencies(frames: c.frames, executor: hands, overlay: ObservingOverlay(inner: c.overlay, emit: emit),
                                      model: actor.session, safety: c.safety, context: c.context, clock: c.clock,
                                      roles: roles, audit: c.audit, latch: latch)
@@ -255,6 +251,8 @@ public actor Session {
                 // A stop (or the timeout) during the drain found no pause to end.
                 if let stopped = stoppedOutcome() { return stopped }
                 emit(.paused(info))
+                // A double Escape that landed while the pause was being reported stopped the loop.
+                if await loop.state == .idle { return .stopped }
                 isPaused = true
                 let decision = await withCheckedContinuation { pauseWait = $0 }
                 isPaused = false
@@ -398,10 +396,16 @@ public actor Session {
     @available(*, deprecated, message: "Pass the id from .promptRequest: answer(id:text:source:)")
     public func answer(_ text: String) async {
         guard let loop, let id = await loop.pendingPromptID else { return }
+        await loop.answer(id: id, text: text, source: idlessAnswerSource(text))
+    }
+
+    /// How an id-less answer was given: spoken if it is the utterance voice just reported,
+    /// else typed in the HUD.
+    func idlessAnswerSource(_ text: String) -> AnswerSource {
         let said = lastUtterance
         lastUtterance = nil
         let spoken = said.map { $0.text == text.trimmingCharacters(in: .whitespacesAndNewlines) && ContinuousClock.now - $0.at < .seconds(2) } ?? false
-        await loop.answer(id: id, text: text, source: spoken ? .voice : .userInterface)
+        return spoken ? .voice : .userInterface
     }
 
     /// The agent loop's state (idle before the loop exists).
@@ -473,9 +477,11 @@ public actor Session {
     private func startForwarding(_ loop: AgentLoop) {
         let emit = emitter
         let latency = loop.latency
-        forwarders.append(Task {
+        forwarders.append(Task { [weak self] in
             for await s in loop.stateChanges {
                 emit(.state(s))
+                // A double Escape while paused stops the loop: end the pause too.
+                if s == .idle { await self?.loopStoppedWhilePaused() }
             }
         })
         forwarders.append(Task {
@@ -499,6 +505,12 @@ public actor Session {
                 }
             }
         })
+    }
+
+    private func loopStoppedWhilePaused() {
+        guard let w = pauseWait else { return }
+        pauseWait = nil
+        w.resume(returning: .stop)
     }
 
     /// Lets the forwarders catch up with everything the loop has emitted so far.

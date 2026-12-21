@@ -120,7 +120,8 @@ public final class InputMonitor: @unchecked Sendable {
             if let hook { hook() } else if let port { CGEvent.tapEnable(tap: port, enable: true) }
             return
         }
-        let (cls, _) = arbiter.observe(TapEvent(event, type: type, at: clock.now()))
+        let now = clock.now()
+        let (cls, _) = arbiter.observe(TapEvent(event, type: type, at: EventStamp.monotonic(event.timestamp, now: now) ?? now))
         lock.withLock {
             switch cls {
             case .ours: counts.ours += 1
@@ -142,4 +143,34 @@ private func inputMonitorCallback(proxy: CGEventTapProxy, type: CGEventType, eve
         Unmanaged<InputMonitor>.fromOpaque(userInfo).takeUnretainedValue().handle(type: type, event: event)
     }
     return Unmanaged.passUnretained(event)
+}
+
+/// Reads a `CGEvent` timestamp on the agent's clock (`MonotonicInstant`, CLOCK_UPTIME_RAW
+/// nanoseconds), so an event is judged by when it happened, not by when the tap callback
+/// ran.
+///
+/// The stamp is documented as nanoseconds since startup, but on Apple Silicon it has been
+/// seen in mach_absolute_time ticks. Both readings are tried and the one near `now` (no more
+/// than `maxAge` before it, not after it) is used: on Apple Silicon the two differ by the
+/// timebase factor (125/3, about 42x), on Intel they are equal, so the choice is never
+/// ambiguous. A stamp that fits neither (0 for an event built in code, which the system has
+/// not stamped) gives nil, and the caller uses the callback time.
+public enum EventStamp {
+    public static let maxAge: UInt64 = 10_000_000_000
+
+    public static func monotonic(_ stamp: UInt64, now: MonotonicInstant, timebase: (numer: UInt32, denom: UInt32) = machTimebase) -> MonotonicInstant? {
+        guard stamp > 0 else { return nil }
+        let ticks = timebase.denom == 0 ? stamp : UInt64((Double(stamp) * Double(timebase.numer) / Double(timebase.denom)).rounded())
+        for candidate in [stamp, ticks] {
+            let age = Int64(bitPattern: now.nanoseconds &- candidate) // negative: after `now`
+            if age >= -1_000_000, age <= Int64(maxAge) { return MonotonicInstant(nanoseconds: min(candidate, now.nanoseconds)) }
+        }
+        return nil
+    }
+
+    public static let machTimebase: (numer: UInt32, denom: UInt32) = {
+        var tb = mach_timebase_info_data_t()
+        mach_timebase_info(&tb)
+        return (tb.numer, tb.denom)
+    }()
 }

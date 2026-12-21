@@ -121,38 +121,88 @@ it with the prompt (`AgentUpdate.question(_:id:)`, `.confirmationNeeded(reason:i
 
 ## Answers and the user's input
 
-Safety goal: no command planned from an old screen runs after the user has used the Mac.
+Safety goal: no command planned from an old screen runs after the person has used the
+Mac. Hands' arbiter is the only owner of what follows (the prompt, the answer, the
+window, "the person acted"); the loop and Hands ask it (`InterruptLatch`). Nothing here
+is decided by elapsed time.
 
-1. **During the wait** for an answer Hands watches (`InterruptLatch.watch`, also before
-   any command ran): real input latches it.
-2. **Spoken or programmatic answer** (`AnswerSource.voice`, `.programmatic`): no input
-   gave it, so mouse or keyboard input during the wait is a takeover. The confirmed
-   command does not run, the next turn is not sent, the run pauses.
-3. **Answer in the app's own UI** (`AnswerSource.userInterface`: the HUD, the CLI's
-   terminal): the input during the wait gave the answer. Its latch is cleared and the
-   pre-command window opens (`InterruptLatch.openWindow`), from the answer until the next
-   command starts. In the window:
-   - All input is pre-command input, as before the first command of a run: nothing
-     latches. It delays the next command through the normal quiet periods (pointer
-     600 ms, click 1.2 s, keyboard 800 ms) and the normal give-up time (`maxQuietWait`,
-     3 s), after which the run pauses as before.
-   - Input stamped before the answer, or within `answerInputGraceMs` (500 ms) after it,
-     is the answering gesture and changes nothing else, whenever its event arrives.
-   - Pointer movement alone changes nothing else: once the user is quiet, the pending
-     approved command runs, subject to its stale check and Hands' gate.
-   - A click, key or modifier press, or scroll after the grace means the screen or focus
-     may have changed: nothing planned earlier may run. The pending approved command and
-     the turn in flight are dropped; their receipts say `failed: not run: the user
-     clicked, typed or scrolled after answering` (Hands refuses the command too, if it
-     got that far). Held input is released. The loop waits until the user is quiet and
-     the screen settles, then starts a new turn from a fresh frame with a note that the
-     user used the Mac after answering (and that held input was let go). The run
-     continues; no Resume click. The approval is not carried over (the model is not told
-     it was given): if the model asks for the risky action again, the user is asked
-     again. A new window opens at the fresh frame, with no grace.
-4. **When the next command starts** (after its quiet wait in Hands), the window closes:
-   any real input is a takeover and pauses the run, as everywhere else.
-5. **Double Escape** stops the run at any time, in every one of these phases.
+**Stamps and actions.** The arbiter judges every event by its own `CGEvent` timestamp on
+the loop's clock (CLOCK_UPTIME_RAW nanoseconds; `EventStamp` reads the stamp as
+nanoseconds or as mach ticks, whichever lands near now, and falls back to the callback
+time when the event has no stamp). An *action* is a mouse button down, a key down (not
+a repeat), a modifier key going down, or a scroll. Ups, key repeats and pointer movement
+are never actions.
+
+**A. The last-moment check (the backbone).** A command that waited between its review
+and its execution (a prompt, or waiting for the person to go quiet) is checked again right
+before it goes to Hands:
+- the stale check near its target, from the frame of its review to the newest frame
+  (`hasChanged(since: reviewFrame, until: nil, near: target)`);
+- the context: with a target point, the element under it (role, title, description,
+  secure flag) must be the one the review saw; for `key`, `type` and any command without
+  a target point, the frontmost app and the focused element must be the ones the review
+  saw (`AXContextProvider` reports the focused element when there is no point).
+
+On any difference the command does not run (receipt `failed: not run: the screen or
+focus changed after it was approved`), the rest of the turn is dropped, and the loop
+re-plans (below). Hands then begins the command in one locked step that refuses it if
+the person acted (`InputArbiter.beginCommand`), so nothing they do after the check slips
+through; what remains uncovered is a change the app makes on its own in the few
+milliseconds between the check and the first event posted.
+
+**B. A confirmation answered in the app** (`AnswerSource.userInterface`: the HUD).
+- From the moment the prompt is registered (before it is shown) Hands watches, and the
+  arbiter records every action with its stamp.
+- T is when the loop received the answer. The *answering gesture* is the one action with
+  the latest stamp at or before T, with its up, its key repeats and movement while its
+  button is held, whenever those events are delivered. It is excused and starts no quiet
+  period: after Allow with a still pointer the approved command runs at once (after A).
+  Pointer movement after T delays it through the pointer quiet period (600 ms).
+- Any other action stamped between the prompt appearing and T (the person used the Mac
+  while the prompt was open; a double-click on Allow is two actions), or any action
+  stamped after T before the next command begins (they used it after answering), means
+  nothing planned earlier may run: the approved command and the rest of the turn are
+  dropped with receipts that say why (`failed: not run: the user clicked, typed or
+  scrolled while the prompt was open or after answering`), held input is released, the
+  loop waits for quiet (a stop ends that wait at once) and a settled screen, and a new
+  turn starts from a fresh frame with a note. No pause, no Resume click. The approval is
+  not carried over: the model is not told it was given, and if it asks for the action
+  again the person is asked again. A new pre-command window opens at the fresh frame,
+  with nothing excused.
+- A late event that changes which action is the latest before T is judged again; the
+  safe direction (re-plan) wins.
+- The window closes, atomically with Hands starting to watch, when the next command
+  begins (after its quiet wait). Then any real input is a takeover and pauses the run.
+  Pressing held keys again after the answer is not the next command: the window stays
+  open, and if the person then acts, those keys are released with everything else.
+- Input that never goes quiet pauses the run after the give-up time (`maxQuietWait`,
+  3 s), as before the first command of a run.
+
+**C. Questions.** The asking turn ends at `ask`; the next turn is planned from a frame
+taken after the answer, so input before the answer is irrelevant and never counted,
+however the question was answered. After an answer typed in the HUD the window follows
+B (an action after T drops the turn in flight and re-plans); after a spoken or
+programmatic answer Hands keeps watching and input pauses the run.
+
+**D. A confirmation answered at a terminal** (`AnswerSource.terminal`, the CLI's
+`--on-confirm ask`). What was typed or clicked up to the answer is the answering act and
+is not counted; input after it pauses the run, as for voice. Check A then decides: a
+pointer command runs if its target and the element under it are unchanged; a keyboard
+command runs only if the frontmost app and focused element are the ones reviewed, which
+they usually are not, because the terminal now has focus. The CLI does not bring the
+reviewed app back to the front (a process at a terminal cannot reliably activate another
+app), so approve keyboard actions from the app, not from a terminal.
+
+**E. Voice and code** (`AnswerSource.voice`, `.programmatic`) answering a confirmation:
+no input gave the answer, so mouse or keyboard input during the wait is a takeover: the
+confirmed command does not run and the run pauses. (Voice never approves; it answers
+questions only.)
+
+**Runs.** The window is closed when a run starts and when it ends, so nothing carries
+over to the next run on the same loop.
+
+**Double Escape** stops the run at any time: during the prompt, in the window, during a
+quiet wait, while the run is paused.
 
 ## Held input
 

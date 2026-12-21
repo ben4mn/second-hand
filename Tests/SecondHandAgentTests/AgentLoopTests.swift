@@ -371,6 +371,16 @@ struct AgentLoopTests {
         #expect(await rig.role(.watcher)?.sent.count == 2, "the second done is checked, not taken on the actor's word")
     }
 
+    /// Review finding 8a: a command Hands refused posted nothing, so a watcher NO stands.
+    @Test(.timeLimit(.minutes(1)))
+    func aRefusedCommandDoesNotLiftAWatcherNo() async throws {
+        let rig = Rig(turns: [VM.turn(["click 10,10", "done \"a\""]), VM.turn(["click 20,20"]), VM.turn(["done \"b\""])],
+                      roles: [.watcher: [VM.reply("NO\nnot saved"), VM.reply("YES\nsaved now")]], settings: checkOnlyWhenUnseen)
+        await rig.hands.refuse(.click(at: ActionPoint(20, 20), button: .left, count: 1)) // turn 2's click
+        #expect(await rig.loop.run(task: "x") == .done(summary: "b", verified: true))
+        #expect(await rig.role(.watcher)?.sent.count == 2, "the done check still ran after a refused command")
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func theDoneCheckRunsByDefaultEvenWithoutInput() async throws {
         #expect(AgentSettings().verifyDone && !AgentSettings().verifyDoneOnlyWhenUnseen)
@@ -394,6 +404,24 @@ struct AgentLoopTests {
         }
         #expect(await rig.loop.run(task: "x") == .done(summary: "saved", verified: nil))
         #expect(await warned.value == "watcher check gave no answer in time")
+    }
+
+    /// A failed watcher call: `done` is accepted, but the result says it was not checked.
+    @Test(.timeLimit(.minutes(1)))
+    func aFailedWatcherCallLeavesDoneUnchecked() async throws {
+        var s = AgentSettings.testing
+        s.verifyDone = true
+        let failure = ModelError(kind: .provider, message: "HTTP 503", retryable: true)
+        let rig = Rig(turns: [VM.turn(["done \"saved\""])],
+                      roles: [.watcher: [[.init(event: .error(failure), afterMs: 100), .init(event: .turnFinished(TokenUsage(), .error), afterMs: 0)]]],
+                      settings: s)
+        let updates = rig.loop.updates
+        let warned = Task {
+            for await u in updates { if case .warning(let m) = u { return m } }
+            return ""
+        }
+        #expect(await rig.loop.run(task: "x") == .done(summary: "saved", verified: nil), "verified nil: not checked")
+        #expect(await warned.value == "watcher check failed: HTTP 503")
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -720,8 +748,11 @@ struct AgentLoopTests {
     /// approve the next one, which the user has not read yet.
     @Test(.timeLimit(.minutes(1)))
     func anAnswerWithAStaleIDIsIgnoredAndThePromptStaysPending() async throws {
+        // The first click's animation is far from the second target (the virtual screen does
+        // not know where changes are, so target-area checks see none).
         let rig = Rig(turns: [VM.turn(["click 100,100", "click 200,200", "done \"sent\""])],
-                      roles: [.safety: [VM.reply("CONFIRM\nsends"), VM.reply("CONFIRM\nsends again")]], context: sendButton)
+                      roles: [.safety: [VM.reply("CONFIRM\nsends"), VM.reply("CONFIRM\nsends again")]], context: sendButton,
+                      configure: { _, screen in screen.changeRule = { since, near, _, frames in near == nil && frames.contains { $0.id > since && $0.changeScore > 0 } } })
         let loop = rig.loop
         async let outcome = loop.run(task: "send both")
         _ = await waitForConfirmation(loop)

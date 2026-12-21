@@ -82,9 +82,11 @@ private struct PermissionRow: View {
                         center.grant(permission)
                         onGrantStarted()
                     }
+                    .fixedSize() // buttons never shrink
                 case .restart?:
                     Button("Restart", action: onRestart)
                         .buttonStyle(.borderedProminent)
+                        .fixedSize()
                 case nil:
                     EmptyView()
                 }
@@ -92,6 +94,7 @@ private struct PermissionRow: View {
                     .buttonStyle(.borderless)
                     .help("Open \(permission.title) in System Settings")
                     .accessibilityLabel("Open \(permission.title) in System Settings")
+                    .fixedSize()
             }
             if !look.steps.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
@@ -135,7 +138,8 @@ private struct PermissionRow: View {
                 .multilineTextAlignment(.trailing)
         }
         .font(.subheadline)
-        .frame(maxWidth: 190, alignment: .trailing)
+        // Room for "Not granted" on one line; the long restart line wraps.
+        .frame(minWidth: 110, maxWidth: 190, alignment: .trailing)
         .accessibilityElement(children: .combine)
     }
 

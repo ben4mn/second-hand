@@ -11,7 +11,9 @@ struct SecondHandApp: App {
         MenuBarExtra {
             MenuContent(model: delegate.model, delegate: delegate)
         } label: {
-            Image(systemName: delegate.model.isRunning ? "hand.point.up.left.fill" : "hand.point.up.left")
+            // A QA copy has its own icon, so it is never taken for the real app.
+            Image(systemName: AppIdentity.isTestCopy(bundleID: Bundle.main.bundleIdentifier) ? "testtube.2"
+                : delegate.model.isRunning ? "hand.point.up.left.fill" : "hand.point.up.left")
         }
     }
 }
@@ -99,9 +101,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 enum AppVersion {
     static var line: String {
         let info = Bundle.main.infoDictionary ?? [:]
-        let version = info["CFBundleShortVersionString"] as? String ?? "?"
-        let marker = (info["SHBuildMarker"] as? String ?? "").trimmingCharacters(in: .whitespaces)
-        return "Second Hand \(version)" + (marker.isEmpty ? "" : " (\(marker))")
+        return AppVersionLine.text(name: info["CFBundleDisplayName"] as? String, version: info["CFBundleShortVersionString"] as? String,
+                                   marker: info["SHBuildMarker"] as? String)
     }
 }
 
@@ -116,7 +117,7 @@ struct MenuContent: View {
             Divider()
         } else {
             Text(RunPreflight.statusLine(missing: model.missingRunPermissions, restartNeeded: model.restartNeededForRun,
-                                         setupName: model.setupName))
+                                         setupName: model.setupName, cannotRun: model.serverProblem != nil))
         }
         Text(model.screenLine)
         if !model.hotkeyAvailable {

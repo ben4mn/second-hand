@@ -7,7 +7,7 @@ public struct SetupSnapshot: Hashable, Sendable {
     public let setup: ModelSetup
     public let preset: CatalogPreset?
     public let readiness: SetupReadiness
-    public let banner: ReadinessBanner
+    public private(set) var banner: ReadinessBanner
     public let providersNeedingKeys: [ProviderKind]
     /// The setup chip's name: the preset, "(custom)" with role overrides.
     public let name: String
@@ -58,6 +58,11 @@ public struct SetupSnapshot: Hashable, Sendable {
         screenLine = ScreenDestination.line(for: setup, compatibleBaseURL: server?.url.absoluteString ?? settings.compatibleBaseURL,
                                             planWhileTalking: settings.voice.planWhileTalking)
         var detail = PresetDetail(presetID: preset?.id, catalog: catalog, resultsApply: resultsApply)
+        // A setup that cannot run has no grade anywhere, and never "Ready".
+        if let reason = serverProblem {
+            banner.markCannotRun(reason)
+            detail?.cannotRun = true
+        }
         // A summary that says nothing leaves the network is not true for a server elsewhere.
         if usesCompatible, server?.kind == .elsewhere { detail?.dropLocalClaims() }
         presetDetail = detail

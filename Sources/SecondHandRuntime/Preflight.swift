@@ -42,7 +42,10 @@ public enum RunPreflight {
     }
 
     /// The menu bar's status line, telling a grant that needs a restart from one that is off.
-    public static func statusLine(missing: [RunPermission], restartNeeded: [RunPermission], setupName: String) -> String {
+    /// A setup that cannot run (its address) never reads "Ready".
+    public static func statusLine(missing: [RunPermission], restartNeeded: [RunPermission], setupName: String,
+                                  cannotRun: Bool = false) -> String {
+        if cannotRun { return "Cannot run · \(setupName)" }
         if missing.isEmpty { return "Ready · \(setupName)" }
         let off = missing.filter { !restartNeeded.contains($0) }
         if off.isEmpty { return "Restart to finish: \(Phrase.list(missing.map(\.title)))" }

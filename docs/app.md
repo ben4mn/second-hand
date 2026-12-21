@@ -312,15 +312,43 @@ one in Settings."): the app does not read keys it binds from the environment. Th
 also names the variable. The app's Info.plist allows plain http to this Mac and the local
 network (`NSAllowsLocalNetworking`), for local models, and nothing wider.
 
-`--keychain-service <name>` (Debug builds only; a Release build has no such argument)
-keeps the app's keys under that Keychain service instead of
-`com.ben4mn.secondhand.apikeys`, so a live walk-through never reads or changes the
-owner's saved keys. With an isolated home (`CFFIXED_USER_HOME`) for the files:
+### A QA copy
+
+A live walk-through never uses the real app's bundle id. `scripts/build-qa.sh` builds a
+copy with the bundle id `com.ben4mn.secondhand.qa` and the display name "Second Hand QA"
+(a test-tube icon in the menu bar) into `.derived-qa/Second Hand QA.app`. What follows the
+bundle id, so the copy keeps to itself:
+
+- settings: UserDefaults is the bundle id's domain (`com.ben4mn.secondhand.qa`). Note that
+  `CFFIXED_USER_HOME` does not move UserDefaults: only the bundle id does;
+- saved keys: the Keychain service `<bundle id>.apikeys`;
+- files: `~/Library/Application Support/SecondHand-QA/` (audit log, model catalog
+  override; copy a `model-catalog.json` there to test a setup of your own). It never
+  writes to the real app's `SecondHand/`;
+- privacy grants: macOS keeps them per app, so the copy starts with none. Started from a
+  shell by its binary path it would inherit the shell's host app's grants; started through
+  LaunchServices (`open -n`) it does not;
+- `tccutil reset` (Reset this permission) passes the copy's own bundle id.
+
+Not tied to the bundle id: the global shortcut (both copies ask for the same one; while the
+real app runs, the copy says it is not available), the log subsystem
+(`com.ben4mn.secondhand`, logs only) and the capture queue's label. There are no URL schemes
+and no login item.
 
 ```sh
-CFFIXED_USER_HOME="$(mktemp -d)" ".derived/Build/Products/Debug/Second Hand.app/Contents/MacOS/Second Hand" \
-  --keychain-service com.ben4mn.secondhand.qa-apikeys
+scripts/build-qa.sh                      # builds and unregisters it
+SCRATCH="$(mktemp -d)"
+open -n --env CFFIXED_USER_HOME="$SCRATCH" ".derived-qa/Second Hand QA.app" --args --keychain-service com.ben4mn.secondhand.qa.walk
+# afterwards
+LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+"$LSREGISTER" -u "$PWD/.derived-qa/Second Hand QA.app"
+defaults delete com.ben4mn.secondhand.qa
+rm -rf ~/Library/Application\ Support/SecondHand-QA
 ```
+
+`--keychain-service <name>` (Debug builds only; a Release build has no such argument)
+keeps the app's keys under that Keychain service instead of its default, so a walk can
+start from no saved keys and never touches another copy's.
 
 ### Version
 
@@ -337,6 +365,8 @@ secrets, off the main thread, when a screen that shows keys opens. A secret is r
 when a run or a check is about to send it (`SavedKeyReader`), and only for a key that is
 saved: a setup that takes its key from a command, or a server on this Mac with no saved
 key, never touches the Keychain. Saving and removing a key happen off the main thread.
+"Plan while I talk" reads and sends the bound key while the person speaks a task: that is
+use at the person's request, not launch.
 
 ## CLI
 

@@ -314,7 +314,11 @@ public struct VoiceSettings: Codable, Hashable, Sendable {
 
 /// Where the audit log goes by default.
 public enum AuditLogLocation {
-    public static var defaultDirectory: URL { URL.applicationSupportDirectory.appending(path: "SecondHand/Audit") }
+    /// In this copy's own Application Support folder (`AppIdentity`): a QA copy never writes
+    /// to the real app's.
+    public static var defaultDirectory: URL {
+        AppIdentity.supportFolder(bundleID: Bundle.main.bundleIdentifier).appending(path: "Audit")
+    }
 }
 
 /// Loads and saves `AppSettings`.

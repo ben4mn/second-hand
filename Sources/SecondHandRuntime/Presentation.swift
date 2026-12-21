@@ -37,15 +37,33 @@ public struct ReadinessBanner: Hashable, Sendable {
     /// The actor's speed or accuracy was never measured (no check, no test results, no
     /// verified catalog numbers).
     public var untested: Bool
+    /// Why the setup cannot run at all (its server address), nil when it can. Then there
+    /// is no grade and no "Ready": the headline is "Cannot run" and the reason is the basis.
+    public private(set) var cannotRun: String?
 
     public var allowsRunAnyway: Bool { style == .blocked }
 
-    /// Nothing measured or tested stands behind the grade: its C is a cap, not a result.
-    /// The chip shows a dash and the headline says so ("Not tested yet").
-    public var notTested: Bool { untested && grade != .F }
+    /// The chip and the Readiness row show a badge (a letter or a dash).
+    public var showsGrade: Bool { cannotRun == nil }
 
-    /// The chip's letter, nil for a dash.
-    public var chipGrade: ReadinessGrade? { notTested ? nil : grade }
+    /// Under "Check this setup" while the setup cannot run.
+    public static let cannotCheckLine = "Change the address to check this setup."
+
+    /// The setup cannot run: no grade, no "Ready", no grader notes; the reason instead.
+    public mutating func markCannotRun(_ reason: String) {
+        cannotRun = reason
+        title = "Cannot run"
+        basis = reason
+        messages = []
+    }
+
+    /// Nothing measured or tested stands behind the grade: its C is a cap, not a result.
+    /// The chip shows a dash and the headline says so ("Not tested yet"). A setup that
+    /// cannot run says that instead.
+    public var notTested: Bool { untested && grade != .F && cannotRun == nil }
+
+    /// The chip's letter, nil for a dash (or no badge at all: `showsGrade`).
+    public var chipGrade: ReadinessGrade? { notTested || cannotRun != nil ? nil : grade }
 
     /// The headline of an untested setup, and what the hint and banner say for it.
     public static let notTestedTitle = "Not tested yet. Check this setup to see its speed and accuracy."
@@ -168,7 +186,9 @@ public struct PresetDetail: Hashable, Sendable {
     public var hasPlanner: Bool
 
     public var notTested: Bool { untested && grade != .F }
-    public var chipGrade: ReadinessGrade? { notTested ? nil : grade }
+    public var chipGrade: ReadinessGrade? { notTested || cannotRun ? nil : grade }
+    /// The setup cannot run (its server address): the card shows no badge.
+    public var cannotRun = false
 
     /// `resultsApply`: false when the setup talks to another server than the one the
     /// preset's test results were run on; the card is then graded without them.
@@ -376,6 +396,20 @@ public enum KeyCommandDraft: Hashable, Sendable {
 
 /// Words of the welcome guide that depend on the setup and the app's state.
 public enum OnboardingCopy {
+    /// Why step 3's Continue is off, said as how to go on; nil when it is on. The address
+    /// cannot run, or the key command field is empty or holds text that is not saved.
+    public static func continueHold(serverProblem: String?, draft: KeyCommandDraft) -> String? {
+        if let p = serverProblem {
+            return p == ServerKeyText.httpBlocked ? "Change the address to https, or choose another setup." : "Change the address, or choose another setup."
+        }
+        return draft.checkLine
+    }
+
+    /// Step 4's main button when the setup cannot run: back to step 3.
+    public static let changeAddressTitle = "Change the address"
+    /// Step 4: where to fix a setup that cannot run.
+    public static let cannotRunWhere = "Change the address in step 3, or choose another setup in step 2."
+
     /// Step 4 when the setup cannot run (its address): said plainly, with the reason.
     public static func cannotRunLine(serverProblem: String?) -> String? {
         guard let p = serverProblem else { return nil }

@@ -91,6 +91,8 @@ struct NoticeLabel: View {
 struct SetupChip: View {
     let name: String
     let grade: ReadinessGrade?
+    /// False for a setup that cannot run: no grade at all.
+    var showsGrade = true
 
     var body: some View {
         HStack(spacing: 6) {
@@ -98,7 +100,7 @@ struct SetupChip: View {
                 .foregroundStyle(.secondary)
             Text(name)
                 .lineLimit(1)
-            GradeBadge(grade: grade)
+            if showsGrade { GradeBadge(grade: grade) }
         }
         .font(.callout)
         .padding(.leading, 10)
@@ -189,7 +191,9 @@ struct CheckStatusLine: View {
     var body: some View {
         switch model.check {
         case .idle:
-            if let line = model.keyCommandDraft.checkLine {
+            if model.serverProblem != nil {
+                Text(ReadinessBanner.cannotCheckLine).font(.caption).foregroundStyle(.secondary)
+            } else if let line = model.keyCommandDraft.checkLine {
                 Text(line).font(.caption).foregroundStyle(.secondary)
             } else if let p = model.missingKeys.first {
                 Text("Add the \(p.shortName) key to check this setup.").font(.caption).foregroundStyle(.secondary)
@@ -432,10 +436,11 @@ struct CompatibleKeyField: View {
                 HStack {
                     NoticeLabel(text: "Key saved for \(server.displayHost)", symbol: "checkmark.seal.fill", tint: .success, font: .callout)
                     Spacer()
-                    Button("Replace") { replacing = true }
+                    // Remove on the left, as on the API Keys tab.
                     if allowsRemove {
                         Button("Remove", role: .destructive) { model.removeKey(for: .openAICompatible) }
                     }
+                    Button("Replace") { replacing = true }
                 }
             } else {
                 HStack {
@@ -499,7 +504,7 @@ struct ServerAddressField: View {
                     .multilineTextAlignment(.leading)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit { error = model.setCompatibleBaseURL(text) }
-                Text("Ollama, LM Studio, vLLM or OpenRouter. A server on this Mac needs no key.")
+                Text(ServerKeyText.addressCaption(model.keyServer)) // the no-key hint only for this Mac
                     .font(.caption).foregroundStyle(.secondary)
             }
             if let problem = error ?? model.serverProblem {

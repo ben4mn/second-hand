@@ -173,7 +173,14 @@ public enum ServerKeyText {
     /// An address whose host cannot be stored with a key (`ServerBinding.roundTrips`).
     public static let cannotHoldKey = "This address cannot have a saved key: its host has characters Second Hand cannot store. Use the server's plain name."
     /// The API Keys tab's row for the one key an earlier version saved for every server.
-    public static let oldKeyRow = "An earlier version saved an OpenAI-compatible key that is not tied to a server. Choose the server it belongs to, or remove it."
+    public static let oldKeyRow = "An earlier version saved an OpenAI-compatible key that is not tied to a server. Enter the address of the server it belongs to, or remove it."
+    /// Its address field's placeholder: plainly an example, not a value.
+    public static let oldKeyPlaceholder = "Server address, like https://gateway.example.com/v1"
+
+    /// The caption under the server address: the no-key hint only for a server on this Mac.
+    public static func addressCaption(_ server: ServerAddress?) -> String {
+        "Ollama, LM Studio, vLLM or OpenRouter." + (server?.kind == .thisMac ? " A server on this Mac needs no key." : "")
+    }
     /// A server on the local network with no key saved for it.
     public static let optionalNoKey = "No key saved for this server. Add one if it needs it."
     /// A server on this Mac with no key saved for it.
@@ -433,17 +440,28 @@ public enum CompatibleKeyMigration {
     /// rules as for any key (a valid address, no key over http elsewhere than this Mac,
     /// an address that can be stored). The old account is emptied.
     public static func move(store: any SecretStore, to address: String) -> Result<ServerBinding, MoveError> {
-        let server: ServerAddress
-        switch ServerAddress.parse(address, source: .settings) {
-        case .success(let s): server = s
-        case .failure(let e): return .failure(MoveError(e.message))
+        if let p = problem(with: address) { return .failure(MoveError(p)) }
+        guard case .success(let server) = ServerAddress.parse(address, source: .settings), let b = server.binding else {
+            return .failure(MoveError(ServerKeyText.cannotHoldKey))
         }
-        guard let b = server.binding, b.roundTrips else { return .failure(MoveError(ServerKeyText.cannotHoldKey)) }
-        guard b.mayCarryKey else { return .failure(MoveError(ServerKeyText.httpRefusal)) }
         switch moveOld(store: store, to: b) {
         case .success: return .success(b)
         case .failure: return .failure(MoveError("The Keychain did not allow the move."))
         }
+    }
+
+    /// Why `address` cannot take the old key, nil when it can: nothing entered, not a
+    /// valid address, a host that cannot be stored, or plain http elsewhere than this Mac.
+    /// The API Keys row shows it under its button while the button is off.
+    public static func problem(with address: String) -> String? {
+        if address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Enter the server's address first." }
+        let server: ServerAddress
+        switch ServerAddress.parse(address, source: .settings) {
+        case .success(let s): server = s
+        case .failure(let e): return e.message
+        }
+        guard let b = server.binding, b.roundTrips else { return ServerKeyText.cannotHoldKey }
+        return b.mayCarryKey ? nil : ServerKeyText.httpRefusal
     }
 
     /// Moves the old key to `binding` (a key already saved there stays). True when there
@@ -462,5 +480,50 @@ public enum CompatibleKeyMigration {
         } catch {
             return .failure(MoveError(String(describing: error)))
         }
+    }
+}
+
+/// The menu's version label: "Second Hand 0.3.0 (test build 1)" from Info.plist's
+/// display name, `CFBundleShortVersionString` and `SHBuildMarker` (empty for a release).
+public enum AppVersionLine {
+    public static func text(name: String? = nil, version: String?, marker: String?) -> String {
+        let n = name?.trimmingCharacters(in: .whitespaces) ?? ""
+        let v = version?.trimmingCharacters(in: .whitespaces) ?? ""
+        let m = marker?.trimmingCharacters(in: .whitespaces) ?? ""
+        return (n.isEmpty || n.hasPrefix("$(") ? "Second Hand" : n) + (v.isEmpty ? "" : " \(v)") + (m.isEmpty ? "" : " (\(m))")
+    }
+}
+
+/// Which copy of the app this is, from its bundle id. The real app is
+/// `com.ben4mn.secondhand`; a QA copy (`scripts/build-qa.sh`, `com.ben4mn.secondhand.qa`)
+/// keeps its own settings domain (UserDefaults follows the bundle id), its own Keychain
+/// service and its own Application Support folder, so it never reads or writes the real
+/// app's. The CLI has no bundle id and uses the real app's folder and service.
+public enum AppIdentity {
+    public static let realBundleID = "com.ben4mn.secondhand"
+
+    /// True for any copy that is not the real app (a QA build).
+    public static func isTestCopy(bundleID: String?) -> Bool {
+        guard let id = bundleID else { return false }
+        return id != realBundleID
+    }
+
+    /// "SecondHand" for the real app and the CLI, "SecondHand-QA" for
+    /// `com.ben4mn.secondhand.qa`, "SecondHand-<rest>" for any other id.
+    public static func supportFolderName(bundleID: String?) -> String {
+        guard let id = bundleID, id != realBundleID else { return "SecondHand" }
+        let rest = id.hasPrefix(realBundleID + ".") ? String(id.dropFirst(realBundleID.count + 1)) : id
+        return "SecondHand-" + rest.replacingOccurrences(of: "/", with: "-").uppercased()
+    }
+
+    /// `~/Library/Application Support/<supportFolderName>`.
+    public static func supportFolder(bundleID: String?) -> URL {
+        URL.applicationSupportDirectory.appending(path: supportFolderName(bundleID: bundleID))
+    }
+
+    /// The Keychain service for saved keys: `<bundle id>.apikeys`
+    /// (`com.ben4mn.secondhand.apikeys` for the real app, as before).
+    public static func keychainService(bundleID: String?) -> String {
+        "\(bundleID ?? realBundleID).apikeys"
     }
 }

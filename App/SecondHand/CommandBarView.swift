@@ -113,7 +113,7 @@ struct CommandBarView: View {
 
             HStack(spacing: 8) {
                 Button { showPresets.toggle() } label: {
-                    SetupChip(name: model.setupName, grade: banner.chipGrade)
+                    SetupChip(name: model.setupName, grade: banner.chipGrade, showsGrade: banner.showsGrade)
                 }
                 .buttonStyle(.plain)
                 .fixedSize() // the setup's name is never cut

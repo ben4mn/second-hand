@@ -105,9 +105,12 @@ struct OnboardingView: View {
                     Button("Continue") { step += 1 }
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
-                        // A command typed and not saved would not be the one the test uses.
-                        .disabled(step == 2 && model.keyCommandDraft == .unsaved)
-                        .help(step == 2 && model.keyCommandDraft == .unsaved ? "Press Save to use the command first" : "")
+                        // Step 3 waits for an address that can run and a saved command (or none).
+                        .disabled(step == 2 && continueHold != nil)
+                        .help(step == 2 ? continueHold ?? "" : "")
+                } else if model.serverProblem != nil {
+                    // The setup cannot run: finishing stays possible, but it is not the main way on.
+                    Button("Done") { finish() }
                 } else {
                     Button("Done") { finish() }
                         .buttonStyle(.borderedProminent)
@@ -221,6 +224,10 @@ struct OnboardingView: View {
                 // Not under a server that cannot run (the address field says why).
                 NoticeLabel(text: "This setup needs no API key.", symbol: "checkmark.circle.fill", tint: .success, font: .callout)
             }
+            if let hold = continueHold {
+                // Why Continue is off, as the way on (the same words as Settings for the command).
+                Text(hold).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
@@ -267,6 +274,11 @@ struct OnboardingView: View {
         Binding(get: { keys[p] ?? "" }, set: { keys[p] = $0 })
     }
 
+    /// Why step 3's Continue is off, said as how to go on (`OnboardingCopy.continueHold`).
+    private var continueHold: String? {
+        OnboardingCopy.continueHold(serverProblem: model.serverProblem, draft: model.keyCommandDraft)
+    }
+
     private func save(_ p: ProviderKind) {
         if model.saveKey(keys[p] ?? "", for: p) {
             keys[p] = ""
@@ -279,8 +291,13 @@ struct OnboardingView: View {
             Text("Run a short test. Second Hand will open TextEdit and type \u{201C}hello\u{201D} using \(model.actorName). Move your mouse or press a key at any time to take over; press Esc twice to stop.")
                 .fixedSize(horizontal: false, vertical: true)
             if let line = OnboardingCopy.cannotRunLine(serverProblem: model.serverProblem) {
-                // Said plainly, with the reason; Back leads to the address.
+                // Said plainly, with the reason and where to fix it.
                 NoticeLabel(text: line, symbol: "xmark.octagon.fill", tint: .failure, font: .callout)
+                Text(OnboardingCopy.cannotRunWhere).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Button { step = 2 } label: { Label(OnboardingCopy.changeAddressTitle, systemImage: "arrow.uturn.backward") }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .keyboardShortcut(.defaultAction)
             } else if model.banner.notTested, let line = OnboardingCopy.notTestedLine(missingKeys: model.missingKeys) {
                 // The check cannot run without the key either: say what comes first, once.
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -295,6 +312,7 @@ struct OnboardingView: View {
                 // Why "Run the test" is unavailable, once, and where to fix it.
                 NoticeLabel(text: notice, symbol: model.missingKeys.isEmpty ? "exclamationmark.triangle.fill" : "key.fill", tint: .attention)
             }
+            if model.serverProblem == nil {
             HStack(spacing: 10) {
                 Button {
                     model.update { $0.onboardingDone = true }
@@ -314,6 +332,7 @@ struct OnboardingView: View {
                 }
             }
             if model.missingKeys.isEmpty { CheckStatusLine(model: model) }
+            }
             if model.hotkeyAvailable {
                 Text(OnboardingCopy.shortcutLine(model.settings.hotkey, available: true))
                     .font(.caption).foregroundStyle(.secondary)

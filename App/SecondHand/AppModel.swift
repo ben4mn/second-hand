@@ -19,7 +19,8 @@ enum AppKeychain {
             return args[i + 1]
         }
         #endif
-        return KeychainStore().service
+        // The bundle id's own service: a QA copy never reads the real app's saved keys.
+        return AppIdentity.keychainService(bundleID: Bundle.main.bundleIdentifier)
     }()
 }
 
@@ -179,7 +180,9 @@ final class AppModel {
             catalog = preview.catalog
         } else {
             do {
-                catalog = try RuntimeCatalog.load()
+                // This copy's own folder (a QA copy reads its own override file, not the real app's).
+                catalog = try RuntimeCatalog.load(overrideURL: AppIdentity.supportFolder(bundleID: Bundle.main.bundleIdentifier)
+                    .appending(path: "model-catalog.json"))
             } catch {
                 loadError = "Your model catalog file could not be read (\(error.localizedDescription)); using the built-in catalog."
                 catalog = RuntimeCatalog.withExtras((try? ModelCatalog.bundled()) ?? ModelCatalog())

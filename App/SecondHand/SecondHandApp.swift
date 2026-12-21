@@ -62,6 +62,17 @@ struct MenuContent: View {
         }
         Button("New Task…  \(model.settings.hotkey.display)") { delegate.commandBar.show() }
             .disabled(model.isRunning)
+        let recent = model.recent.latest()
+        if !recent.isEmpty {
+            Menu("Recent") {
+                ForEach(recent) { run in
+                    Button { delegate.commandBar.show(prefill: run.task) } label: {
+                        Label(run.menuTitle, systemImage: run.symbol)
+                    }
+                }
+            }
+            .disabled(model.isRunning)
+        }
         Divider()
         Button("Settings…") { delegate.showSettings() }
             .keyboardShortcut(",")

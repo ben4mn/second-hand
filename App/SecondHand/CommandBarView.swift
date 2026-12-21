@@ -62,6 +62,18 @@ struct CommandBarView: View {
                 .keyboardShortcut(.return, modifiers: [])
             }
 
+            if showsRecent {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(model.recent.latest()) { run in
+                        RecentRunRow(run: run) {
+                            model.useRecent(run)
+                            focused = true
+                        }
+                    }
+                }
+                .padding(.leading, 30)
+            }
+
             Divider().opacity(0.5)
 
             HStack(spacing: 8) {
@@ -139,6 +151,12 @@ struct CommandBarView: View {
     /// The transcript replaces the field while the user is speaking.
     private var liveDraft: Bool { voice.isListening && voice.isSpeaking && !voice.draft.isEmpty }
 
+    /// Earlier tasks show under an empty field (not while the user talks).
+    private var showsRecent: Bool {
+        !voice.isListening && !model.recent.runs.isEmpty
+            && model.commandText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     private var micButton: some View {
         Button { model.toggleListening() } label: {
             Image(systemName: voice.isListening ? "mic.fill" : "mic")
@@ -172,6 +190,48 @@ struct CommandBarView: View {
         let task = model.commandText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard model.canRun(task) else { return }
         onRun(task)
+    }
+}
+
+/// One earlier task under the field: its outcome, the task, how long it took and when.
+/// Clicking it puts the task back in the field.
+private struct RecentRunRow: View {
+    let run: RecentRun
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: run.symbol)
+                    .foregroundStyle(tint)
+                    .frame(width: 18)
+                Text(run.task)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 12)
+                Text(run.detail())
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.tertiary)
+            }
+            .font(.callout)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+            .background(hovering ? Color.primary.opacity(0.06) : .clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(run.summary)
+        .accessibilityLabel("\(run.task). \(run.summary)")
+    }
+
+    private var tint: Color {
+        switch run.outcome {
+        case .done: .green
+        case .failed: .red
+        case .stopped: .secondary
+        }
     }
 }
 

@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import SwiftUI
 
 /// A borderless floating panel that can take keyboard focus without activating the
@@ -35,6 +36,11 @@ final class FloatingPanel: NSPanel {
 final class CommandBarController {
     private let model: AppModel
     private var panel: FloatingPanel?
+    private var keyMonitor: Any?
+    private var observers: [NSObjectProtocol] = []
+    /// The bar's top edge. It stays put while the bar grows and shrinks (the list of
+    /// recent tasks comes and goes), and follows the bar when the user drags it.
+    private var pinnedTop: CGFloat?
 
     init(model: AppModel) { self.model = model }
 
@@ -55,17 +61,21 @@ final class CommandBarController {
                                   })
         let host = NSHostingView(rootView: view)
         host.sizingOptions = [.intrinsicContentSize]
+        pinnedTop = nil
         panel.contentView = host
         panel.setContentSize(host.fittingSize)
         if let screen = NSScreen.main {
             let f = screen.visibleFrame
             panel.setFrameOrigin(NSPoint(x: f.midX - panel.frame.width / 2, y: f.maxY - f.height * 0.28 - panel.frame.height))
         }
+        pinnedTop = panel.frame.maxY
         panel.makeKeyAndOrderFront(nil)
+        installKeyMonitor()
     }
 
     func hide() {
         guard let panel, panel.isVisible else { return }
+        removeKeyMonitor()
         panel.orderOut(nil)
         model.commandBarClosed()
     }
@@ -77,7 +87,48 @@ final class CommandBarController {
     private func makePanel() -> FloatingPanel {
         let p = FloatingPanel(focusable: true)
         p.onCancel = { [weak self] in self?.hide() }
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(forName: NSWindow.didResizeNotification, object: p, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.keepTop() }
+        })
+        observers.append(center.addObserver(forName: NSWindow.didMoveNotification, object: p, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.pinnedTop != nil, let panel = self.panel else { return }
+                self.pinnedTop = panel.frame.maxY
+            }
+        })
         return p
+    }
+
+    private func keepTop() {
+        guard let panel, let top = pinnedTop, panel.frame.maxY != top else { return }
+        panel.setFrameOrigin(NSPoint(x: panel.frame.minX, y: top - panel.frame.height))
+    }
+
+    // MARK: Up and Down: earlier tasks
+
+    private func installKeyMonitor() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            self?.handleKey(event) ?? event
+        }
+    }
+
+    private func removeKeyMonitor() {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
+    }
+
+    /// Plain Up and Down in the bar step through earlier tasks, like a shell history.
+    private func handleKey(_ event: NSEvent) -> NSEvent? {
+        guard let panel, event.window === panel, panel.isKeyWindow else { return event }
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.numericPad, .function])
+        guard modifiers.isEmpty else { return event }
+        switch Int(event.keyCode) {
+        case kVK_UpArrow: return model.recallOlderTask() ? nil : event
+        case kVK_DownArrow: return model.recallNewerTask() ? nil : event
+        default: return event
+        }
     }
 }
 

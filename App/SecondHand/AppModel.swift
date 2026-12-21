@@ -36,6 +36,8 @@ final class AppModel {
     private(set) var voice = VoiceCaption()
     /// Whether voice can run here (nil until checked).
     private(set) var voiceAvailability: VoiceAvailability?
+    /// The last runs of this app session. In memory only: task text never goes to disk.
+    private(set) var recent = RecentRuns()
 
     @ObservationIgnored private let store: any SettingsStore
     @ObservationIgnored private let keychain = KeychainStore()
@@ -46,6 +48,8 @@ final class AppModel {
     @ObservationIgnored private var voiceController: VoiceController?
     @ObservationIgnored private var commandBarOpen = false
     @ObservationIgnored private var hideTask: Task<Void, Never>?
+    /// Up and Down in the command bar.
+    @ObservationIgnored private var historyCursor = TaskHistoryCursor()
     /// Called when the hotkey setting changes (the app re-registers it).
     @ObservationIgnored var onHotkeyChange: ((HotkeySpec) -> Void)?
     /// Called when a run starts or ends (the app shows or hides the HUD).
@@ -191,6 +195,9 @@ final class AppModel {
         hud.apply(e)
         if case .finished(let outcome) = e {
             session = nil
+            if let result = hud.result {
+                recent.record(task: hud.task, result: result, duration: hud.elapsed(), finishedAt: hud.finishedAt ?? Date())
+            }
             Task { [voiceController] in await voiceController?.attach(nil) }
             if !commandBarOpen { stopListening() } // speech after a run never starts another one
             // The kind only: a summary can describe what was on screen, and the log is kept on disk.
@@ -288,8 +295,31 @@ final class AppModel {
         }
     }
 
+    // MARK: Recent tasks
+
+    /// Puts an earlier task back in the command bar.
+    func useRecent(_ run: RecentRun) {
+        commandText = run.task
+        historyCursor = TaskHistoryCursor()
+    }
+
+    /// Up in the command bar: the next older task. False if there is none.
+    func recallOlderTask() -> Bool {
+        guard let t = historyCursor.older(current: commandText, history: recent.taskHistory) else { return false }
+        commandText = t
+        return true
+    }
+
+    /// Down in the command bar: the next newer task, then the user's own text.
+    func recallNewerTask() -> Bool {
+        guard let t = historyCursor.newer(current: commandText, history: recent.taskHistory) else { return false }
+        commandText = t
+        return true
+    }
+
     func commandBarOpened() {
         commandBarOpen = true
+        historyCursor = TaskHistoryCursor()
         refreshVoiceAvailability()
         if settings.voice.listenOnOpen, session == nil { startListening() }
     }

@@ -214,11 +214,14 @@ time, with only six runs per mode; the 2.29x above is the simulated figure.
   keyboard focus is on an element that takes text (any role but buttons, rows, links and
   the like; an unknown role counts) of a messaging or mail app: Slack, Messages, Mail,
   Outlook, Teams (both generations), Discord, WhatsApp, Telegram, Signal, Zoom, Messenger,
-  Spark, Superhuman, and the Claude and ChatGPT desktop apps (`defaultMessagingApps`). In
+  Spark, Superhuman, Element, Thunderbird, Mattermost, WeChat, Webex, Skype, Viber, LINE,
+  Airmail, Canary Mail, Mimestream, Proton Mail, Rocket.Chat, Zulip, Beeper, and the Claude and
+  ChatGPT desktop apps (`defaultMessagingApps`). In
   a browser (Safari, Chrome, Firefox, Edge, Brave, Arc, Opera, Vivaldi): Command+Return (or
   Control, Option) in any element that takes text; plain Return in a multi-line one whose
-  title, description, placeholder or window title says message, chat, reply, comment,
-  post, tweet, send, compose, write or say, or names a listed messaging or mail product.
+  title, description, placeholder or window title has one of the words message, chat,
+  reply, comment, post, tweet, send, compose, write or say, or names a listed messaging or
+  mail product (as whole words, a plural "s" allowed: "say" is not in "Essay").
   Listed ids match as app families (`AppFamily`): an id also covers ids that start with it
   and a dot (`com.google.Chrome.canary`, a browser's web apps `com.google.Chrome.app.<id>`)
   or a build suffix (`com.hnc.DiscordPTB`, `...Canary`, `...Beta`, `...Dev`, `...Nightly`,
@@ -226,8 +229,10 @@ time, with only six runs per mode; the 2.29x above is the simulated figure.
   uses the focused element's own app when the loop read it (`FocusFacts`: a panel may belong
   to another app than the one in front). The prompt says "This would send what is typed in
   Slack." The lists are data (`messagingApps`, `webMessagingApps`, `webMessagingWords`,
-  `terminalApps`: Terminal, iTerm2, Warp, Ghostty, kitty, Alacritty, WezTerm), so the
-  user's own additions can join them. With `--on-confirm deny` such a Return is refused.
+  `terminalApps`: Terminal, iTerm2, Warp, Ghostty, kitty, Alacritty, WezTerm;
+  `documentEditors`, the only apps where typing may go on after a Return, see
+  docs/agent-loop.md), so the user's own additions can join them. With `--on-confirm deny`
+  such a Return is refused.
 - **Blocks** `open-app` for the same protected apps (the loop resolves the name and passes
   the app's bundle id as the context); the loop refuses Second Hand itself the same way.
 - `release` is always allowed.

@@ -114,7 +114,12 @@ it with the prompt (`AgentUpdate.question(_:id:)`, `.confirmationNeeded(reason:i
   `programmatic`) says how the user answered; only `userInterface` excuses the press that
   gave it. Both return an `AnswerResult` the UI may ignore: `accepted`, `notPending` (not
   the prompt pending: answered, replaced, or the run ended; nothing happens), or `tooSoon`
-  (refused, see B; the prompt stays up). `Session.confirm(id:...)` and `answer(id:...)`
+  (refused; the prompt stays up): a press within 500 ms of the previous answer (see B), or
+  an answer by pointer, keyboard or typed terminal input sooner than `promptMinVisibleMs`
+  (500 ms) after the prompt appeared, since nobody reads a prompt that fast. Spoken and
+  programmatic answers are exempt from the second rule. A refused press is excused, so it
+  never counts against a deliberate answer later; the CLI asks again after an answer typed
+  ahead. `Session.confirm(id:...)` and `answer(id:...)`
   return the same.
 - The id is cleared when the wait ends (answered or stopped); a late answer for it does
   nothing.
@@ -269,13 +274,14 @@ does not name the place meant, do not type but click the target or wait.
 **A. One expected focus.** A keyboard command (`key`, `type`, and every streamed piece of a
 `type`) runs only if the focus read immediately before each of its posts is the expected
 focus. A `key` is posted chord by chord and a `type` in pieces (a run of characters, each
-Tab, each Return), each checked. With no expected focus no keyboard command runs until the
-next frame. A refused command gets the receipt `failed: Focus moved, so I looked again.`,
-the rest of the turn is dropped (`failed: not run: dropped because the focus moved, so I
-looked again`), the screen settles, and the next turn starts from a fresh frame whose
-focus line names the new place. The check runs in the loop right before the command goes
-to Hands; what it does not see is a change the app makes on its own in the moment between
-the read and the post.
+Tab, each Return), each checked by the loop before it goes to Hands, and again by Hands:
+after its own context lookup and quiet wait, in its locked start, and right before each
+20-character chunk of typed text (the loop arms the check with the expected reading,
+`InterruptLatch.armFocusGuard`). So at most the chunk in flight can go out after the focus
+moved. With no expected focus no keyboard command runs until the next frame. A refused
+command gets the receipt `failed: Focus moved, so I looked again.`, the rest of the turn is
+dropped (`failed: not run: dropped because the focus moved, so I looked again`), the screen
+settles, and the next turn starts from a fresh frame whose focus line names the new place.
 
 **B. A focus reading** (`TargetIdentity`, from the runtime's Accessibility lookups): the
 app (process id and bundle id), the window, the element (when there is one), the element's
@@ -285,7 +291,10 @@ the window seen in the frame. A reading without an app or a window is unknown, a
 equals nothing, not even another unknown reading (`isUsableFocus`, `isSameFocus`). Two
 readings are the same focus when they have the same app and the same window, and, when the
 expected one names an element, the same element (`CFEqual`), or, because some apps rebuild
-their elements, an element with the same role and a frame within 2 points in that window.
+their elements, an element with the same parent element (`CFEqual`), the same role, a frame
+within 2 points and an unchanged window title. Anything else is a different focus: a new
+page's web area or the same field in another tab never passes. This may refuse in apps that
+rebuild whole parts of their element tree; it is loosened only with evidence from live runs.
 Second Hand's own UI is never the expected focus (focus there is waited out for up to
 `ownFocusWaitMs`, 500 ms).
 
@@ -302,10 +311,15 @@ Second Hand's own UI is never the expected focus (focus there is waited out for 
 - A drag: none. A scroll, a wait or a pointer move: unchanged.
 
 **D. Keys fall into three classes.**
-1. In place, the expected focus stays: characters and space, Shift with characters, the
-   arrow keys (with any of Shift, Option, Command), Delete, Forward Delete, Home, End, Page
-   Up, Page Down, and exactly the shortcuts Command-A, -C, -X, -V, -Z, -B, -I, -U and
-   Command-Shift-Z. The next post is still read and compared (A).
+1. In place, the expected focus stays. Everywhere: characters (with or without Shift) and
+   bare or Shift arrow keys. Only when the focused element takes text (a text field, text
+   area, search field or combo box, or an element with a settable value and a selected-text
+   range; `TargetIdentity.takesText`): Command or Option arrows, Delete, Forward Delete,
+   Home, End, Page Up, Page Down, a bare Space, and the edit shortcuts Command-A, -C, -X, -V,
+   -Z, -B, -I, -U and Command-Shift-Z. On any other focus those keys act (Command-Left goes
+   back in a browser, Delete removes a selected item, Space presses a button): they run, and
+   then the keyboard part of the turn ends, as for class 3. The next post is still read and
+   compared (A).
 2. Tab and Shift-Tab: after the key the loop waits up to `keyFocusWaitMs` (150 ms) for the
    focus to settle; if the new focus is in the same app and window, it becomes the expected
    focus; otherwise there is none. A tab character in `type` is a Tab.
@@ -321,11 +335,15 @@ control characters in `type` (below U+0020 except Tab, and U+007F) are never typ
 command is refused (`failed: not run: the text has a control character that Second Hand does
 not type`) and the turn dropped; with instant typing, the text streamed before the character
 may already be typed. After a Return the keyboard part of the turn ends (class 3), with one
-exception: when the focused element is a multi-line text area (role `AXTextArea`) of an app
-that is not on the messaging, mail or terminal lists, and `keyFocusWaitMs` (150 ms) after
-the Return the very same element still has focus, the expected focus stays, so the rest of a
-multi-line `type` (or later commands) goes on in a document. Shift-Return in a text area is a
-line break and follows the same rule.
+exception: in a known document editor (`DefaultSafetyPolicy.documentEditors`: TextEdit,
+Notes, Stickies, Pages, Microsoft Word, BBEdit, Sublime Text, CotEditor, Obsidian, Bear, iA
+Writer, Ulysses), when the focused element is a multi-line text area (role `AXTextArea`)
+and `keyFocusWaitMs` (150 ms) after the Return the very same element still has focus, the
+expected focus stays, so the rest of a multi-line `type` (or later commands) goes on in the
+document. Never in a browser, a messaging, mail or terminal app, or any app not on that list,
+where a Return always ends the keyboard part of the turn. The list is deliberately short and
+holds no app with a built-in terminal or console. Shift-Return in a text area is a line break
+and follows the same rule.
 
 **Sending needs a yes.** The safety policy asks before a send (docs/brain.md, Safety).
 
@@ -345,7 +363,8 @@ Cost, in actor turns, for a model that looks:
 | Click a field, type, Return | 1 |
 | Click a field, select all, type the replacement | 1 |
 | A form filled with Tab | 1 |
-| Three lines into a document | 1 |
+| Three lines into a document (TextEdit) | 1 |
+| Three lines into a browser text area | 3 (one per line) |
 
 The flows with a `done` after input add one watcher check.
 
@@ -510,7 +529,8 @@ waits up to `ownFocusWaitMs` (500 ms) for focus to leave Second Hand's own UI. A
 the next keyboard command waits up to `clickFocusWaitMs` (500 ms) for the focus to arrive;
 after Tab, and after Return in a document, the loop reads the focus again within
 `keyFocusWaitMs` (150 ms). `open-app` waits up to `openAppWaitMs` (5 s) for the app to be in
-front with a window. An actor turn
+front with a window. An answer by pointer, keyboard or terminal sooner than
+`promptMinVisibleMs` (500 ms) after its prompt appeared is refused. An actor turn
 whose stream sends nothing for 20 s after the request goes out (`firstByteTimeoutMs`;
 120 s, `localFirstByteTimeoutMs`, for a loopback server), or goes quiet for 30 s once it
 has started (`streamIdleTimeoutMs`), is cancelled; the provider's backoff is not counted;

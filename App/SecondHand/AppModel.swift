@@ -20,13 +20,24 @@ final class AppModel {
         case failed(String)
     }
 
-    /// The key command's Test button. Never holds the key: only its length.
+    /// The key command's Test button. Never holds the key: only its length. Each result
+    /// carries the command text it ran, so a result never shows under an edited command.
     enum KeyTestStatus: Equatable {
         case idle
-        case running
-        case passed(characters: Int)
+        case running(command: String)
+        case passed(command: String, characters: Int)
         /// The plain words, and what Copy details puts on the clipboard (with the exit status).
-        case failed(String, details: String)
+        case failed(command: String, message: String, details: String)
+
+        /// The command text the test ran, nil when none ran.
+        var command: String? {
+            switch self {
+            case .idle: nil
+            case .running(let c), .passed(let c, _), .failed(let c, _, _): c
+            }
+        }
+
+        var isRunning: Bool { if case .running = self { true } else { false } }
     }
 
     private(set) var settings: AppSettings
@@ -37,7 +48,13 @@ final class AppModel {
     private(set) var snapshot: SetupSnapshot
     /// The preset picker's rows (they depend on the catalog only).
     let presetOptions: [PresetOption]
+    /// Providers with a saved key this setup can use: the OpenAI-compatible one only when a
+    /// key is saved for exactly its server (`ServerBinding`) and may be sent there.
     private(set) var storedKeys: Set<ProviderKind> = []
+    /// The servers with an OpenAI-compatible key saved (names only, never the keys).
+    private(set) var savedCompatibleServers: Set<ServerBinding> = []
+    /// Every other provider with a key saved in the Keychain.
+    @ObservationIgnored private var savedProviderKeys: Set<ProviderKind> = []
     /// Providers this setup needs a key for that has none in the Keychain or the environment.
     private(set) var missingKeys: [ProviderKind] = []
     private(set) var hud = HUDState()
@@ -64,12 +81,18 @@ final class AppModel {
     private(set) var keyTest: KeyTestStatus = .idle
 
     @ObservationIgnored private let store: any SettingsStore
-    @ObservationIgnored private let keychain = KeychainStore()
+    @ObservationIgnored private let keychain: any SecretStore = KeychainStore()
     /// Providers with a key in the environment (read once: it does not change while the app runs).
+    /// Never the OpenAI-compatible one: in the app that key belongs to one server.
     @ObservationIgnored private let environmentKeys: Set<ProviderKind>
+    /// The environment the app reads keys from, without SH_OPENAI_COMPAT_API_KEY.
+    @ObservationIgnored private let keyEnvironment: [String: String]
     @ObservationIgnored private var session: Session?
+    /// Where the running session's key command records a failure.
+    @ObservationIgnored private var sessionKeyFailure: KeyCommandFailureBox?
     /// A session built ahead while the user talks, so a plan can start early.
     @ObservationIgnored private var warmSession: Session?
+    @ObservationIgnored private var warmKeyFailure: KeyCommandFailureBox?
     @ObservationIgnored private var voiceSource: LiveVoiceSource?
     @ObservationIgnored private var voiceController: VoiceController?
     @ObservationIgnored private var commandBarOpen = false
@@ -106,7 +129,10 @@ final class AppModel {
     /// voice and makes no permission calls.
     struct Preview {
         var catalog: ModelCatalog
+        /// `.openAICompatible`: a key saved for the setup's own server.
         var storedKeys: Set<ProviderKind> = []
+        /// Other servers with an OpenAI-compatible key saved.
+        var otherSavedServers: Set<ServerBinding> = []
         var voiceAvailability: VoiceAvailability? = .ready
         var permissions: PermissionCenter
     }
@@ -117,6 +143,8 @@ final class AppModel {
     @ObservationIgnored private(set) var previewNow: Date?
     /// `--render-screens`: "Key from a command" chosen with the field still empty.
     @ObservationIgnored private(set) var previewEmptyKeyCommand = false
+    /// `--render-screens`: text typed in the command field and not saved yet.
+    @ObservationIgnored private(set) var previewUnsavedKeyCommand: String?
 
     init(store: any SettingsStore = UserDefaultsSettingsStore(), preview: Preview? = nil) {
         self.store = store
@@ -142,12 +170,22 @@ final class AppModel {
         permissions = preview?.permissions ?? PermissionCenter(system: SystemPermissions(), asked: UserDefaultsAskedStore())
         if let preview {
             environmentKeys = []
-            storedKeys = preview.storedKeys
+            keyEnvironment = [:]
+            var servers = preview.otherSavedServers
+            if preview.storedKeys.contains(.openAICompatible), let b = snapshot.keyServer?.binding { servers.insert(b) }
+            savedCompatibleServers = servers
+            savedProviderKeys = preview.storedKeys.subtracting([.openAICompatible])
             voiceAvailability = preview.voiceAvailability
-            updateMissingKeys()
+            updateStoredKeys()
         } else {
-            let env = ProcessInfo.processInfo.environment
+            var env = ProcessInfo.processInfo.environment
+            env[ProviderKind.openAICompatible.environmentVariable] = nil
+            keyEnvironment = env
             environmentKeys = Set(ProviderKind.allCases.filter { !(env[$0.environmentVariable] ?? "").isEmpty })
+            // The one key saved before keys were bound to a server moves to the server in
+            // Settings, once (`CompatibleKeyMigration`).
+            let moved = CompatibleKeyMigration.run(store: keychain, settingsAddress: loaded.compatibleBaseURL)
+            if moved != .nothingToMove { Log.app.info("OpenAI-compatible key move: \(String(describing: moved), privacy: .public)") }
             refreshKeys()
             setUpVoice()
         }
@@ -156,7 +194,7 @@ final class AppModel {
     /// Sets what a screen shows, for `--render-screens` only.
     func loadPreview(hud: HUDState = HUDState(), recent: RecentRuns = RecentRuns(), commandText: String = "",
                      hotkeyAvailable: Bool = true, allowArmed: Bool = true, keyTest: KeyTestStatus = .idle,
-                     emptyKeyCommand: Bool = false) {
+                     emptyKeyCommand: Bool = false, unsavedKeyCommand: String? = nil) {
         guard isPreview else { return }
         self.hud = hud
         self.recent = recent
@@ -165,6 +203,7 @@ final class AppModel {
         self.allowArmed = allowArmed
         self.keyTest = keyTest
         previewEmptyKeyCommand = emptyKeyCommand
+        previewUnsavedKeyCommand = unsavedKeyCommand
         if let started = hud.startedAt { previewNow = started.addingTimeInterval(14) }
     }
 
@@ -182,7 +221,7 @@ final class AppModel {
         settings = s
         if SetupSnapshot.isAffected(from: previous, to: s) {
             snapshot = SetupSnapshot(settings: s, catalog: catalog)
-            updateMissingKeys()
+            updateStoredKeys() // another server has its own key, or none
         }
         if s != old { discardWarmSession() } // it was built with the old model, keys or blocked apps
         store.save(s)
@@ -218,10 +257,13 @@ final class AppModel {
     var screenLine: String { snapshot.screenLine }
     /// The OpenAI-compatible server the setup talks to, and where its address comes from.
     var server: ServerAddress? { snapshot.server }
-    /// The setup's server address is not valid: no run starts.
+    /// The setup's server address is not valid, or it is plain http elsewhere: no run starts.
     var serverProblem: String? { snapshot.serverProblem }
-    /// The key command in force for the setup's server host, if the user chose one.
-    var activeKeyCommand: (command: String, host: String)? { settings.activeKeyCommand(catalog: catalog) }
+    /// The OpenAI-compatible server keys are saved for and shown with, even when the setup
+    /// does not use that provider (the API Keys tab).
+    var keyServer: ServerAddress? { snapshot.keyServer }
+    /// The key command in force for the setup's server, if the user chose one.
+    var activeKeyCommand: (command: String, server: ServerBinding)? { settings.activeKeyCommand(catalog: catalog) }
 
     /// Saves the server address in Settings. Nil when saved; the reason when it is not a
     /// valid address (nothing is saved then).
@@ -236,26 +278,27 @@ final class AppModel {
         }
     }
 
-    /// "Key from a command" for `host` (nil or blank: "Saved key").
-    func setKeyCommand(_ command: String?, forHost host: String) {
-        let before = settings.keyCommand(forHost: host)
-        update { $0.setKeyCommand(command, forHost: host) }
-        if settings.keyCommand(forHost: host) != before, keyTest != .idle { keyTest = .idle }
+    /// Saves "Key from a command" for `server` (nil or blank: "Saved key"). Only the Save
+    /// button and the "Saved key" choice call this: typing in the field saves nothing.
+    func setKeyCommand(_ command: String?, for server: ServerBinding) {
+        guard !isRunning else { return }
+        update { $0.setKeyCommand(command, for: server) }
     }
 
-    /// Test: runs the command now (off the main thread) and says whether it gave a key.
-    /// The key itself is never shown or copied.
-    func testKeyCommand() {
-        guard !isPreview, keyTest != .running, let resolver = commandResolver() else { return }
-        keyTest = .running
+    /// Test command: runs `command` (the text in the field, saved or not) now, off the
+    /// main thread, and says whether it printed a key. The key itself is never shown or
+    /// copied, and the server is not contacted. One test at a time.
+    func testKeyCommand(_ command: String, for server: ServerBinding) {
+        let c = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !isPreview, !keyTest.isRunning, !c.isEmpty, server.mayCarryKey else { return }
+        keyTest = .running(command: c)
+        let resolver = CommandKeyResolver(command: c, server: server)
         Task { [weak self] in
-            do {
+            do throws(CommandKeyError) {
                 let key = try await resolver.fetch(fresh: true)
-                self?.keyTest = .passed(characters: key.count)
-            } catch let e as CommandKeyError {
-                self?.keyTest = .failed(e.message, details: e.details)
+                self?.keyTest = .passed(command: c, characters: key.count)
             } catch {
-                self?.keyTest = .failed(String(describing: error), details: String(describing: error))
+                self?.keyTest = .failed(command: c, message: error.message, details: error.details)
             }
         }
     }
@@ -264,13 +307,16 @@ final class AppModel {
     private func commandResolver() -> CommandKeyResolver? {
         guard !isPreview else { return nil }
         let active = activeKeyCommand
-        return keyCommandSlot.resolver(command: active?.command, host: active?.host)
+        return keyCommandSlot.resolver(command: active?.command, server: active?.server)
     }
 
     /// Keys for a run or a check: the active command's for the OpenAI-compatible
-    /// provider, the environment's or the Keychain's for the others.
+    /// provider, the environment's or the Keychain's for the others. The run's
+    /// configuration asks for the OpenAI-compatible key under its server's own account
+    /// (`ServerBoundKeys`), so no other server's key is ever read.
     private func keyResolver() -> any APIKeyResolver {
-        AppKeyResolver(command: commandResolver(), others: ChainedKeyResolver([EnvironmentKeyResolver(), KeychainKeyResolver()]))
+        AppKeyResolver(command: commandResolver(),
+                       others: ChainedKeyResolver([EnvironmentKeyResolver(environment: keyEnvironment), KeychainKeyResolver()]))
     }
 
     /// The display a run captures: the command bar and the HUD open there.
@@ -282,17 +328,39 @@ final class AppModel {
 
     func refreshKeys() {
         guard !isPreview else { return }
-        var s: Set<ProviderKind> = []
-        for p in ProviderKind.allCases where ((try? keychain.get(account: p.keychainAccount)) ?? nil)?.isEmpty == false {
-            s.insert(p)
-        }
-        if s != storedKeys { storedKeys = s }
-        updateMissingKeys()
+        let servers = SavedServerKeys.servers(in: keychain)
+        if servers != savedCompatibleServers { savedCompatibleServers = servers }
+        savedProviderKeys = Set(ProviderKind.allCases.filter { p in
+            p != .openAICompatible && ((try? keychain.get(account: p.keychainAccount)) ?? nil)?.isEmpty == false
+        })
+        updateStoredKeys()
     }
 
     func hasEnvironmentKey(_ p: ProviderKind) -> Bool { environmentKeys.contains(p) }
 
-    private func updateMissingKeys() {
+    /// The Keychain account a key for `p` is saved under: the OpenAI-compatible one under
+    /// its server's (nil when the address is not valid, or a key cannot go there).
+    private func account(for p: ProviderKind) -> String? {
+        guard p == .openAICompatible else { return p.keychainAccount }
+        guard let b = keyServer?.binding, b.mayCarryKey else { return nil }
+        return b.keychainAccount
+    }
+
+    /// Which saved keys `settings` can use: every provider's own, and the
+    /// OpenAI-compatible one only for exactly its server.
+    private func usableStoredKeys(for settings: AppSettings) -> Set<ProviderKind> {
+        var s = savedProviderKeys
+        if case .success(let server) = settings.compatibleServer(catalog: catalog), let b = server.binding, b.mayCarryKey,
+           savedCompatibleServers.contains(b) {
+            s.insert(.openAICompatible)
+        }
+        return s
+    }
+
+    /// Which saved keys the setup can use, then what is missing (no Keychain read).
+    private func updateStoredKeys() {
+        let usable = usableStoredKeys(for: settings)
+        if usable != storedKeys { storedKeys = usable }
         let m = KeyStatus.missing(needed: snapshot.providersNeedingKeys, stored: storedKeys, environment: environmentKeys,
                                   fromCommand: activeKeyCommand == nil ? [] : [.openAICompatible])
         if m != missingKeys { missingKeys = m }
@@ -301,9 +369,9 @@ final class AppModel {
     @discardableResult
     func saveKey(_ key: String, for p: ProviderKind) -> Bool {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isPreview else { return false }
+        guard !trimmed.isEmpty, !isPreview, let account = account(for: p) else { return false }
         do {
-            try keychain.set(trimmed, account: p.keychainAccount)
+            try keychain.set(trimmed, account: account)
             refreshKeys()
             return true
         } catch {
@@ -313,9 +381,22 @@ final class AppModel {
     }
 
     func removeKey(for p: ProviderKind) {
-        guard !isPreview else { return }
-        try? keychain.delete(account: p.keychainAccount)
+        guard !isPreview, let account = account(for: p) else { return }
+        try? keychain.delete(account: account)
         refreshKeys()
+    }
+
+    /// Removes the OpenAI-compatible key saved for `server` (the API Keys tab's list of
+    /// other servers).
+    func removeCompatibleKey(for server: ServerBinding) {
+        guard !isPreview else { return }
+        try? keychain.delete(account: server.keychainAccount)
+        refreshKeys()
+    }
+
+    /// Servers other than the current one with an OpenAI-compatible key saved.
+    var otherSavedServers: [ServerBinding] {
+        savedCompatibleServers.filter { $0 != keyServer?.binding }.sorted { $0.description < $1.description }
     }
 
     // MARK: Running
@@ -375,9 +456,11 @@ final class AppModel {
             return false
         }
         hideTask?.cancel()
-        let s = warmSession ?? makeSession()
+        let (s, failure) = warmSession.map { ($0, warmKeyFailure ?? KeyCommandFailureBox()) } ?? makeSession()
         warmSession = nil
+        warmKeyFailure = nil
         session = s
+        sessionKeyFailure = failure
         setHUD(HUDState(task: task)) // the pill names the task at once
         confirmationGate = ConfirmationGate()
         updateAllowArming()
@@ -397,22 +480,27 @@ final class AppModel {
         return true
     }
 
-    private func makeSession() -> Session {
+    private func makeSession() -> (Session, KeyCommandFailureBox) {
         let config = settings.liveConfiguration(catalog: catalog, keys: keyResolver())
         var environment: any SessionEnvironment = LiveEnvironment(configuration: config)
+        let failure = KeyCommandFailureBox()
         // A key from a command is fetched (off the main thread) before anything is built,
-        // so a failed command fails the run with its own words.
-        if let command = commandResolver() { environment = KeyCommandEnvironment(inner: environment, command: command) }
-        return Session(setup: setup, catalog: catalog, environment: environment,
-                       options: SessionOptions(agent: settings.agentSettings(for: setup), measured: settings.measured(for: setup)))
+        // so a failed command fails the run with its own words (typed, in `failure`).
+        if let command = commandResolver() {
+            environment = KeyCommandEnvironment(inner: environment, command: command, onFailure: { failure.record($0) })
+        }
+        let s = Session(setup: setup, catalog: catalog, environment: environment,
+                        options: SessionOptions(agent: settings.agentSettings(for: setup), measured: settings.measured(for: setup)))
+        return (s, failure)
     }
 
-    /// A failure that is a refused key from the active command: the result says to sign
-    /// in again, and the cached key is dropped.
-    private func noteFailure(_ message: String, in h: inout HUDState) {
-        guard let active = activeKeyCommand, KeyRefusal.provider(message: message, setup: setup) == .openAICompatible else { return }
-        h.keyCommand = active.command
-        commandResolver()?.clear()
+    /// A refused key in the run's events (`KeyRefusalSignal`): the command's cached key is
+    /// dropped, the result names the tool, and a run paused on a refused command key ends.
+    private func noteKeyRefusal(_ e: SessionEvent, in h: inout HUDState) {
+        guard let a = KeyRefusalSignal.action(for: e, keyCommand: activeKeyCommand?.command, setup: setup) else { return }
+        if a.clearCommandKey { keyCommandSlot.clearCachedKey() }
+        if let c = a.keyCommand { h.keyCommand = c }
+        if a.endRun { Task { [session] in await session?.stop() } }
     }
 
     /// Folds a batch of events into the HUD with one change, so it redraws once.
@@ -422,10 +510,8 @@ final class AppModel {
         let gateBefore = confirmationGate
         let now = Date()
         for e in batch {
-            switch e {
-            case .paused(.error(let m)), .finished(.failed(let m)): noteFailure(m, in: &h)
-            default: break
-            }
+            if case .finished(.failed) = e, let f = sessionKeyFailure?.failure { h.keyCommandFailure = f } // its own words
+            noteKeyRefusal(e, in: &h)
             h.apply(e, now: now)
             confirmationGate.observe(e, now: now)
             if case .finished(let o) = e { outcome = o }
@@ -462,6 +548,7 @@ final class AppModel {
 
     private func finished(_ outcome: SessionOutcome) {
         session = nil
+        sessionKeyFailure = nil
         if let result = hud.result {
             recent.record(task: hud.task, result: result, duration: hud.elapsed(), finishedAt: hud.finishedAt ?? Date())
         }
@@ -512,7 +599,7 @@ final class AppModel {
 
     /// Puts the Test result's details (with the exit status) on the clipboard.
     func copyKeyTestDetails() {
-        guard case .failed(_, let details) = keyTest else { return }
+        guard case .failed(_, _, let details) = keyTest else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(details, forType: .string)
     }
@@ -521,7 +608,8 @@ final class AppModel {
     func missingKeys(forPreset id: String) -> [ProviderKind] {
         var s = settings
         s.selectPreset(id)
-        return KeyStatus.missing(needed: s.providersNeedingKeys(catalog: catalog), stored: storedKeys, environment: environmentKeys,
+        // That preset may talk to another server: only a key saved for that one counts.
+        return KeyStatus.missing(needed: s.providersNeedingKeys(catalog: catalog), stored: usableStoredKeys(for: s), environment: environmentKeys,
                                  fromCommand: s.activeKeyCommand(catalog: catalog) == nil ? [] : [.openAICompatible])
     }
 
@@ -578,6 +666,11 @@ final class AppModel {
     /// up the keyboard before the answer lets the run go on.
     private func perform(_ steps: [PromptAnswerStep]) {
         guard !steps.isEmpty else { return }
+        // The request answered now is spent: until the next one arrives nothing answers,
+        // even a new prompt with the same words.
+        var h = hud
+        h.noteAnswered()
+        setHUD(h)
         confirmationGate.noteAnswered()
         updateAllowArming()
         for step in steps {
@@ -722,11 +815,15 @@ final class AppModel {
     private func warmForVoice() async -> Session? {
         if let warmSession { return warmSession }
         guard settings.voice.planWhileTalking, session == nil, commandBarOpen, setup.planner != nil, banner.mayRun(runAnyway: runAnyway),
-              missingKeys.isEmpty, missingRunPermissions.isEmpty else { return nil }
-        let s = makeSession()
+              missingKeys.isEmpty, missingRunPermissions.isEmpty, serverProblem == nil else { return nil }
+        let (s, failure) = makeSession()
         warmSession = s
+        warmKeyFailure = failure
         guard await s.warmUp(runAnyway: runAnyway) else {
-            if warmSession === s { warmSession = nil }
+            if warmSession === s {
+                warmSession = nil
+                warmKeyFailure = nil
+            }
             await s.discard()
             return nil
         }
@@ -736,6 +833,7 @@ final class AppModel {
     private func discardWarmSession() {
         guard let w = warmSession else { return }
         warmSession = nil
+        warmKeyFailure = nil
         Task { [voiceController] in
             await voiceController?.attach(nil)
             await w.discard()
@@ -772,7 +870,7 @@ final class AppModel {
                 check = .done(grade: report.readiness.grade, summary: summary)
             } catch let e as ModelError {
                 let problem = ProviderProblem(e)?.forCommandKey(actorKeyFromCommand)
-                if problem == .commandKeyRefused { command?.clear() }
+                if problem == .keyRefused || problem == .commandKeyRefused { keyCommandSlot.clearCachedKey() }
                 check = .failed(problem?.text(commandTool: command.map { KeyCommandTool.name($0.command) }) ?? e.message)
             } catch {
                 check = .failed(String(describing: error))

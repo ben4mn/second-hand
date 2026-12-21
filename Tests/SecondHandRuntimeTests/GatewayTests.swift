@@ -9,6 +9,9 @@ import Testing
 // (one fast test runs /bin/sh through the real runner).
 
 private let compat = APIKeyReference(keychainAccount: ProviderKind.openAICompatible.keychainAccount)
+/// The gateway's server, and the reference its key is asked for under.
+let gw = ServerBinding(URL(string: "https://gateway.example.com/v1")!)!
+private let gwKey = gw.keyReference
 private let anthropic = APIKeyReference(keychainAccount: ProviderKind.anthropic.keychainAccount)
 /// Looks like a key and is easy to search for in messages. Not a real key.
 private let fakeKey = "test-key-9f2c41d07b"
@@ -57,7 +60,7 @@ private func gatewayCatalog(baseURL: String? = nil) -> ModelCatalog {
     #expect(source(ServerAddress.resolve(setup: "https://c.example.com/v1", settings: "https://d.example.com/v1")) == .setup)
     #expect(source(ServerAddress.resolve(setup: "  ", settings: "https://d.example.com/v1")) == .settings, "blank is not set")
     let none = try ServerAddress.resolve().get()
-    #expect(none.source == .localDefault && none.url == RuntimeCatalog.localBaseURL && !none.needsKey)
+    #expect(none.source == .localDefault && none.url == RuntimeCatalog.localBaseURL && none.keyUse == .notNeeded)
 
     #expect(throws: ServerAddressError.self) { try ServerAddress.resolve(setup: "ftp://c.example.com", settings: "https://d.example.com/v1").get() }
     #expect(throws: ServerAddressError.self) { try ServerAddress.resolve(setup: "https://", settings: "https://d.example.com/v1").get() }
@@ -106,7 +109,7 @@ private func gatewayCatalog(baseURL: String? = nil) -> ModelCatalog {
     // A catalog file never gives a key command, whatever it holds.
     var s = AppSettings(presetID: "my-gateway")
     #expect(s.activeKeyCommand(catalog: merged) == nil)
-    s.setKeyCommand("my-gateway-cli token", forHost: "gateway.example.com")
+    s.setKeyCommand("my-gateway-cli token", for: gw)
     #expect(s.activeKeyCommand(catalog: merged)?.command == "my-gateway-cli token")
 }
 
@@ -163,7 +166,7 @@ private func gatewayCatalog(baseURL: String? = nil) -> ModelCatalog {
             #expect(!text.contains(fakeKey), "\(e.message)")
         }
     }
-    let r = CommandKeyResolver(command: "my-gateway-cli token", host: "gateway.example.com",
+    let r = CommandKeyResolver(command: "my-gateway-cli token", server: gw,
                                runner: FakeRunner(stdout: "\(fakeKey) extra"))
     do {
         _ = try r.key()
@@ -176,97 +179,113 @@ private func gatewayCatalog(baseURL: String? = nil) -> ModelCatalog {
 @Test func theKeyIsCachedForFiveMinutesAcrossTasks() throws {
     let runner = FakeRunner(stdout: fakeKey)
     let clock = FakeClock()
-    let r = CommandKeyResolver(command: "my-gateway-cli token", host: "gateway.example.com", runner: runner, now: { clock.now })
-    #expect(try r.apiKey(for: compat) == fakeKey)
+    let r = CommandKeyResolver(command: "my-gateway-cli token", server: gw, runner: runner, now: { clock.now })
+    #expect(try r.apiKey(for: gwKey) == fakeKey)
     clock.advance(299)
-    #expect(try r.apiKey(for: compat) == fakeKey)
+    #expect(try r.apiKey(for: gwKey) == fakeKey)
     #expect(runner.runs.count == 1, "a task start within five minutes does not run the command again")
     clock.advance(2)
-    #expect(try r.apiKey(for: compat) == fakeKey)
+    #expect(try r.apiKey(for: gwKey) == fakeKey)
     #expect(runner.runs.count == 2, "then it does")
     r.clear() // the server refused the key
     #expect(!r.hasFreshKey)
     _ = try r.key()
     #expect(runner.runs.count == 3)
     #expect(try r.apiKey(for: anthropic) == nil, "only the OpenAI-compatible provider's key")
+    #expect(try r.apiKey(for: compat) == nil, "only under its own server's account")
+    #expect(try r.apiKey(for: ServerBinding(string: "https://other.example.com:443")!.keyReference) == nil, "never another server's")
     #expect(runner.runs.count == 3)
 }
 
 @Test func aFailedRunIsNotCached() {
     let runner = FakeRunner([CommandOutput(status: 1, stderr: Data("not signed in".utf8)), CommandOutput(status: 0, stdout: Data(fakeKey.utf8))])
-    let r = CommandKeyResolver(command: "c", host: "h", runner: runner)
+    let r = CommandKeyResolver(command: "c", server: gw, runner: runner)
     #expect(throws: CommandKeyError.failed(status: 1, stderr: "not signed in")) { try r.key() }
     #expect((try? r.key()) == fakeKey, "signed in now: the next start runs it again")
 }
 
 @Test func aNewCommandOrHostDropsTheCachedKey() throws {
     let runner = FakeRunner(stdout: fakeKey)
-    let slot = KeyCommandSlot { CommandKeyResolver(command: $0, host: $1, runner: runner) }
-    let a = try #require(slot.resolver(command: "my-gateway-cli token", host: "gateway.example.com"))
+    let slot = KeyCommandSlot { CommandKeyResolver(command: $0, server: $1, runner: runner) }
+    let gw2 = ServerBinding(string: "https://gateway2.example.com:443")!
+    let a = try #require(slot.resolver(command: "my-gateway-cli token", server: gw))
     _ = try a.key()
-    #expect(slot.resolver(command: "my-gateway-cli token", host: "gateway.example.com") === a, "the same command keeps its cache")
-    let b = try #require(slot.resolver(command: "my-gateway-cli token --fresh", host: "gateway.example.com"))
+    #expect(slot.resolver(command: "my-gateway-cli token", server: gw) === a, "the same command keeps its cache")
+    let b = try #require(slot.resolver(command: "my-gateway-cli token --fresh", server: gw))
     #expect(b !== a && !b.hasFreshKey, "the command text changed")
-    let c = try #require(slot.resolver(command: "my-gateway-cli token --fresh", host: "gateway2.example.com"))
-    #expect(c !== b && !c.hasFreshKey, "the host changed")
-    #expect(slot.resolver(command: nil, host: "gateway2.example.com") == nil)
-    #expect(slot.resolver(command: "my-gateway-cli token --fresh", host: "gateway2.example.com") !== c, "a removed command keeps nothing")
+    let c = try #require(slot.resolver(command: "my-gateway-cli token --fresh", server: gw2))
+    #expect(c !== b && !c.hasFreshKey, "the server changed")
+    _ = try c.key()
+    slot.clearCachedKey()
+    #expect(!c.hasFreshKey, "a refused key drops the kept resolver's cache")
+    #expect(slot.resolver(command: nil, server: gw2) == nil)
+    #expect(slot.resolver(command: "my-gateway-cli token --fresh", server: gw2) !== c, "a removed command keeps nothing")
 }
 
-@Test func aCommandSavedForOneHostIsNeverRunForAnother() throws {
+@Test func aCommandSavedForOneServerIsNeverRunForAnother() throws {
     var s = AppSettings(presetID: "gw")
     s.compatibleBaseURL = "https://gateway.example.com/v1"
-    s.setKeyCommand("my-gateway-cli token", forHost: "gateway.example.com")
+    s.setKeyCommand("my-gateway-cli token", for: gw)
     let cat = gatewayCatalog()
-    #expect(s.activeKeyCommand(catalog: cat)?.host == "gateway.example.com")
+    #expect(s.activeKeyCommand(catalog: cat)?.server == gw)
+    s.compatibleBaseURL = "https://gateway.example.com:443/v1"
+    #expect(s.activeKeyCommand(catalog: cat)?.server == gw, "the scheme's own port is the same server")
     s.compatibleBaseURL = "https://other.example.com/v1"
     #expect(s.activeKeyCommand(catalog: cat) == nil, "host B: the command for host A is not used")
     s.compatibleBaseURL = "https://gateway.example.com:8443/v1"
-    #expect(s.activeKeyCommand(catalog: cat) == nil, "another port is another host")
+    #expect(s.activeKeyCommand(catalog: cat) == nil, "another port is another server")
+    s.compatibleBaseURL = "http://gateway.example.com/v1"
+    #expect(s.activeKeyCommand(catalog: cat) == nil, "another scheme is another server")
+    let plain = ServerBinding(string: "http://gateway.example.com:80")!
+    s.setKeyCommand("my-gateway-cli token", for: plain)
+    #expect(s.activeKeyCommand(catalog: cat) == nil, "no command runs for plain http elsewhere than this Mac")
+    // This Mac needs no key, but one the user set up there is used.
     s.compatibleBaseURL = "http://localhost:11434/v1"
-    s.setKeyCommand("my-gateway-cli token", forHost: "localhost:11434")
-    #expect(s.activeKeyCommand(catalog: cat) == nil, "a server on this Mac needs no key, so no command runs")
+    s.setKeyCommand("my-gateway-cli token", for: ServerBinding(string: "http://localhost:11434")!)
+    #expect(s.activeKeyCommand(catalog: cat)?.server.description == "http://localhost:11434")
     // A setup's own address binds the same way.
     let own = gatewayCatalog(baseURL: "https://gateway.example.com/v1")
-    #expect(s.activeKeyCommand(catalog: own)?.host == "gateway.example.com")
-    s.setKeyCommand(nil, forHost: "gateway.example.com")
-    #expect(s.activeKeyCommand(catalog: own) == nil && s.keyCommands["gateway.example.com"] == nil)
+    #expect(s.activeKeyCommand(catalog: own)?.server == gw)
+    s.setKeyCommand(nil, for: gw)
+    #expect(s.activeKeyCommand(catalog: own) == nil && s.keyCommands[gw.description] == nil)
     // An Anthropic setup never runs it.
     var other = s
     other.presetID = "fast"
-    other.setKeyCommand("my-gateway-cli token", forHost: "gateway.example.com")
+    other.setKeyCommand("my-gateway-cli token", for: gw)
     #expect(other.activeKeyCommand(catalog: own) == nil)
 }
 
 @Test func anActiveCommandWinsOverTheSavedKey() throws {
-    let saved = StaticKeyResolver([ProviderKind.openAICompatible.keychainAccount: "saved-key", ProviderKind.anthropic.keychainAccount: "anthropic-key"])
-    let command = CommandKeyResolver(command: "c", host: "gateway.example.com", runner: FakeRunner(stdout: fakeKey))
+    let saved = StaticKeyResolver([gw.keychainAccount: "saved-key", ProviderKind.anthropic.keychainAccount: "anthropic-key"])
+    let command = CommandKeyResolver(command: "c", server: gw, runner: FakeRunner(stdout: fakeKey))
     let keys = AppKeyResolver(command: command, others: saved)
-    #expect(try keys.apiKey(for: compat) == fakeKey)
+    #expect(try keys.apiKey(for: gwKey) == fakeKey)
     #expect(try keys.apiKey(for: anthropic) == "anthropic-key", "other providers keep their own keys")
-    #expect(try AppKeyResolver(command: nil, others: saved).apiKey(for: compat) == "saved-key")
+    #expect(try AppKeyResolver(command: nil, others: saved).apiKey(for: gwKey) == "saved-key")
     // A failing command does not fall back to an old saved key.
-    let failing = AppKeyResolver(command: CommandKeyResolver(command: "c", host: "h", runner: FakeRunner(stdout: "", status: 1)), others: saved)
-    #expect(throws: CommandKeyError.self) { try failing.apiKey(for: compat) }
+    let failing = AppKeyResolver(command: CommandKeyResolver(command: "c", server: gw, runner: FakeRunner(stdout: "", status: 1)), others: saved)
+    #expect(throws: CommandKeyError.self) { try failing.apiKey(for: gwKey) }
     #expect(KeyStatus.missing(needed: [.openAICompatible], stored: [], environment: [], fromCommand: [.openAICompatible]).isEmpty)
 }
 
 @Test(.timeLimit(.minutes(1)))
 func aFailedCommandFailsTheRunWithItsOwnWords() async throws {
     let env = FakeEnvironment(turns: [[.action("done\n")]])
-    let failing = CommandKeyResolver(command: "my-gateway-cli token", host: "gateway.example.com",
+    let failing = CommandKeyResolver(command: "my-gateway-cli token", server: gw,
                                      runner: FakeRunner(stdout: "", status: 1, stderr: "not signed in"))
-    let wrapped = KeyCommandEnvironment(inner: env, command: failing)
-    let gw = ModelSetup(actor: ModelChoice(provider: .openAICompatible, modelID: "gw/fast"))
+    let box = KeyCommandFailureBox()
+    let wrapped = KeyCommandEnvironment(inner: env, command: failing, onFailure: { box.record($0) })
+    let gwSetup = ModelSetup(actor: ModelChoice(provider: .openAICompatible, modelID: "gw/fast"))
     do {
-        _ = try await wrapped.makeComponents(for: gw)
+        _ = try await wrapped.makeComponents(for: gwSetup)
         Issue.record("built")
     } catch let e as RuntimeError {
         #expect(e.message == "The command failed. It said: not signed in.", "the exit status is for Copy details only")
     }
+    #expect(box.failure == .failed(status: 1, stderr: "not signed in"), "the typed error reaches the app")
     // A setup without the OpenAI-compatible provider does not run the command.
     let runner = FakeRunner(stdout: fakeKey)
-    let unused = KeyCommandEnvironment(inner: env, command: CommandKeyResolver(command: "c", host: "h", runner: runner))
+    let unused = KeyCommandEnvironment(inner: env, command: CommandKeyResolver(command: "c", server: gw, runner: runner))
     _ = try await unused.makeComponents(for: TestCatalog.fastSetup)
     #expect(runner.runs.isEmpty)
 }
@@ -281,7 +300,7 @@ func fetchRunsOffTheMainThreadAndFreshRunsAgain() async throws {
         }
     }
     let runner = ThreadRunner()
-    let r = CommandKeyResolver(command: "c", host: "h", runner: runner)
+    let r = CommandKeyResolver(command: "c", server: gw, runner: runner)
     let k = try await MainActor.run { Task { try await r.fetch() } }.value
     #expect(k == fakeKey)
     _ = try await r.fetch()
@@ -324,8 +343,8 @@ func theRealRunnerTrimsOutputAndStopsACommandThatHangs() throws {
     var s = AppSettings(presetID: "my-gateway")
     #expect(try s.compatibleServer(catalog: merged).get() == ServerAddress(url: URL(string: "https://gateway.example.com/v1")!, source: .setup))
     #expect(s.providersNeedingKeys(catalog: merged) == [.openAICompatible])
-    s.setKeyCommand("my-gateway-cli token", forHost: "gateway.example.com")
-    #expect(s.activeKeyCommand(catalog: merged)?.host == "gateway.example.com")
+    s.setKeyCommand("my-gateway-cli token", for: gw)
+    #expect(s.activeKeyCommand(catalog: merged)?.server == gw)
 }
 
 @Test func secretsInAToolsErrorOutputAreHiddenBeforeTheyAreShown() {

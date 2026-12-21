@@ -129,6 +129,42 @@ public enum KeyRefusal {
     }
 }
 
+/// What the app does when a run's events say a key was refused.
+public enum KeyRefusalSignal {
+    public struct Action: Hashable, Sendable {
+        /// Drop the command's cached key. On any refused key, from any role, in a failure,
+        /// a pause or a warning, whatever provider the text blames: it costs at most one
+        /// command run.
+        public var clearCommandKey: Bool
+        /// The refused key was the OpenAI-compatible one from this command: the result
+        /// names its tool.
+        public var keyCommand: String?
+        /// The run is paused on that refusal: it ends instead. Its sessions still hold the
+        /// refused key, so Resume would fail again; Try again starts a new task, which
+        /// runs the command again.
+        public var endRun: Bool
+    }
+
+    /// The action for `event`, nil when it says nothing about a refused key.
+    /// `keyCommand`: the command in force for the setup's OpenAI-compatible server.
+    public static func action(for event: SessionEvent, keyCommand: String?, setup: ModelSetup) -> Action? {
+        let message: String
+        let paused: Bool
+        switch event {
+        case .paused(.error(let m)): (message, paused) = (m, true)
+        case .finished(.failed(let m)): (message, paused) = (m, false)
+        case .warning(let w):
+            guard let f = LoopWording.roleCheckFailure(w) else { return nil }
+            (message, paused) = (f.message, false)
+        default: return nil
+        }
+        guard ProviderProblem(message: message) == .keyRefused else { return nil }
+        let fromCommand = keyCommand != nil && KeyRefusal.provider(message: message, setup: setup) == .openAICompatible
+        if case .warning = event { return Action(clearCommandKey: true, keyCommand: nil, endRun: false) } // the run goes on
+        return Action(clearCommandKey: true, keyCommand: fromCommand ? keyCommand : nil, endRun: fromCommand && paused)
+    }
+}
+
 /// The tool a key command runs: its first word, without the folder.
 public enum KeyCommandTool {
     public static func name(_ command: String) -> String {

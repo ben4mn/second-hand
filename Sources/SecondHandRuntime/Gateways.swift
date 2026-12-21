@@ -34,12 +34,9 @@ public struct ServerAddress: Hashable, Sendable {
         self.source = source
     }
 
-    /// The host a key command is bound to: lowercased, with the port when the address
-    /// names one.
+    /// The host as the address names it: lowercased, with the port when the address names
+    /// one. A key belongs to a `binding` (scheme, host and port), not to this.
     public var hostKey: String { Self.hostKey(url) ?? "" }
-
-    /// A server on this Mac (or a `.local` name) needs no key.
-    public var needsKey: Bool { !OpenAICompatibleOptions.isLocal(url) }
 
     /// `gateway.example.com`, `gateway.example.com:8443`, `[::1]:11434`.
     public static func hostKey(_ url: URL) -> String? {
@@ -122,8 +119,15 @@ public protocol CommandRunner: Sendable {
 }
 
 /// The user's login shell (`$SHELL`, else `/bin/zsh`) with `-l -c <command>`, stdin from
-/// the null device, stdout and stderr captured with a cap. Past the time limit the
-/// process is terminated (then killed).
+/// the null device, stdout and stderr captured with a cap.
+///
+/// The shell starts in its own process group, so at the time limit the whole group is
+/// stopped (terminated, then killed): a command that ignores SIGTERM or leaves a child
+/// running does not outlive the limit. A login profile may print to stdout before the
+/// command runs, so the shell first prints a marker line that is new for each run, and
+/// only what follows it counts as the command's output. A child that keeps the pipes
+/// open after the shell exits holds nothing up: reading stops half a second later and
+/// both pipes are closed.
 public struct ShellCommandRunner: CommandRunner {
     public var shell: String
     /// `-l`: a login shell reads the user's profile, so a tool on their PATH is found.
@@ -139,47 +143,176 @@ public struct ShellCommandRunner: CommandRunner {
         return s.hasPrefix("/") && FileManager.default.isExecutableFile(atPath: s) ? s : "/bin/zsh"
     }
 
+    /// How long reading goes on after the shell exited, for output still in the pipes.
+    static let drainAfterExit: TimeInterval = 0.5
+
     public func run(_ command: String, timeout: TimeInterval, outputLimit: Int) throws(CommandKeyError) -> CommandOutput {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: shell)
-        p.arguments = (login ? ["-l"] : []) + ["-c", command]
-        p.standardInput = FileHandle.nullDevice
-        let out = Pipe(), err = Pipe()
-        p.standardOutput = out
-        p.standardError = err
-        let outBuffer = CappedBuffer(limit: outputLimit), errBuffer = CappedBuffer(limit: 4096)
-        let exited = DispatchSemaphore(value: 0)
-        p.terminationHandler = { _ in exited.signal() }
+        let marker = "SECONDHAND-KEY-\(UUID().uuidString)"
+        // The marker comes first inside the same shell, after the profile has run.
+        let script = "printf '%s\\n' '\(marker)'\n\(command)"
+        var outFDs: [Int32] = [-1, -1], errFDs: [Int32] = [-1, -1]
+        guard pipe(&outFDs) == 0 else { throw .couldNotStart(shell: shell, reason: String(cString: strerror(errno))) }
+        guard pipe(&errFDs) == 0 else {
+            let reason = String(cString: strerror(errno))
+            outFDs.forEach { close($0) }
+            throw .couldNotStart(shell: shell, reason: reason)
+        }
+        let pid: pid_t
         do {
-            try p.run()
+            pid = try Self.spawn(shell, arguments: (login ? ["-l"] : []) + ["-c", script], stdout: outFDs[1], stderr: errFDs[1])
         } catch {
-            throw .couldNotStart(shell: shell, reason: error.localizedDescription)
+            (outFDs + errFDs).forEach { close($0) }
+            throw .couldNotStart(shell: shell, reason: error.reason)
         }
-        let readers = DispatchGroup()
-        for (handle, buffer) in [(out.fileHandleForReading, outBuffer), (err.fileHandleForReading, errBuffer)] {
-            readers.enter()
-            DispatchQueue.global(qos: .userInitiated).async {
-                while true {
-                    let d = handle.availableData
-                    if d.isEmpty { break }
-                    buffer.append(d) // past the cap it keeps reading, so the command never blocks on a full pipe
-                }
-                readers.leave()
-            }
+        close(outFDs[1])
+        close(errFDs[1])
+        defer {
+            close(outFDs[0])
+            close(errFDs[0])
         }
+        var out = MarkerFilter(marker: marker, limit: outputLimit)
+        let err = CappedBuffer(limit: 4096)
+        let ended = Self.collect(pid: pid, out: outFDs[0], err: errFDs[0], timeout: timeout,
+                                 onOut: { out.append($0) }, onErr: { err.append(Data($0)) })
+        return CommandOutput(status: ended.timedOut ? -1 : ended.status, stdout: out.data, stderr: err.data,
+                             timedOut: ended.timedOut, stdoutTruncated: out.overflowed)
+    }
+
+    private struct SpawnError: Error {
+        let reason: String
+    }
+
+    /// `posix_spawn` with stdin from /dev/null, the given stdout and stderr, every other
+    /// descriptor closed, default signal handling, and a process group of its own.
+    private static func spawn(_ path: String, arguments: [String], stdout: Int32, stderr: Int32) throws(SpawnError) -> pid_t {
+        var actions: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&actions)
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
+        posix_spawn_file_actions_adddup2(&actions, stdout, 1)
+        posix_spawn_file_actions_adddup2(&actions, stderr, 2)
+        var attributes: posix_spawnattr_t?
+        posix_spawnattr_init(&attributes)
+        defer { posix_spawnattr_destroy(&attributes) }
+        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT
+                                                    | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))
+        posix_spawnattr_setpgroup(&attributes, 0)
+        var noSignals = sigset_t()
+        sigemptyset(&noSignals)
+        posix_spawnattr_setsigmask(&attributes, &noSignals)
+        var allSignals = sigset_t()
+        sigfillset(&allSignals)
+        posix_spawnattr_setsigdefault(&attributes, &allSignals)
+        let argv: [UnsafeMutablePointer<CChar>?] = ([path] + arguments).map { strdup($0) } + [nil]
+        defer { argv.forEach { free($0) } }
+        var pid: pid_t = 0
+        let rc = posix_spawn(&pid, path, &actions, &attributes, argv, environ)
+        guard rc == 0 else { throw SpawnError(reason: String(cString: strerror(rc))) }
+        return pid
+    }
+
+    private struct Ended {
+        var status: Int32
+        var timedOut: Bool
+    }
+
+    /// Reads both pipes until the shell has exited and they are drained (or
+    /// `drainAfterExit` has passed), stopping the process group at the time limit.
+    private static func collect(pid: pid_t, out: Int32, err: Int32, timeout: TimeInterval,
+                                onOut: (ArraySlice<UInt8>) -> Void, onErr: (ArraySlice<UInt8>) -> Void) -> Ended {
+        for fd in [out, err] { _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) }
+        let start = Date()
+        var open: [Int32: Bool] = [out: true, err: true]
+        var exitedAt: Date?
+        var status: Int32 = 0
         var timedOut = false
-        if exited.wait(timeout: .now() + timeout) == .timedOut {
-            timedOut = true
-            p.terminate()
-            if exited.wait(timeout: .now() + 1) == .timedOut {
-                kill(p.processIdentifier, SIGKILL)
-                _ = exited.wait(timeout: .now() + 1)
+        var killAt: Date?
+        var buffer = [UInt8](repeating: 0, count: 16 * 1024)
+        while true {
+            let now = Date()
+            if exitedAt == nil {
+                var raw: Int32 = 0
+                if waitpid(pid, &raw, WNOHANG) == pid {
+                    exitedAt = now
+                    status = exitCode(raw)
+                }
+            }
+            if let exited = exitedAt {
+                if !open.values.contains(true) || now.timeIntervalSince(exited) > drainAfterExit { break }
+            } else if !timedOut, now.timeIntervalSince(start) >= timeout {
+                timedOut = true
+                kill(-pid, SIGTERM)
+                killAt = now.addingTimeInterval(1)
+            } else if let k = killAt, now >= k {
+                kill(-pid, SIGKILL)
+                killAt = nil
+            }
+            var fds = open.filter(\.value).map { pollfd(fd: $0.key, events: Int16(POLLIN), revents: 0) }
+            if fds.isEmpty {
+                usleep(10_000)
+                continue
+            }
+            guard poll(&fds, nfds_t(fds.count), 20) > 0 else { continue }
+            for p in fds where p.revents != 0 {
+                let n = buffer.withUnsafeMutableBytes { read(p.fd, $0.baseAddress, $0.count) }
+                if n > 0 {
+                    (p.fd == out ? onOut : onErr)(buffer[0..<n])
+                } else if n == 0 || (errno != EAGAIN && errno != EINTR) {
+                    open[p.fd] = false
+                }
             }
         }
-        // A child that keeps the pipes open does not hold the caller up.
-        _ = readers.wait(timeout: .now() + 0.5)
-        return CommandOutput(status: timedOut ? -1 : p.terminationStatus, stdout: outBuffer.data, stderr: errBuffer.data,
-                             timedOut: timedOut, stdoutTruncated: outBuffer.overflowed)
+        if timedOut, exitedAt == nil {
+            kill(-pid, SIGKILL)
+            var raw: Int32 = 0
+            _ = waitpid(pid, &raw, 0) // SIGKILL cannot be ignored: the shell is gone
+        }
+        return Ended(status: status, timedOut: timedOut)
+    }
+
+    /// The shell's exit code, or 128 plus the signal that ended it.
+    static func exitCode(_ raw: Int32) -> Int32 {
+        let signal = raw & 0x7F
+        return signal == 0 ? (raw >> 8) & 0xFF : 128 + signal
+    }
+}
+
+/// The command's stdout: what follows the run's marker line. Anything before it (a
+/// login profile's own output) is dropped; what follows is kept up to `limit` bytes.
+struct MarkerFilter {
+    private let line: [UInt8]
+    private let limit: Int
+    /// Before the marker, ending with the bytes that may still start it.
+    private var pending: [UInt8] = [0x0A] // a line starts at the very beginning too
+    private(set) var found = false
+    private(set) var data = Data()
+    private(set) var overflowed = false
+
+    init(marker: String, limit: Int) {
+        line = [0x0A] + Array(marker.utf8) + [0x0A]
+        self.limit = limit
+    }
+
+    mutating func append(_ bytes: ArraySlice<UInt8>) {
+        guard !found else {
+            keep(bytes)
+            return
+        }
+        pending.append(contentsOf: bytes)
+        if let r = pending.firstRange(of: line) {
+            found = true
+            let rest = pending[r.upperBound...]
+            pending = []
+            keep(rest)
+        } else if pending.count > 64 * 1024 {
+            pending = Array(pending.suffix(line.count - 1))
+        }
+    }
+
+    private mutating func keep(_ bytes: ArraySlice<UInt8>) {
+        let room = max(0, limit - data.count)
+        if bytes.count > room { overflowed = true }
+        if room > 0 { data.append(contentsOf: bytes.prefix(room)) }
     }
 }
 
@@ -219,7 +352,7 @@ public enum CommandKeyError: Error, Hashable, Sendable, CustomStringConvertible 
     case notFound
     case failed(status: Int32, stderr: String)
     case empty
-    /// A space or a line break inside: not a key.
+    /// A space, a line break, a control character or a character outside ASCII: not a key.
     case notAKey
     case tooLong
 
@@ -231,7 +364,7 @@ public enum CommandKeyError: Error, Hashable, Sendable, CustomStringConvertible 
         case .failed(_, let stderr):
             "The command failed." + (stderr.isEmpty ? "" : " It said: \(ReadinessBanner.sentence(stderr))")
         case .empty: "The key command printed nothing."
-        case .notAKey: "What the key command printed does not look like a key: it has a space or a line break inside."
+        case .notAKey: "What the key command printed does not look like a key: it has a space, a line break or a character a key cannot have."
         case .tooLong: "What the key command printed is too long to be a key."
         }
     }
@@ -270,7 +403,7 @@ public enum KeyCommandOutput {
 
     /// The key in `output`: stdout with the whitespace around it removed. Refused when
     /// the command failed, timed out, printed nothing, printed too much, or printed
-    /// something with whitespace inside.
+    /// something that is not printable ASCII without spaces.
     public static func key(from output: CommandOutput, timeout: TimeInterval) -> Result<String, CommandKeyError> {
         if output.timedOut { return .failure(.timedOut(seconds: Int(timeout.rounded()))) }
         let stderr = String(decoding: output.stderr, as: UTF8.self)
@@ -283,62 +416,96 @@ public enum KeyCommandOutput {
         if output.stdoutTruncated { return .failure(.tooLong) }
         let key = String(decoding: output.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         if key.isEmpty { return .failure(.empty) }
-        if key.contains(where: { $0.isWhitespace || $0.isNewline }) { return .failure(.notAKey) }
+        // A key goes in a request header: printable ASCII only (no space, no control character).
+        if !key.unicodeScalars.allSatisfy({ (0x21...0x7E).contains($0.value) }) { return .failure(.notAKey) }
         return .success(key)
     }
 }
 
 /// The key for the OpenAI-compatible provider, from a command the user chose for one
-/// server host. The key stays in memory only, for `cacheLifetime` (5 minutes), across
-/// tasks, so a task start does not wait on the command each time. Nothing else is ever
-/// answered: other providers get nil.
+/// server. The key stays in memory only, for `cacheLifetime` (5 minutes), across tasks,
+/// so a task start does not wait on the command each time. Reads that arrive while the
+/// command runs wait for that run and share its result: the command runs once. Nothing
+/// else is ever answered: other providers and other servers get nil.
 ///
 /// Where the command comes from: `AppSettings.keyCommands`, set in the app's own UI,
 /// never from a catalog file, a preset, a model, the screen or the environment. Bound to
-/// one host: the app builds a resolver only for the command saved for the host the
-/// setup's sessions talk to (`AppSettings.activeKeyCommand`), so a key a command printed
-/// is only ever sent to the host the user set it for.
-public final class CommandKeyResolver: APIKeyResolver, Sendable {
+/// one server (scheme, host and port): the app builds a resolver only for the command
+/// saved for the server the setup's sessions talk to (`AppSettings.activeKeyCommand`),
+/// and the resolver answers only that server's key reference, so a key a command printed
+/// is only ever sent to the server the user set it for.
+public final class CommandKeyResolver: APIKeyResolver, @unchecked Sendable {
     public static let cacheLifetime: TimeInterval = 300
     public static let timeout: TimeInterval = 10
     public static let outputLimit = 16 * 1024
 
     public let command: String
-    /// `ServerAddress.hostKey` of the server the key is for.
-    public let host: String
+    /// The server the key is for.
+    public let server: ServerBinding
     private let runner: any CommandRunner
     private let timeout: TimeInterval
     private let now: @Sendable () -> Date
-    private let cached = Mutex<CachedKey?>(nil)
+    /// Guards `state`; waiters for a run in flight sleep on it.
+    private let condition = NSCondition()
+    private var state = State()
+
+    private struct State {
+        var cached: CachedKey?
+        var running = false
+        /// Counts finished runs, so a waiter knows its run is over.
+        var runs = 0
+        var lastResult: Result<String, CommandKeyError>?
+    }
 
     private struct CachedKey {
         var key: String
         var at: Date
     }
 
-    public init(command: String, host: String, runner: any CommandRunner = ShellCommandRunner(),
+    public init(command: String, server: ServerBinding, runner: any CommandRunner = ShellCommandRunner(),
                 timeout: TimeInterval = CommandKeyResolver.timeout, now: @escaping @Sendable () -> Date = Date.init) {
         self.command = command
-        self.host = host
+        self.server = server
         self.runner = runner
         self.timeout = timeout
         self.now = now
     }
 
     public func apiKey(for reference: APIKeyReference) throws -> String? {
-        guard reference.keychainAccount == ProviderKind.openAICompatible.keychainAccount else { return nil }
+        guard reference == server.keyReference else { return nil }
         return try key()
     }
 
     /// The cached key while it is fresh, else the command's. Blocks while the command
     /// runs: use `fetch()` from the main thread.
     public func key() throws(CommandKeyError) -> String {
-        if let c = cached.withLock({ $0 }), now().timeIntervalSince(c.at) < Self.cacheLifetime { return c.key }
-        let output = try runner.run(command, timeout: timeout, outputLimit: Self.outputLimit)
-        let key = try KeyCommandOutput.key(from: output, timeout: timeout).get()
-        let at = now()
-        cached.withLock { $0 = CachedKey(key: key, at: at) }
-        return key
+        condition.lock()
+        if let c = state.cached, now().timeIntervalSince(c.at) < Self.cacheLifetime {
+            condition.unlock()
+            return c.key
+        }
+        if state.running {
+            let run = state.runs
+            while state.running, state.runs == run { condition.wait() }
+            let shared = state.lastResult
+            condition.unlock()
+            if let shared { return try shared.get() }
+            return try key() // cleared meanwhile: run it now
+        }
+        state.running = true
+        condition.unlock()
+        let result = Result { () throws(CommandKeyError) -> String in
+            let output = try runner.run(command, timeout: timeout, outputLimit: Self.outputLimit)
+            return try KeyCommandOutput.key(from: output, timeout: timeout).get()
+        }
+        condition.lock()
+        if case .success(let k) = result { state.cached = CachedKey(key: k, at: now()) }
+        state.lastResult = result
+        state.runs += 1
+        state.running = false
+        condition.broadcast()
+        condition.unlock()
+        return try result.get()
     }
 
     /// `key()` on a background queue, never the main thread. `fresh` runs the command
@@ -354,43 +521,59 @@ public final class CommandKeyResolver: APIKeyResolver, Sendable {
     }
 
     /// Forgets the cached key (the server refused it).
-    public func clear() { cached.withLock { $0 = nil } }
+    public func clear() {
+        condition.lock()
+        state.cached = nil
+        state.lastResult = nil
+        condition.unlock()
+    }
 
     /// A key is cached and fresh.
     public var hasFreshKey: Bool {
-        guard let c = cached.withLock({ $0 }) else { return false }
+        condition.lock()
+        defer { condition.unlock() }
+        guard let c = state.cached else { return false }
         return now().timeIntervalSince(c.at) < Self.cacheLifetime
     }
 }
 
 /// The app's one key command resolver, kept across tasks for its cache. A different
-/// command or host gets a new resolver, so the cached key is dropped with the old one.
+/// command or server gets a new resolver, so the cached key is dropped with the old one.
 public final class KeyCommandSlot: Sendable {
     private let current = Mutex<CommandKeyResolver?>(nil)
-    private let make: @Sendable (_ command: String, _ host: String) -> CommandKeyResolver
+    private let make: @Sendable (_ command: String, _ server: ServerBinding) -> CommandKeyResolver
 
-    public init(make: @escaping @Sendable (_ command: String, _ host: String) -> CommandKeyResolver = { CommandKeyResolver(command: $0, host: $1) }) {
+    public init(make: @escaping @Sendable (_ command: String, _ server: ServerBinding) -> CommandKeyResolver = {
+        CommandKeyResolver(command: $0, server: $1)
+    }) {
         self.make = make
     }
 
-    /// The resolver for `command` on `host`, nil (and none kept) when there is none.
-    public func resolver(command: String?, host: String?) -> CommandKeyResolver? {
+    /// The resolver for `command` on `server`, nil (and none kept) when there is none.
+    public func resolver(command: String?, server: ServerBinding?) -> CommandKeyResolver? {
         current.withLock { r in
-            guard let command, let host else {
+            guard let command, let server else {
                 r = nil
                 return nil
             }
-            if let existing = r, existing.command == command, existing.host == host { return existing }
-            let fresh = make(command, host)
+            if let existing = r, existing.command == command, existing.server == server { return existing }
+            let fresh = make(command, server)
             r = fresh
             return fresh
         }
     }
+
+    /// Forgets the cached key of the resolver kept now, if any (a key was refused).
+    public func clearCachedKey() {
+        current.withLock { $0 }?.clear()
+    }
 }
 
-/// Keys for a run in the app: the OpenAI-compatible provider's from the command when one
-/// is active (it wins over a saved key or the environment), every other key from
-/// `others` (the environment, then the Keychain).
+/// Keys for a run in the app: the OpenAI-compatible key from the command when one is
+/// active for the server asked about (it wins over a saved key), every other key from
+/// `others`. The run's configuration asks for the OpenAI-compatible key under the
+/// account of its own server (`ServerBoundKeys`), so a command for another server never
+/// answers.
 public struct AppKeyResolver: APIKeyResolver {
     public let command: CommandKeyResolver?
     public let others: any APIKeyResolver
@@ -401,26 +584,41 @@ public struct AppKeyResolver: APIKeyResolver {
     }
 
     public func apiKey(for reference: APIKeyReference) throws -> String? {
-        if let command, reference.keychainAccount == ProviderKind.openAICompatible.keychainAccount { return try command.key() }
+        if let command, reference == command.server.keyReference { return try command.key() }
         return try others.apiKey(for: reference)
     }
 }
 
 /// A session environment that gets the key from the command (off the main thread)
 /// before it builds anything, so a failed command fails the run with its own words.
+/// `onFailure` hears the typed error first: the app shows it as a key command failure,
+/// never through the provider wording (`RunResult.Source.keyCommand`).
 public struct KeyCommandEnvironment: SessionEnvironment {
     public var inner: any SessionEnvironment
     public var command: CommandKeyResolver
+    public var onFailure: @Sendable (CommandKeyError) -> Void
 
-    public init(inner: any SessionEnvironment, command: CommandKeyResolver) {
+    public init(inner: any SessionEnvironment, command: CommandKeyResolver, onFailure: @escaping @Sendable (CommandKeyError) -> Void = { _ in }) {
         self.inner = inner
         self.command = command
+        self.onFailure = onFailure
     }
 
     public func makeComponents(for setup: ModelSetup) async throws -> SessionComponents {
         if setup.distinctChoices.contains(where: { $0.provider == .openAICompatible }) {
-            do { _ = try await command.fetch() } catch { throw RuntimeError(error.message) }
+            do { _ = try await command.fetch() } catch {
+                onFailure(error)
+                throw RuntimeError(error.message)
+            }
         }
         return try await inner.makeComponents(for: setup)
     }
+}
+
+/// The failure of a run's key command, kept for the app to read when the run ends.
+public final class KeyCommandFailureBox: Sendable {
+    private let value = Mutex<CommandKeyError?>(nil)
+    public init() {}
+    public func record(_ e: CommandKeyError) { value.withLock { $0 = e } }
+    public var failure: CommandKeyError? { value.withLock { $0 } }
 }

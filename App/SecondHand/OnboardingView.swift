@@ -183,12 +183,19 @@ struct OnboardingView: View {
     }
 
     /// Exactly what the chosen setup needs: a key for each provider it uses, and the
-    /// server's address when it uses an OpenAI-compatible server. A server that needs a
-    /// key can take it from a command instead of a saved key.
+    /// server's address when it uses an OpenAI-compatible server. A server elsewhere needs
+    /// a key and one on the local network may take one, from a saved key or a command,
+    /// named by its server; one on this Mac needs none, and over plain http elsewhere no
+    /// key goes (the address field says so).
     private var keyStep: some View {
         let needed = model.providersNeedingKeys
-        let commandHost = model.server.flatMap { $0.needsKey ? $0.hostKey : nil }
-        let others = needed.filter { commandHost == nil || $0 != .openAICompatible }
+        let keyServer = model.server?.binding.flatMap { b -> ServerBinding? in
+            switch ServerKeyUse(b) {
+            case .optional, .required: b
+            case .notNeeded, .notOverHTTP: nil
+            }
+        }
+        let others = needed.filter { $0 != .openAICompatible }
         return VStack(alignment: .leading, spacing: 14) {
             Text("Uses the model \(model.actorName).").font(.callout).foregroundStyle(.secondary)
             if model.needsServerURL {
@@ -197,17 +204,19 @@ struct OnboardingView: View {
                     ServerAddressField(model: model)
                 }
             }
-            if let host = commandHost {
-                KeySourceEditor(model: model, host: host) {
-                    keyRow(.openAICompatible, titled: false) // "Key" above names it
+            if let server = keyServer {
+                KeySourceEditor(model: model, server: server) {
+                    CompatibleKeyField(model: model, server: server, allowsRemove: false)
                     Text("Keys stay in your macOS Keychain.").font(.caption).foregroundStyle(.secondary)
                 }
             }
-            if needed.isEmpty {
-                NoticeLabel(text: "This setup needs no API key.", symbol: "checkmark.circle.fill", tint: .success, font: .callout)
-            } else if !others.isEmpty {
+            if !others.isEmpty {
                 ForEach(others) { p in keyRow(p) }
                 Text("Keys stay in your macOS Keychain.").font(.caption).foregroundStyle(.secondary)
+            }
+            if keyServer == nil, others.isEmpty, model.serverProblem == nil {
+                // Not under a server that cannot run (the address field says why).
+                NoticeLabel(text: "This setup needs no API key.", symbol: "checkmark.circle.fill", tint: .success, font: .callout)
             }
         }
     }
@@ -294,7 +303,7 @@ struct OnboardingView: View {
                     // The banner asks for the check: here it is (it needs the key first).
                     Button { model.runCheck() } label: { Label("Check this setup", systemImage: "stopwatch") }
                         .controlSize(.large)
-                        .disabled(model.check == .running || !model.missingKeys.isEmpty)
+                        .disabled(model.check == .running || !model.missingKeys.isEmpty || model.serverProblem != nil)
                         .help("Sends 10 drawn test screens to the actor model and times its clicks. Uses your API key; never touches your screen.")
                 }
             }

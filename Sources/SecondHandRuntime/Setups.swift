@@ -113,7 +113,9 @@ public struct EnvironmentKeyResolver: APIKeyResolver {
     public init(environment: [String: String] = ProcessInfo.processInfo.environment) { self.environment = environment }
 
     public func apiKey(for reference: APIKeyReference) throws -> String? {
-        guard let kind = ProviderKind.allCases.first(where: { $0.keychainAccount == reference.keychainAccount }),
+        // An OpenAI-compatible key asked for under its server's account (`ServerBoundKeys`)
+        // is SH_OPENAI_COMPAT_API_KEY: the environment names one key for the server in use.
+        guard let kind = ProviderKind.owning(account: reference.keychainAccount),
               let v = environment[kind.environmentVariable]?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty
         else { return nil }
         return v
@@ -140,14 +142,9 @@ public struct ChainedKeyResolver: APIKeyResolver {
 }
 
 extension OpenAICompatibleOptions {
-    /// Options for a user-given base URL. Local servers (localhost, 127.0.0.1, `.local`)
-    /// need no key.
+    /// Options for a user-given base URL. Only a server elsewhere needs a key: one on this
+    /// Mac or on the local network may go without (`ServerKind`).
     public static func custom(_ url: URL) -> OpenAICompatibleOptions {
-        OpenAICompatibleOptions(baseURL: url, requiresKey: !isLocal(url))
-    }
-
-    public static func isLocal(_ url: URL) -> Bool {
-        guard let host = url.host()?.lowercased() else { return false }
-        return host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]" || host.hasSuffix(".local")
+        OpenAICompatibleOptions(baseURL: url, requiresKey: ServerKind.of(url) == .elsewhere)
     }
 }

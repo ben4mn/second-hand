@@ -255,25 +255,32 @@ extension View {
     func visibleScroller() -> some View { modifier(VisibleScroller()) }
 }
 
-/// "Saved key" or "Key from a command" for the OpenAI-compatible server `host` (Settings'
-/// detail card and the welcome guide's step 3). The command is plain app UI: only the
-/// user types it (the agent's own input never reaches the app's windows), it is saved
-/// for this host only, and Test says whether it gave a key without ever showing it.
+/// "Saved key" or "Key from a command" for one OpenAI-compatible server (Settings'
+/// detail card and the welcome guide's step 3), named by its server ("Key for
+/// gateway.example.com"). The command is plain app UI: only the user types it (the
+/// agent's own input never reaches the app's windows, and the field refuses drops), it
+/// is saved only by the Save button and only for this server, and Test command tries the
+/// text in the field without ever showing the key. While a task runs it cannot change.
 struct KeySourceEditor<SavedKey: View>: View {
     let model: AppModel
-    let host: String
-    /// The "Key" label's font, the same as the "Server address" label above it.
+    let server: ServerBinding
+    /// The label's font, the same as the "Server address" label above it.
     var labelFont: Font = .body.weight(.medium)
     @ViewBuilder var savedKey: () -> SavedKey
     @State private var useCommand = false
     @State private var command = ""
 
     static var caption: String { "Second Hand runs this command on your Mac and uses what it prints as the key." }
+    static var unsavedLine: String { "Not saved yet. Press Save to use this command." }
+
+    private var saved: String? { model.settings.keyCommand(for: server) }
+    private var trimmed: String { command.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var unsaved: Bool { !trimmed.isEmpty && trimmed != saved }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Key").font(labelFont)
+                Text(ServerKeyText.keyFor(server)).font(labelFont)
                 Spacer()
                 Picker("Key", selection: $useCommand) {
                     Text("Saved key").tag(false)
@@ -282,70 +289,174 @@ struct KeySourceEditor<SavedKey: View>: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .fixedSize()
+                .disabled(model.isRunning)
             }
             if useCommand {
                 HStack {
-                    TextField("Command", text: $command, prompt: Text(verbatim: "my-gateway-cli token"))
-                        .textFieldStyle(.roundedBorder)
-                        .font(.body.monospaced())
-                        .labelsHidden()
-                        .onSubmit(test)
-                    Button("Test command", action: test)
-                        .disabled(command.trimmingCharacters(in: .whitespaces).isEmpty || model.keyTest == .running)
-                        .help("Runs the command now and says whether it printed a key. The key is never shown, and the server is not contacted.")
+                    CommandTextField(text: $command, placeholder: "my-gateway-cli token", isEnabled: !model.isRunning)
+                        .accessibilityLabel("Command")
+                    Button("Test command") { model.testKeyCommand(command, for: server) }
+                        .disabled(trimmed.isEmpty || model.keyTest.isRunning)
+                        .help("Runs the command in the field now, saved or not, and says whether it printed a key. The key is never shown, and the server is not contacted.")
+                        .fixedSize()
+                    Button("Save") { model.setKeyCommand(command, for: server) }
+                        .disabled(!unsaved || model.isRunning)
+                        .help("Use this command for \(server.displayHost)")
                         .fixedSize()
                 }
                 Text(Self.caption)
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if unsaved {
+                    NoticeLabel(text: Self.unsavedLine, symbol: "square.and.arrow.down", tint: .attention)
+                }
                 testStatus
             } else {
                 savedKey()
             }
         }
         .onAppear(perform: load)
-        .onChange(of: host) { load() }
-        .onChange(of: useCommand) { _, on in model.setKeyCommand(on ? command : nil, forHost: host) }
-        .onChange(of: command) { _, text in if useCommand { model.setKeyCommand(text, forHost: host) } }
+        .onChange(of: server) { load() }
+        // "Saved key" is a choice: the saved command goes, and the saved key is used again.
+        .onChange(of: useCommand) { _, on in if !on, saved != nil { model.setKeyCommand(nil, for: server) } }
     }
 
+    /// The result of a test of the text now in the field; a result for other text
+    /// (the field was edited since) is not shown.
     @ViewBuilder private var testStatus: some View {
-        switch model.keyTest {
-        case .idle:
-            EmptyView()
-        case .running:
-            HStack(spacing: 6) {
-                ProgressView().controlSize(.small)
-                Text("Running the command…").font(.caption).foregroundStyle(.secondary)
-            }
-        case .passed(let n):
-            NoticeLabel(text: "The command printed a key (\(n) characters). The server was not contacted.", symbol: "checkmark.circle.fill", tint: .success)
-        case .failed(let m, _):
-            HStack(alignment: .firstTextBaseline) {
-                NoticeLabel(text: m, symbol: "xmark.octagon.fill", tint: .failure)
-                Spacer(minLength: 8)
-                Button("Copy details") { model.copyKeyTestDetails() }
-                    .controlSize(.small)
-                    .help("Copy the message and the exit status")
-                    .fixedSize()
+        if model.keyTest.command == trimmed {
+            switch model.keyTest {
+            case .idle:
+                EmptyView()
+            case .running:
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("Running the command…").font(.caption).foregroundStyle(.secondary)
+                }
+            case .passed(_, let n):
+                NoticeLabel(text: "The command printed a key (\(n) characters). The server was not contacted.", symbol: "checkmark.circle.fill", tint: .success)
+            case .failed(_, let m, _):
+                HStack(alignment: .firstTextBaseline) {
+                    NoticeLabel(text: m, symbol: "xmark.octagon.fill", tint: .failure)
+                    Spacer(minLength: 8)
+                    Button("Copy details") { model.copyKeyTestDetails() }
+                        .controlSize(.small)
+                        .help("Copy the message and the exit status")
+                        .fixedSize()
+                }
             }
         }
     }
 
     private func load() {
-        let saved = model.settings.keyCommand(forHost: host)
-        useCommand = saved != nil || model.previewEmptyKeyCommand
-        command = saved ?? ""
+        let unsavedPreview = model.previewUnsavedKeyCommand
+        useCommand = saved != nil || model.previewEmptyKeyCommand || unsavedPreview != nil
+        command = unsavedPreview ?? saved ?? ""
+    }
+}
+
+/// The key command's field: a monospaced one-line field that refuses drops
+/// (`DropRefusingTextField`). Typing changes only this field; Save stores it.
+struct CommandTextField: NSViewRepresentable {
+    @Binding var text: String
+    var placeholder: String
+    var isEnabled: Bool
+
+    func makeNSView(context: Context) -> DropRefusingTextField {
+        let f = DropRefusingTextField(frame: .zero)
+        f.font = .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        f.placeholderString = placeholder
+        f.stringValue = text
+        f.delegate = context.coordinator
+        f.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        f.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return f
     }
 
-    private func test() {
-        model.setKeyCommand(command, forHost: host)
-        model.testKeyCommand()
+    func updateNSView(_ f: DropRefusingTextField, context: Context) {
+        context.coordinator.text = $text
+        if f.stringValue != text { f.stringValue = text }
+        if f.placeholderString != placeholder { f.placeholderString = placeholder }
+        if f.isEnabled != isEnabled { f.isEnabled = isEnabled }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var text: Binding<String>
+        init(text: Binding<String>) { self.text = text }
+
+        func controlTextDidChange(_ note: Notification) {
+            guard let f = note.object as? NSTextField else { return }
+            text.wrappedValue = f.stringValue
+        }
+    }
+}
+
+/// The OpenAI-compatible key saved for one server: saved (with Replace and Remove), or
+/// the paste field. A key saved for another server never shows here, and is never sent
+/// to this one.
+struct CompatibleKeyField: View {
+    let model: AppModel
+    let server: ServerBinding
+    /// Remove next to Replace (Settings; the welcome guide only replaces).
+    var allowsRemove = true
+    @State private var text = ""
+    @State private var replacing = false
+
+    private var saved: Bool { model.savedCompatibleServers.contains(server) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if saved && !replacing {
+                HStack {
+                    NoticeLabel(text: "Key saved for \(server.displayHost)", symbol: "checkmark.seal.fill", tint: .success, font: .callout)
+                    Spacer()
+                    Button("Replace") { replacing = true }
+                    if allowsRemove {
+                        Button("Remove", role: .destructive) { model.removeKey(for: .openAICompatible) }
+                    }
+                }
+            } else {
+                HStack {
+                    SecureField(ServerKeyText.keyFor(server), text: $text, prompt: Text(saved ? "New key" : "Paste key"))
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit(save)
+                    Button("Save", action: save).disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                if !saved, let note = Self.noKeyNote(server) {
+                    Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .onChange(of: server) {
+            text = ""
+            replacing = false
+        }
+    }
+
+    /// The line under the field of a server without a key: none is needed on this Mac,
+    /// one is optional on the local network.
+    static func noKeyNote(_ server: ServerBinding) -> String? {
+        switch ServerKeyUse(server) {
+        case .notNeeded: ServerKeyText.thisMacNoKey
+        case .optional: ServerKeyText.optionalNoKey
+        case .required, .notOverHTTP: nil
+        }
+    }
+
+    private func save() {
+        if model.saveKey(text, for: .openAICompatible) {
+            text = ""
+            replacing = false
+        }
     }
 }
 
 /// The server address the setup uses: its own ("Set by this setup") or the editable one
-/// from Settings, with the reason when it is not a valid address.
+/// from Settings, with the reason when it is not a valid address, and the http line when
+/// no key can go to it.
 struct ServerAddressField: View {
     let model: AppModel
     @State private var text = ""
@@ -371,6 +482,9 @@ struct ServerAddressField: View {
             }
             if let problem = error ?? model.serverProblem {
                 NoticeLabel(text: problem, symbol: "xmark.octagon.fill", tint: .failure)
+            } else if let s = model.server, case .notOverHTTP = s.keyUse {
+                // On the local network a run goes on without a key; elsewhere it is the problem above.
+                NoticeLabel(text: ServerKeyText.httpRefusal, symbol: "exclamationmark.triangle.fill", tint: .attention)
             }
         }
         .onAppear { text = model.settings.compatibleBaseURL }

@@ -164,7 +164,7 @@ struct CommandBarView: View {
                         .toggleStyle(.checkbox)
                         .controlSize(.small)
                 }
-                if model.banner.notTested, model.missingKeys.isEmpty, model.check != .running {
+                if model.banner.notTested, model.missingKeys.isEmpty, model.serverProblem == nil, model.check != .running {
                     // The hint asks for the check: run it from here.
                     Button("Check this setup") { model.runCheck() }
                         .controlSize(.small)

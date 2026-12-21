@@ -99,14 +99,25 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
         }
         add("onboarding-step3-key-command-passed", "Onboarding", "Step 3, key from a command, Test command passed") {
             let m = Fixtures.gatewayModel(settings: Fixtures.gatewaySettings(keyCommand: true), keys: [])
-            m.loadPreview(keyTest: .passed(characters: 43))
+            m.loadPreview(keyTest: .passed(command: Fixtures.keyCommand, characters: 43))
             return Self.onboarding(m, step: 2)
         }
         add("onboarding-step3-key-command-failed", "Onboarding", "Step 3, key from a command, Test command failed") {
             let m = Fixtures.gatewayModel(settings: Fixtures.gatewaySettings(keyCommand: true), keys: [])
             let e = CommandKeyError.failed(status: 1, stderr: "error: not signed in. Run my-gateway-cli login first.")
-            m.loadPreview(keyTest: .failed(e.message, details: e.details))
+            m.loadPreview(keyTest: .failed(command: Fixtures.keyCommand, message: e.message, details: e.details))
             return Self.onboarding(m, step: 2)
+        }
+        add("onboarding-step3-key-command-unsaved", "Onboarding", "Step 3, a command typed and not saved yet (Save)") {
+            let m = Fixtures.gatewayModel(settings: Fixtures.gatewaySettings(keyCommand: true), keys: [])
+            m.loadPreview(unsavedKeyCommand: Fixtures.keyCommand + " --profile work")
+            return Self.onboarding(m, step: 2)
+        }
+        add("onboarding-step3-network", "Onboarding", "Step 3, a server on the local network over https: key optional") {
+            Self.onboarding(Fixtures.model(settings: Fixtures.localSettings(Fixtures.networkURL), keys: []), step: 2)
+        }
+        add("onboarding-step3-http-refused", "Onboarding", "Step 3, plain http to a server elsewhere: no key goes") {
+            Self.onboarding(Fixtures.model(settings: Fixtures.localSettings(Fixtures.httpElsewhereURL), keys: []), step: 2)
         }
         add("onboarding-step4-no-key", "Onboarding", "Step 4, gateway key not saved yet") {
             Self.onboarding(Fixtures.gatewayModel(keys: []), step: 3)
@@ -181,11 +192,32 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
         add("settings-keys-command", "Settings", "API Keys, the gateway key comes from a command") {
             Self.settings(Fixtures.gatewayModel(settings: Fixtures.gatewaySettings(keyCommand: true), keys: []), tab: .keys)
         }
+        add("settings-keys-other-server", "Settings", "API Keys, no key for this setup's server yet; another server has one (not used here)") {
+            Self.settings(Fixtures.gatewayModel(keys: [], otherServers: [Fixtures.otherServer]), tab: .keys)
+        }
+        add("settings-setup-other-server", "Settings", "Setup, no key for this setup's server yet; another server has one (not used here)") {
+            Self.settings(Fixtures.gatewayModel(keys: [], otherServers: [Fixtures.otherServer]), tab: .setup, height: 980)
+        }
+        add("settings-setup-http-refused", "Settings", "Setup, plain http to a server elsewhere: no key goes, no run starts") {
+            Self.settings(Fixtures.model(settings: Fixtures.localSettings(Fixtures.httpElsewhereURL), keys: []), tab: .setup, height: 980)
+        }
+        add("settings-setup-network", "Settings", "Setup, a server on the local network over https: key optional") {
+            Self.settings(Fixtures.model(settings: Fixtures.localSettings(Fixtures.networkURL), keys: []), tab: .setup, height: 980)
+        }
+        add("settings-setup-network-http", "Settings", "Setup, a server on the local network over http: runs without a key") {
+            Self.settings(Fixtures.model(settings: Fixtures.localSettings(Fixtures.networkHTTPURL), keys: []), tab: .setup, height: 980)
+        }
+        add("settings-setup-key-command-unsaved", "Settings", "Setup, a command typed and not saved yet (Save)") {
+            let m = Fixtures.gatewayModel(settings: Fixtures.gatewaySettings(keyCommand: true), keys: [])
+            m.loadPreview(unsavedKeyCommand: Fixtures.keyCommand + " --profile work")
+            return Self.settings(m, tab: .setup, height: 980)
+        }
         let keyTests: [(String, String, AppModel.KeyTestStatus)] = [
             ("settings-setup-key-command", "Setup, gateway key from a command, not tested", .idle),
-            ("settings-setup-key-command-passed", "Setup, gateway key from a command, Test passed", .passed(characters: 43)),
+            ("settings-setup-key-command-passed", "Setup, gateway key from a command, Test passed", .passed(command: Fixtures.keyCommand, characters: 43)),
             ("settings-setup-key-command-failed", "Setup, gateway key from a command, Test failed",
-             .failed(CommandKeyError.failed(status: 1, stderr: "error: not signed in. Run my-gateway-cli login first.").message,
+             .failed(command: Fixtures.keyCommand,
+                     message: CommandKeyError.failed(status: 1, stderr: "error: not signed in. Run my-gateway-cli login first.").message,
                      details: CommandKeyError.failed(status: 1, stderr: "error: not signed in. Run my-gateway-cli login first.").details)),
         ]
         add("settings-setup-key-command-empty", "Settings", "Setup, key from a command chosen, field still empty") {
@@ -234,6 +266,9 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
             }),
             ("command-bar-caution", "Caution (tested grade C setup on this Mac)", {
                 Fixtures.model(settings: Fixtures.settings(preset: "local"), keys: [])
+            }),
+            ("command-bar-http-refused", "Plain http to a server elsewhere: Run is off and the bar says why", {
+                Fixtures.model(settings: Fixtures.localSettings(Fixtures.httpElsewhereURL), keys: [])
             }),
         ]
         for (name, state, make) in bar {
@@ -304,24 +339,32 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
         try await Task.sleep(for: .milliseconds(150))
         guard let view = w.contentView?.superview ?? w.contentView else { throw RenderError("no view for \(name)") }
         let bounds = view.bounds
-        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(bounds.width * 2), pixelsHigh: Int(bounds.height * 2),
-                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else {
-            throw RenderError("no bitmap for \(name)")
+        func bitmap() throws -> NSBitmapImageRep {
+            guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(bounds.width * 2), pixelsHigh: Int(bounds.height * 2),
+                                             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else {
+                throw RenderError("no bitmap for \(name)")
+            }
+            rep.size = bounds.size
+            return rep
         }
-        rep.size = bounds.size
-        // Materials draw nothing offscreen: a plain backdrop in the right appearance.
-        if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+        let rep = try bitmap()
+        view.cacheDisplay(in: bounds, to: rep)
+        // The view's pixels come out as drawn, translucent ones (the tab bar, materials)
+        // included: lay them over a plain backdrop in the right appearance, as the screen
+        // does, so a translucent control never reads as white on dark.
+        let flat = try bitmap()
+        if let ctx = NSGraphicsContext(bitmapImageRep: flat) {
             NSGraphicsContext.saveGraphicsState()
             NSGraphicsContext.current = ctx
             (appearance ?? NSAppearance.currentDrawing()).performAsCurrentDrawingAppearance {
                 (w is FloatingPanel ? NSColor.underPageBackgroundColor : NSColor.windowBackgroundColor).setFill()
                 bounds.fill()
             }
+            rep.draw(in: bounds, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             NSGraphicsContext.restoreGraphicsState()
         }
-        view.cacheDisplay(in: bounds, to: rep)
-        guard let png = rep.representation(using: .png, properties: [:]) else { throw RenderError("no PNG for \(name)") }
+        guard let png = flat.representation(using: .png, properties: [:]) else { throw RenderError("no PNG for \(name)") }
         let digest = SHA256.hash(data: png).map { String(format: "%02x", $0) }.joined()
         if let other = digests[digest] { throw RenderError("\(name) and \(other) rendered to the same bytes: the state does not show") }
         digests[digest] = name
@@ -376,6 +419,13 @@ private enum Fixtures {
     static let gatewayURL = "https://gateway.example.com/v1"
     static let longTask = "Rename the three photos in the open Finder window to the date in their Date Modified column, then sort the folder by name and open the newest one in Preview so I can check it"
     static let longServerURL = "http://127.0.0.1:11434/v1/openai-compatible/team-gateway/models/with-a-long-path-for-testing/and-more"
+    static let keyCommand = "my-gateway-cli token"
+    /// A server on the local network, over https and over http, and one elsewhere over http.
+    static let networkURL = "https://gpu-box.local:8443/v1"
+    static let networkHTTPURL = "http://192.168.1.20:11434/v1"
+    static let httpElsewhereURL = "http://gateway.example.com/v1"
+    /// Another server with a key saved: never sent to the setup's own.
+    static let otherServer = ServerBinding(string: "https://other-gateway.example.com:443")!
 
     /// The bundled catalog (with the runtime's extras), one user preset with a long
     /// summary on its own gateway model, and test presets until `shown` runnable presets
@@ -415,15 +465,22 @@ private enum Fixtures {
     /// preset carries the address; the global one stays the local default).
     static func gatewaySettings(keyCommand: Bool = false) -> AppSettings {
         var s = settings(preset: userPresetID)
-        if keyCommand { s.setKeyCommand("my-gateway-cli token", forHost: "gateway.example.com") }
+        if keyCommand, let server = ServerBinding(URL(string: gatewayURL)!) { s.setKeyCommand(Self.keyCommand, for: server) }
+        return s
+    }
+
+    /// The "local" preset (an OpenAI-compatible model at the address in Settings) at `address`.
+    static func localSettings(_ address: String) -> AppSettings {
+        var s = settings(preset: "local")
+        s.compatibleBaseURL = address
         return s
     }
 
     /// The owner's flow: the gateway setup with its key saved (unless `keys` says not).
     static func gatewayModel(catalog: ModelCatalog = catalog(shown: 7), settings: AppSettings = gatewaySettings(),
-                             keys: Set<ProviderKind> = [.openAICompatible], voice: VoiceAvailability? = .ready,
-                             permissions: PermissionCenter? = nil) -> AppModel {
-        model(catalog: catalog, settings: settings, keys: keys, voice: voice, permissions: permissions)
+                             keys: Set<ProviderKind> = [.openAICompatible], otherServers: Set<ServerBinding> = [],
+                             voice: VoiceAvailability? = .ready, permissions: PermissionCenter? = nil) -> AppModel {
+        model(catalog: catalog, settings: settings, keys: keys, otherServers: otherServers, voice: voice, permissions: permissions)
     }
 
     /// Permissions: `usable` granted; `waiting` pressed Grant (`waitedSeconds` ago);
@@ -440,6 +497,7 @@ private enum Fixtures {
             center.refresh()
         }
         if let restart {
+            center.grant(restart) // the probe runs only for a row waiting for its grant
             system.live[restart] = true
             await center.tick()
         }
@@ -447,12 +505,13 @@ private enum Fixtures {
     }
 
     static func model(catalog: ModelCatalog = catalog(shown: 7), settings: AppSettings = settings(),
-                      keys: Set<ProviderKind> = [.anthropic], voice: VoiceAvailability? = .ready,
-                      permissions: PermissionCenter? = nil) -> AppModel {
+                      keys: Set<ProviderKind> = [.anthropic], otherServers: Set<ServerBinding> = [],
+                      voice: VoiceAvailability? = .ready, permissions: PermissionCenter? = nil) -> AppModel {
         let center = permissions
             ?? PermissionCenter(system: FixedPermissionSystem(usable: Set(AppPermission.allCases)), asked: NoAskedStore(), autoPoll: false)
         return AppModel(store: MemorySettingsStore(settings),
-                        preview: AppModel.Preview(catalog: catalog, storedKeys: keys, voiceAvailability: voice, permissions: center))
+                        preview: AppModel.Preview(catalog: catalog, storedKeys: keys, otherSavedServers: otherServers,
+                                                  voiceAvailability: voice, permissions: center))
     }
 
     static func commandBar(_ model: AppModel) -> CommandBarView {
@@ -535,6 +594,12 @@ private enum Fixtures {
         commandKeyRefused.apply(.preparing, now: start)
         commandKeyRefused.apply(.finished(.failed("Could not start the actor model (gateway/fast-model): HTTP 401: token expired")),
                                 now: start.addingTimeInterval(2))
+        // The command's own words, never read as a model problem: "request timeout" stays.
+        let timeoutFailure = CommandKeyError.failed(status: 1, stderr: "error: request timeout talking to the sign-in service")
+        var commandFailed = HUDState(task: longTask, startedAt: start)
+        commandFailed.keyCommandFailure = timeoutFailure
+        commandFailed.apply(.preparing, now: start)
+        commandFailed.apply(.finished(.failed(timeoutFailure.message)), now: start.addingTimeInterval(2))
         var keyRefused = HUDState(task: longTask, startedAt: start)
         keyRefused.apply(.preparing, now: start)
         keyRefused.apply(.finished(.failed("Could not start the actor model (gateway/fast-model): HTTP 401: invalid_api_key: Incorrect API key provided")),
@@ -555,6 +620,7 @@ private enum Fixtures {
                 ("hud-done-not-checked", "Done, the result not checked", notChecked),
                 ("hud-failed", "Failed on an overloaded provider, in plain words", failed),
                 ("hud-failed-key", "Key refused at start, in plain words", keyRefused),
-                ("hud-failed-command-key", "Key from a command refused at start", commandKeyRefused)]
+                ("hud-failed-command-key", "Key from a command refused at start", commandKeyRefused),
+                ("hud-failed-key-command", "The key command failed with its own words (a timeout in them)", commandFailed)]
     }
 }

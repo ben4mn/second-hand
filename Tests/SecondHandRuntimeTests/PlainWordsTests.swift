@@ -352,23 +352,35 @@ import Testing
     #expect(h.warning == "Could not check the result.", "no raw text in the pill")
 }
 
-/// "A server on this Mac needs no key" covers this Mac (and `.local` names, as it always
-/// has); a server elsewhere on the network, private ranges and link-local included, needs a
-/// key. The providers' wider `isLocalNetwork` (a longer first-byte limit) does not change it.
-@Test func theNoKeyRuleDoesNotCoverServersElsewhereOnTheNetwork() throws {
-    func needsKey(_ address: String) throws -> Bool { try ServerAddress.resolve(settings: address).get().needsKey }
-    for local in ["http://localhost:11434/v1", "http://127.0.0.1:8000/v1", "http://[::1]:11434/v1", "http://gpu-box.local:11434/v1"] {
-        #expect(try !needsKey(local), "\(local)")
+/// One rule, three kinds (it replaces "this Mac and `.local` need no key"): this Mac
+/// needs no key; the local network (`.local`, private ranges, link-local) may take one;
+/// anything else needs one, over https.
+@Test func theKeyRuleHasThreeKindsOfServer() throws {
+    func use(_ address: String) throws -> ServerKeyUse { try ServerAddress.resolve(settings: address).get().keyUse }
+    for local in ["http://localhost:11434/v1", "http://127.0.0.1:8000/v1", "http://[::1]:11434/v1", "https://127.3.4.5/v1"] {
+        #expect(try use(local) == .notNeeded, "\(local)")
     }
-    for elsewhere in ["http://192.168.1.20:11434/v1", "http://10.0.0.5:8000/v1", "http://172.16.4.2/v1", "http://169.254.10.1/v1",
-                      "http://[fe80::1]:11434/v1", "https://gateway.example.com/v1"] {
-        #expect(try needsKey(elsewhere), "\(elsewhere)")
+    for network in ["https://gpu-box.local:8443/v1", "https://192.168.1.20/v1", "https://10.0.0.5:8000/v1", "https://172.16.4.2/v1",
+                    "https://169.254.10.1/v1", "https://[fe80::1]:11434/v1", "https://[fd12:3456::1]/v1"] {
+        #expect(try use(network) == .optional, "\(network)")
     }
+    #expect(try use("http://192.168.1.20:11434/v1") == .notOverHTTP(blocksRun: false), "no key over http, and the run goes on")
+    #expect(try use("http://gateway.example.com/v1") == .notOverHTTP(blocksRun: true))
+    #expect(try use("https://gateway.example.com/v1") == .required)
     var s = AppSettings(presetID: "fast")
     s.setOverride(ModelChoice(provider: .openAICompatible, modelID: "q"), for: .actor)
-    s.compatibleBaseURL = "http://192.168.1.20:11434/v1"
+    s.compatibleBaseURL = "https://192.168.1.20:11434/v1"
+    #expect(s.providersNeedingKeys(catalog: TestCatalog.catalog).isEmpty, "a key is optional on the local network")
+    #expect(s.liveConfiguration(catalog: TestCatalog.catalog).endpoints.openAICompatible?.requiresKey == false)
+    s.compatibleBaseURL = "https://gateway.example.com/v1"
     #expect(s.providersNeedingKeys(catalog: TestCatalog.catalog) == [.openAICompatible])
     #expect(s.liveConfiguration(catalog: TestCatalog.catalog).endpoints.openAICompatible?.requiresKey == true)
+    s.compatibleBaseURL = "http://gateway.example.com/v1"
+    let snap = SetupSnapshot(settings: s, catalog: TestCatalog.catalog)
+    #expect(snap.serverProblem == "Second Hand does not send a key over http. Use https, or a server on this Mac.")
+    #expect(snap.providersNeedingKeys.isEmpty, "the http line, not \"add a key\"")
+    s.compatibleBaseURL = "http://192.168.1.20/v1"
+    #expect(SetupSnapshot(settings: s, catalog: TestCatalog.catalog).serverProblem == nil, "on the local network it runs without a key")
 }
 
 @Test func stepFourSaysToAddTheKeyBeforeAnyCheck() {

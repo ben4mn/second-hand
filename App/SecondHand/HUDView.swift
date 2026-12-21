@@ -48,7 +48,7 @@ struct HUDView: View {
                             .help("Run the same task again")
                         Button { model.openSettings(place) } label: { Label("Open Settings", systemImage: "gearshape") }
                             .buttonStyle(.borderedProminent)
-                            .help("Open Settings at the API keys")
+                            .help(place == .setup ? "Open Settings at the key command" : "Open Settings at the API keys")
                     } else if let place = result.fixInSettings {
                         // The fix is outside the app (sign in with the tool): Try again stays first.
                         Button { model.openSettings(place) } label: { Label("Open Settings", systemImage: "gearshape") }
@@ -68,10 +68,10 @@ struct HUDView: View {
             case .waiting(.confirm(let reason)):
                 // Its own view per prompt: a button press can only answer the prompt it was drawn for.
                 confirmRow(reason, id: hud.answerablePromptID)
-                    .id(hud.promptRequest?.id)
+                    .id(hud.answerablePromptID)
             case .waiting(.question(let q)):
                 QuestionRow(question: q, id: hud.answerablePromptID) { text, id in model.answer(text, id: id) }
-                    .id(hud.promptRequest?.id) // a new question starts with an empty field
+                    .id(hud.answerablePromptID) // a new prompt id starts with an empty field, even for the same words
             case .paused(let p):
                 pausedRow(p)
             default:
@@ -222,9 +222,10 @@ struct HUDView: View {
         .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
-    /// Return (Allow) and Escape (Deny) work only while the pill has keyboard focus, as a
-    /// click on it gives. The agent posts no input while it waits here, and an event it
-    /// posted just before the prompt appeared is refused: it carries the agent's tag.
+    /// Return (Allow) and Escape (Deny) work only while the pill has keyboard focus, which
+    /// it takes only for the answer field (`becomesKeyOnlyIfNeeded`): a click on a button
+    /// answers without taking it. The agent posts no input while it waits here, and an
+    /// event it posted just before the prompt appeared is refused: it carries the agent's tag.
     private func answerConfirmation(_ approved: Bool, id: PromptID?) {
         guard SyntheticInput.mayAnswerPrompt(triggeredBy: NSApp.currentEvent?.cgEvent) else { return }
         model.confirm(approved, id: id)

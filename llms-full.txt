@@ -1100,52 +1100,106 @@ An address must be `http` or `https` with a host. One that is set but not valid 
 run with a message; it never falls through to another server. Switching between a local
 server and a gateway is then a matter of picking the setup: the global address is not used
 for a setup with its own. Settings shows the address a setup uses, with "Set by this setup"
-when it is the setup's own. The rule that a server on this Mac needs no key reads that same
-address.
+when it is the setup's own. Every key rule below reads that same address.
+
+### Three kinds of server
+
+One rule (`ServerKind`, `ServerKeyUse`) decides what a server needs, and the missing-key
+check, the welcome guide, the pre-run check, the key editors, the captions and the screen
+line all use it. The kind comes from parsing the address, never from a prefix of a name
+(`127.example.com` and `10.example.com` are names elsewhere):
+
+| Kind | Addresses | Key | Screen line |
+|---|---|---|---|
+| This Mac | `localhost`, 127.0.0.0/8, `::1` | not needed; one saved for it is sent | "Screen stays on this Mac" |
+| Local network | `.local` names, 10/8, 172.16/12, 192.168/16, 169.254/16, `fe80::/10`, `fc00::/7` | optional: "No key saved for this server. Add one if it needs it." | "a server on your network" |
+| Elsewhere | anything else | needed | the host |
+
+### A key belongs to one server
+
+A saved OpenAI-compatible key belongs to one server: scheme, host and port
+(`https://gateway.example.com` and `https://gateway.example.com:443` are one server;
+`http://gateway.example.com` and `https://gateway.example.com:8443` are two others). It is
+stored in the Keychain under an account that names that server
+(`apikey.openai-compatible|https://gateway.example.com:443`) and is sent only to it. The
+key field always names its server: "Key for gateway.example.com". A setup whose server has
+no key shows the normal missing-key state for that server; it never borrows another
+server's key, and a preset in an override file (even one that replaces a bundled preset
+of the same id) gets no key unless one was saved for its own server. The API Keys tab
+lists keys saved for other servers ("Also saved: a key for ...") with Remove.
+
+Before this rule there was one saved key for every server. It moves once, at the first
+launch of this version, to the server in the global address setting, and nothing is kept
+under the old account. If that address is not valid then, the old key stays where it is,
+unused (nothing reads the old account), and moves once the address is valid.
+
+### No key over plain http
+
+Second Hand never sends a key, and never runs a key command, for an `http` server unless
+it is on this Mac. Where the address is shown it says so: "Second Hand does not send a key
+over http. Use https, or a server on this Mac." For a server elsewhere that is the reason
+no run starts; on the local network the run goes on without a key.
 
 ### A key from a command (the app)
 
 On the Setup tab's detail card (and in the welcome guide's step 3), under the server
-address, choose "Key from a command" instead of "Saved key" and type the command, for
-example:
+address, choose "Key from a command" instead of "Saved key", type the command and press
+Save, for example:
 
 ```sh
 my-gateway-cli token
 ```
 
-Second Hand runs it on your Mac and uses what it prints as the key. "Test command" runs it
-now and says "The command printed a key (N characters). The server was not contacted." or
-"The command failed." with the tool's own words; it never shows or copies the key. The
-API Keys tab then says "Key comes from a command" for the OpenAI-compatible provider.
+Second Hand runs it on your Mac and uses what it prints as the key. Typing in the field
+saves nothing: only Save does. "Test command" runs the text in the field, saved or not,
+and says "The command printed a key (N characters). The server was not contacted." or
+"The command failed." with the tool's own words; it never shows or copies the key. A
+result shows only under the command text it ran, and Test is off while one runs. While
+the text differs from the saved command the field says "Not saved yet. Press Save to use
+this command." The API Keys tab then says "Key comes from a command" for the
+OpenAI-compatible provider.
 
-- **Bound to one host.** The command is saved in the app's settings for the server host
-  (lowercased, with the port when the address has one) and is only ever run for that host,
-  so its key is only sent there. It never comes from a catalog file, a preset, a model,
-  the screen or the environment. The agent cannot reach the field: it is ordinary app UI,
-  and the app drops the agent's own input before any of its windows sees it.
+- **Bound to one server.** The command is saved in the app's settings for the server
+  (scheme, host and port) and is only ever run for that server, so its key is only sent
+  there. It never comes from a catalog file, a preset, a model, the screen or the
+  environment. The agent cannot reach the field: it is ordinary app UI, the app drops the
+  agent's own input before any of its windows sees it, the field refuses drag and drop
+  (`DropRefusingTextField`), and it cannot change while a task runs.
 - **How it runs** (`CommandKeyResolver`, `ShellCommandRunner`): your login shell
   (`$SHELL`, else `/bin/zsh`) with `-l -c <command>`, no input, at most 16 KB of output,
-  stopped after 10 s, never on the main thread. The key is stdout with the whitespace
-  around it removed.
-- **Refused output**: a non-zero exit status, nothing printed, or a space or line break
-  inside (not a key). The message may quote the first 200 characters of stderr (tools
-  print "not signed in" there), with anything that looks like a secret replaced by
-  "[hidden]" first (a dotted JWT-like token, or 20 or more characters from the base64,
-  base64url or hex alphabets); stdout is never shown, logged, audited or put in an error.
-  The exit status goes only into Copy details.
-  A GUI app has a short PATH: when the shell cannot find the command, the message says
-  "Use the full path to the command."
+  stopped after 10 s, never on the main thread. The shell runs in its own process group,
+  and at the limit the whole group is stopped (a child that ignores SIGTERM included). It
+  first prints a marker line that is new for each run, and only what follows it counts,
+  so a login profile that prints something does not spoil the key. A child that keeps the
+  output open after the shell exits holds nothing up. Reads that arrive while the command
+  runs share that one run. The key is stdout with the whitespace around it removed.
+- **Refused output**: a non-zero exit status, nothing printed, or anything that is not
+  printable ASCII without spaces (a line break, a control character such as ESC). The
+  message may quote the first 200 characters of stderr (tools print "not signed in"
+  there), with anything that looks like a secret replaced by "[hidden]" first (a dotted
+  JWT-like token, or 20 or more characters from the base64, base64url or hex alphabets);
+  stdout is never shown, logged, audited or put in an error. The exit status goes only
+  into Copy details. A GUI app has a short PATH: when the shell cannot find the command,
+  the message says "Use the full path to the command."
+- **A failed command keeps its own words.** A run whose command failed shows the
+  command's message as it is, never read as a model problem (a tool that prints "request
+  timeout" is not "The model did not answer in time."). Open Settings goes to the Setup
+  tab, where the command is.
 - **Cached in memory for 5 minutes**, across tasks, so a task start does not wait on the
-  command each time. The cache is dropped when the command text or the host changes, and
-  when the server refuses the key (401 or 403). The result then names the tool (the
+  command each time. The cache is dropped when the command text or the server changes,
+  and on any refused key (401 or 403) from any role. The result then names the tool (the
   command's first word): "The server refused the key from my-gateway-cli. Sign in with it
-  again, then try again."
-- **Precedence**: an active command for the setup's host wins over the saved key and over
-  `SH_OPENAI_COMPAT_API_KEY`. Run's preflight and "Check this setup" use the same command
-  and the same cache.
+  again, then try again." A run paused on that refusal ends instead, with Try again: its
+  sessions still hold the refused key, and Try again runs the command again.
+- **Precedence**: an active command for the setup's server wins over the saved key. Run's
+  preflight and "Check this setup" use the same command and the same cache. In the app
+  `SH_OPENAI_COMPAT_API_KEY` is not read: there the key belongs to one server.
 
 The CLI has no key commands: it takes the key from `SH_OPENAI_COMPAT_API_KEY` or the
-Keychain. With a short-lived key, pass a fresh one for each run:
+Keychain, and the Keychain key only for the server it was saved for. Before a run (or a
+measured check) that sends that key, it prints one line on stderr, also with `--quiet`:
+"Sending the OpenAI-compatible key to gateway.example.com." With a short-lived key, pass a
+fresh one for each run:
 
 ```sh
 SH_OPENAI_COMPAT_API_KEY="$(my-gateway-cli token)" secondhand run "open TextEdit and type hello" --setup my-gateway
@@ -2123,8 +2177,8 @@ Also in the runtime:
   compatible-server URL, hotkey, cursor speed, blocked apps, audit location,
   overlay on/off, measured checks, voice (`VoiceSettings`: listen when the bar opens,
   run when I stop talking, end-of-speech pause, plan while I talk), plan before acting
-  (`planFirst`). Missing or bad fields decode as their defaults. API keys are never in
-  settings: Keychain only.
+  (`planFirst`), key commands per server. Missing or bad fields decode as their defaults.
+  API keys are never in settings: Keychain only.
 - View logic for the app, tested with `swift test`: `ReadinessBanner` (none / yellow
   C / red F with "Run anyway"; a dash for a setup not tested yet), `SetupPicker`,
   `CommandBarLogic`, `HUDState` (folds session events into what the pill shows),
@@ -2132,7 +2186,12 @@ Also in the runtime:
   `ConfirmationGate`, `PermissionFlow`, `RecentRuns`, `VoiceCaption` (the orb and the live
   caption), `HotkeySpec`.
 - Keys: `EnvironmentKeyResolver` (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
-  `GEMINI_API_KEY`, `SH_OPENAI_COMPAT_API_KEY`) chained before the Keychain.
+  `GEMINI_API_KEY`, `SH_OPENAI_COMPAT_API_KEY`) chained before the Keychain. The
+  OpenAI-compatible key belongs to one server (`ServerBinding`: scheme, host and port) and
+  is read only for the server in use (`ServerBoundKeys`), never over plain http elsewhere
+  than this Mac. What a server needs comes from one rule with three kinds (`ServerKind`:
+  this Mac, local network, elsewhere). See docs/model-setups.md, "Gateways with short-lived
+  keys".
 
 ## App
 
@@ -2201,8 +2260,11 @@ starts with an empty field. Allow works half a second after a confirmation appea
 not again after an answer until the next prompt (`ConfirmationGate`); Deny is never
 delayed. An event the agent posted (it carries the agent's tag) never answers a prompt.
 Voice answers questions only, never confirmations, and only the question that was on
-screen when you began to speak (source `.voice`). After the answer the pill gives up
-keyboard focus, so the agent's typing never lands in it.
+screen when you began to speak (source `.voice`). The pill takes keyboard focus only for
+the answer field, which needs typing (a click on a button answers without it), and gives
+it up after the answer, so the agent's typing never lands in it. A prompt is answerable
+only with the id of its own request: a new prompt with the same words as the one just
+answered waits for its own, and its field starts empty.
 
 **Your input around a prompt** (docs/agent-loop.md, "Answers and the user's input"). The
 one click or key press that gives the answer in the pill is excused: after Allow with a
@@ -2233,8 +2295,12 @@ provider's own message on the clipboard. A failure stays until you close it or s
 task, with Copy details and Try again; a refused or missing saved key adds "Open Settings" as
 the main button, at the API Keys tab. A key from a command that was refused names the tool
 ("The server refused the key from my-gateway-cli. Sign in with it again, then try again.");
-Try again stays the main button there, with Open Settings beside it; any other result hides after 15 s, and the count stops
-while the pointer is over the pill.
+Try again stays the main button there, with Open Settings beside it, at the Setup tab. A
+run paused on that refusal ends instead (Resume would send the same key again). A key
+command that failed shows its own words ("The command failed. It said: ..."), never read as
+a model problem; Second Hand's own failures before the task starts (input, screen capture)
+are shown as they are too. Any other result hides after 15 s, and the count stops while
+the pointer is over the pill.
 
 ### Settings
 
@@ -2246,9 +2312,14 @@ each tab scrolls.
   model per role ("No planner" when it has none). For an OpenAI-compatible server the card
   has a "Server address" group: the address the setup uses ("Set by this setup" when the
   setup names its own, else the editable address, checked when you press Return) and, for
-  a server that needs a key, "Saved key" or "Key from a command" with the command, a "Test
-  command" button and what it found ("The command printed a key (43 characters). The server
-  was not contacted.", or "The command failed." with the tool's own words and Copy details) (see docs/model-setups.md, "Gateways with short-lived keys").
+  a server a key can go to, "Key for gateway.example.com" with "Saved key" (the key field
+  for that server) or "Key from a command" (the command, a "Test command" button that tries
+  the text in the field, and Save, which alone stores it; what Test found: "The command
+  printed a key (43 characters). The server was not contacted.", or "The command failed."
+  with the tool's own words and Copy details). A server on the local network says "No key
+  saved for this server. Add one if it needs it."; plain http to a server that is not on
+  this Mac says "Second Hand does not send a key over http. Use https, or a server on this
+  Mac." (see docs/model-setups.md, "Gateways with short-lived keys").
   Right under it, Readiness: the grade with what it rests on ("Tested: passed 20 of 20
   real test tasks (14 Dec 2026)", "Measured on this Mac ...", "Estimated from the model
   catalog"; a setup that failed most test tasks says so as its headline), "Check this
@@ -2260,9 +2331,12 @@ each tab scrolls.
   "Starts slower. Can help on long tasks."; disabled, with the reason, for a setup without
   a planner).
 - **API Keys**: one row per provider, Keychain only, a key from the environment shown as
-  such; "Key comes from a command" in place of the paste field while a key command is
-  active for the setup's server, with a button to the Setup tab, and a footnote that says a
-  key from a command is kept in memory only.
+  such. The OpenAI-compatible row names its server ("Key for gateway.example.com") and
+  lists keys saved for other servers, with Remove; "Key comes from a command" takes the
+  paste field's place while a key command is active for the setup's server, with a button
+  to the Setup tab. The footnote: "Saved keys are stored only in your macOS Keychain. Each
+  is sent only to its provider; an OpenAI-compatible key only to the server it was saved
+  for." (and "A key from a command is kept in memory only." while one is active).
 - **General**: the shortcut recorder (with a notice when another app owns it); Voice
   (listen when the bar opens, run when I stop talking, plan while I talk, end-of-speech
   pause, and a status line such as "Needs macOS 26"; where voice cannot be used the voice
@@ -2286,8 +2360,9 @@ macOS does not let a running process see some grants made while it runs, so the 
 a fresh copy of itself (`--permission-probe <permission>`) and tells "granted but needs a
 restart" from "off". While a grant is in progress the window floats beside System
 Settings and comes forward when a row turns granted. State is checked every second while a
-row waits or a window that shows it is open, every 5 s while a needed permission is
-missing, and not at all otherwise. Restart relaunches the app and comes back to the window
+window that shows permissions is open, and the probe runs only for a row waiting for its
+grant; with no such window there is no timer, and the app checks when it becomes active
+and when the menu opens. "Reset this permission" never runs without this app's bundle id. Restart relaunches the app and comes back to the window
 and onboarding step it left (`ResumePoint`); macOS's own "Quit & Reopen" does the same.
 
 ### The agent never operates the app
@@ -2369,7 +2444,10 @@ secondhand permissions
   OpenAI-compatible provider at Ollama, LM Studio, vLLM or OpenRouter; without them a
   preset's own `baseURL` is used, then `http://localhost:11434/v1`. An address that is
   not valid ends the run with exit 64. The CLI has no key commands: pass a short-lived key
-  in `SH_OPENAI_COMPAT_API_KEY` (docs/model-setups.md, "Gateways with short-lived keys").
+  in `SH_OPENAI_COMPAT_API_KEY` (docs/model-setups.md, "Gateways with short-lived keys"). A
+  Keychain key goes only to the server it was saved for, and a run that sends that key
+  says so on stderr first, with `--quiet` too: "Sending the OpenAI-compatible key to
+  gateway.example.com."
 - The binary loads the catalog from the `SecondHand_SecondHandProtocol.bundle`
   next to it: copy both when installing elsewhere (for example into the VM).
 - With the overlay on it runs an `NSApplication` loop (accessory policy, no Dock

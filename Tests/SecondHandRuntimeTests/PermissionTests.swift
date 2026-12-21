@@ -5,17 +5,11 @@ import Testing
 
 // MARK: - How often permission state is checked
 
-@Test func permissionsArePolledOnlyWhenSomethingCanChange() {
-    func every(waiting: Bool = false, visible: Bool = false, missing: Bool = false) -> TimeInterval? {
-        PermissionPolling.interval(anyWaiting: waiting, viewerVisible: visible, requiredMissing: missing)
-    }
-    #expect(every() == nil, "all granted and nothing on screen: no timer at all")
-    #expect(every(missing: true) == 5, "a needed permission is missing: a slow poll keeps the menu honest")
-    #expect(every(visible: true) == 1, "a window that says it updates live does")
-    #expect(every(visible: true, missing: true) == 1)
-    #expect(every(waiting: true) == 1, "a row waiting for the user's switch")
-    #expect(PermissionPolling.liveProbeEvery(waiting: true) == 1)
-    #expect(PermissionPolling.liveProbeEvery(waiting: false) == 5)
+@Test func permissionsArePolledOnlyWhileAWindowShowsThem() {
+    #expect(PermissionPolling.interval(viewerVisible: false) == nil,
+            "no window that shows permissions: no timer at all (the app checks on activation and when the menu opens)")
+    #expect(PermissionPolling.interval(viewerVisible: true) == 1, "a window that says it updates live")
+    #expect(PermissionPolling.liveProbeEvery == 1)
 }
 
 // MARK: - One permission's flow
@@ -125,23 +119,24 @@ final class MemoryAsked: AskedStore, @unchecked Sendable {
     center.onStatusChange = { p, s in changes.append("\(p.rawValue):\(s)") }
     #expect(center.missingForRun == [.screenRecording, .inputMonitoring])
     #expect(!center.allNeededGranted)
-    #expect(center.pollInterval == 5, "a needed permission is missing")
+    #expect(center.pollInterval == nil, "a needed permission is missing, but no window shows it: no timer")
 
     center.grant(.screenRecording)
     #expect(sys.requests == [.screenRecording] && sys.settingsOpened.isEmpty, "first time: the system's request only")
     #expect(asked.wasAsked(.screenRecording), "remembered, so it is never shown twice")
     #expect(center.status(.screenRecording) == .waiting && center.anyWaiting)
+    #expect(center.pollInterval == nil, "the timer belongs to the window that shows the row")
+    center.setLive(true, for: "permissions")
     #expect(center.pollInterval == 1)
     center.grant(.screenRecording)
     #expect(sys.requests == [.screenRecording] && sys.settingsOpened == [.screenRecording], "second time: Settings")
 
     clock = at(1)
     await center.tick()
-    #expect(sys.probes == [.screenRecording, .inputMonitoring], "the waiting row, and the other missing one (first probe)")
+    #expect(sys.probes == [.screenRecording], "only the row waiting for a grant starts a probe")
     clock = at(2)
     await center.tick()
     #expect(sys.probes.filter { $0 == .screenRecording }.count == 2, "a waiting row is probed every second")
-    #expect(sys.probes.filter { $0 == .inputMonitoring }.count == 1, "others every five seconds")
 
     sys.live[.screenRecording] = true
     clock = at(3)
@@ -150,6 +145,9 @@ final class MemoryAsked: AskedStore, @unchecked Sendable {
     #expect(center.restartNeeded == [.screenRecording])
     #expect(changes.contains("screenRecording:restartNeeded"))
     #expect(!sys.probes.contains(.accessibility), "granted rows are not probed")
+    clock = at(30)
+    await center.tick()
+    #expect(!sys.probes.contains(.inputMonitoring), "a missing row that is not waiting is never probed")
 }
 
 @MainActor
@@ -162,6 +160,18 @@ final class MemoryAsked: AskedStore, @unchecked Sendable {
     #expect(sys.resets == ["ListenEvent com.example.app"])
     #expect(sys.requests == [.inputMonitoring], "then the system's request again")
     #expect(center.status(.inputMonitoring) == .waiting)
+}
+
+@MainActor
+@Test func resetRefusesAnEmptyBundleID() async {
+    let sys = FakePermissionSystem()
+    let center = PermissionCenter(system: sys, asked: MemoryAsked(), autoPoll: false, now: { at(0) })
+    for id in ["", "   ", "\n", "not an id", "com.example.app; rm"] {
+        await center.reset(.inputMonitoring, bundleID: id)
+    }
+    #expect(sys.resets.isEmpty, "tccutil reset <service> alone would clear every app's entry")
+    #expect(sys.requests.isEmpty)
+    #expect(PermissionReset.isValid(bundleID: "com.ben4mn.secondhand") && !PermissionReset.isValid(bundleID: nil))
 }
 
 @MainActor
@@ -199,6 +209,7 @@ final class MemoryAsked: AskedStore, @unchecked Sendable {
     let center = PermissionCenter(system: sys, asked: MemoryAsked(), autoPoll: false, now: { at(0) })
     #expect(PermissionHeading.title(center) == "One permission left")
     #expect(PermissionSummary.line(center) == nil)
+    center.grant(.screenRecording) // waiting: the probe runs for it
     sys.live[.screenRecording] = true
     await center.tick()
     #expect(center.status(.screenRecording) == .restartNeeded)

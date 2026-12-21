@@ -55,6 +55,10 @@ extension FloatingPanel {
         let p = FloatingPanel(focusable: true)
         p.level = .statusBar
         p.isMovableByWindowBackground = true
+        // A click on a button leaves key status where it is: the panel becomes key only
+        // for the answer field, which needs typing (and gives it back after the answer).
+        // Otherwise a background click made it key and the agent's next keys went to it.
+        p.becomesKeyOnlyIfNeeded = true
         let host = NSHostingView(rootView: view)
         host.sizingOptions = [.intrinsicContentSize]
         p.contentView = host

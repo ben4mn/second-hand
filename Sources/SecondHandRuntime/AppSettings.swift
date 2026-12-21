@@ -75,10 +75,11 @@ public struct AppSettings: Codable, Hashable, Sendable {
     /// "Plan before acting": the planner writes a plan before the first action and the
     /// actor waits for it (`AgentSettings.planFirst`). Setups without a planner ignore it.
     public var planFirst: Bool
-    /// "Key from a command": a command line per server host (`ServerAddress.hostKey`)
-    /// whose output is the OpenAI-compatible key for that host. Only the app's own UI
-    /// sets these: never a catalog file, a preset, a model, the screen or the
-    /// environment. A command is only ever run for its own host.
+    /// "Key from a command": a command line per server (`ServerBinding.description`:
+    /// scheme, host and port) whose output is the OpenAI-compatible key for that server.
+    /// Only the app's own UI sets these: never a catalog file, a preset, a model, the
+    /// screen or the environment. A command is only ever run for its own server, and
+    /// never for plain http elsewhere than this Mac.
     public var keyCommands: [String: String]
 
     public init(presetID: String = "anthropic-fast", roleOverrides: [String: ModelChoice] = [:],
@@ -122,7 +123,18 @@ public struct AppSettings: Codable, Hashable, Sendable {
         onboardingDone = try c.decodeIfPresent(Bool.self, forKey: .onboardingDone) ?? d.onboardingDone
         voice = (try? c.decodeIfPresent(VoiceSettings.self, forKey: .voice)) ?? d.voice
         planFirst = (try? c.decodeIfPresent(Bool.self, forKey: .planFirst)) ?? d.planFirst
-        keyCommands = (try? c.decodeIfPresent([String: String].self, forKey: .keyCommands)) ?? d.keyCommands
+        keyCommands = Self.boundKeyCommands((try? c.decodeIfPresent([String: String].self, forKey: .keyCommands)) ?? d.keyCommands)
+    }
+
+    /// Commands saved by a host alone (before the scheme was part of the binding) were
+    /// only ever run over https: they keep that server. Anything else unreadable is dropped.
+    static func boundKeyCommands(_ saved: [String: String]) -> [String: String] {
+        var out: [String: String] = [:]
+        for (k, v) in saved {
+            guard let b = ServerBinding(string: k) ?? ServerBinding.legacy(hostKey: k) else { continue }
+            if out[b.description] == nil || ServerBinding(string: k) != nil { out[b.description] = v }
+        }
+        return out
     }
 
     // MARK: Setup
@@ -179,12 +191,17 @@ public struct AppSettings: Codable, Hashable, Sendable {
         return SetupGrader.grade(s, catalog: catalog, measured: measured(for: s))
     }
 
-    /// Providers the current setup needs keys for. A server on this Mac needs none: the
-    /// rule reads the address the setup really uses (`compatibleServer`).
+    /// Providers the current setup needs keys for. The OpenAI-compatible server needs one
+    /// only when it is elsewhere, over https (`ServerKeyUse.required`): on this Mac or the
+    /// local network a key is optional, and over plain http elsewhere none can go (the
+    /// setup cannot run: `SetupSnapshot.serverProblem`). The rule reads the address the
+    /// setup really uses (`compatibleServer`).
     public func providersNeedingKeys(catalog: ModelCatalog) -> [ProviderKind] {
         var out: [ProviderKind] = []
         for c in setup(catalog: catalog).distinctChoices where !out.contains(c.provider) {
-            if c.provider == .openAICompatible, case .success(let server) = compatibleServer(catalog: catalog), !server.needsKey { continue }
+            if c.provider == .openAICompatible {
+                guard case .success(let server) = compatibleServer(catalog: catalog), server.keyUse == .required else { continue }
+            }
             out.append(c.provider)
         }
         return out
@@ -196,27 +213,27 @@ public struct AppSettings: Codable, Hashable, Sendable {
         ServerAddress.resolve(setup: preset(catalog: catalog)?.baseURL, settings: compatibleBaseURL)
     }
 
-    /// The command saved for `host`, if any.
-    public func keyCommand(forHost host: String) -> String? {
-        let c = keyCommands[host.lowercased()]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    /// The command saved for `server`, if any.
+    public func keyCommand(for server: ServerBinding) -> String? {
+        let c = keyCommands[server.description]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return c.isEmpty ? nil : c
     }
 
-    /// Saves (or, with nil or blank text, removes) the command for `host`.
-    public mutating func setKeyCommand(_ command: String?, forHost host: String) {
-        let key = host.lowercased()
+    /// Saves (or, with nil or blank text, removes) the command for `server`.
+    public mutating func setKeyCommand(_ command: String?, for server: ServerBinding) {
         let c = command?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if c.isEmpty { keyCommands[key] = nil } else { keyCommands[key] = c }
+        if c.isEmpty { keyCommands[server.description] = nil } else { keyCommands[server.description] = c }
     }
 
-    /// The key command in force for this setup: one saved for exactly the host its
-    /// OpenAI-compatible models talk to, when that server needs a key. Nil otherwise (a
-    /// command saved for another host is never run here).
-    public func activeKeyCommand(catalog: ModelCatalog) -> (command: String, host: String)? {
+    /// The key command in force for this setup: one saved for exactly the server (scheme,
+    /// host and port) its OpenAI-compatible models talk to, when a key may go there
+    /// (`ServerBinding.mayCarryKey`). Nil otherwise: a command saved for another server
+    /// is never run here, and none runs for plain http elsewhere than this Mac.
+    public func activeKeyCommand(catalog: ModelCatalog) -> (command: String, server: ServerBinding)? {
         guard setup(catalog: catalog).distinctChoices.contains(where: { $0.provider == .openAICompatible }),
-              case .success(let server) = compatibleServer(catalog: catalog), server.needsKey,
-              let command = keyCommand(forHost: server.hostKey) else { return nil }
-        return (command, server.hostKey)
+              case .success(let address) = compatibleServer(catalog: catalog), let server = address.binding, server.mayCarryKey,
+              let command = keyCommand(for: server) else { return nil }
+        return (command, server)
     }
 
     /// The agent's settings for a run of `setup`: "Plan before acting" only when the

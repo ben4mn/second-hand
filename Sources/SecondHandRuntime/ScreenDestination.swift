@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 import SecondHandProtocol
 
@@ -19,9 +18,9 @@ public enum ScreenDestination {
         return "Screen is sent to \(Phrase.list(places)) \(when)"
     }
 
-    /// The places outside this Mac, actor first: a provider's name, or the server's host
-    /// for an OpenAI-compatible server that is not on this Mac (a server elsewhere on the
-    /// network is named by its host too). Empty when everything runs here.
+    /// The places outside this Mac, actor first: a provider's name, "a server on your
+    /// network" for an OpenAI-compatible server on the local network, or the host of
+    /// one elsewhere (`ServerKind`). Empty when everything runs here.
     public static func destinations(for setup: ModelSetup, compatibleBaseURL: String) -> [String] {
         var out: [String] = []
         for choice in setup.distinctChoices {
@@ -30,7 +29,11 @@ public enum ScreenDestination {
             case .openAICompatible:
                 // As the session reads it: an unreadable URL means the local default.
                 let url = URL(string: compatibleBaseURL) ?? RuntimeCatalog.localBaseURL
-                place = host(url).flatMap { isLoopback($0) ? nil : $0 }
+                switch ServerKind.of(url) {
+                case .thisMac: place = nil
+                case .localNetwork: place = networkPlace
+                case .elsewhere: place = host(url)
+                }
             case .anthropic, .openAI, .gemini:
                 place = choice.provider.displayName
             }
@@ -39,26 +42,12 @@ public enum ScreenDestination {
         return out
     }
 
+    /// How a server on the local network is named in the line.
+    public static let networkPlace = "a server on your network"
+
     static func host(_ url: URL) -> String? {
         guard var h = url.host(percentEncoded: false)?.lowercased() else { return nil }
         if h.hasPrefix("["), h.hasSuffix("]") { h = String(h.dropFirst().dropLast()) }
         return h.isEmpty ? nil : h
-    }
-
-    /// This Mac only: `localhost`, a dotted IPv4 literal in 127.0.0.0/8, or the IPv6
-    /// loopback `::1` (in any spelling). A `.local` name, a LAN address, or a name that
-    /// merely starts with "127." is another machine.
-    static func isLoopback(_ host: String) -> Bool {
-        if host == "localhost" { return true }
-        var v4 = in_addr()
-        if inet_pton(AF_INET, host, &v4) == 1 {
-            return UInt32(bigEndian: v4.s_addr) >> 24 == 127
-        }
-        var v6 = in6_addr()
-        if inet_pton(AF_INET6, host, &v6) == 1 {
-            var loopback = in6addr_loopback
-            return memcmp(&v6, &loopback, MemoryLayout<in6_addr>.size) == 0
-        }
-        return false
     }
 }

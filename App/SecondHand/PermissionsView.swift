@@ -104,6 +104,7 @@ private struct PermissionRow: View {
                         Task { await center.reset(permission, bundleID: id) }
                     }
                     .fixedSize()
+                    .disabled(!PermissionReset.isValid(bundleID: Bundle.main.bundleIdentifier)) // never every app's entry
                     .help("Clears Second Hand's \(permission.title) entry (tccutil reset) and asks again")
                 }
                 .padding(.leading, 44)

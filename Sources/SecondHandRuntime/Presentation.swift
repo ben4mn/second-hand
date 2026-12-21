@@ -425,6 +425,16 @@ public struct HUDState: Hashable, Sendable {
     /// The command line the setup's OpenAI-compatible key came from, when it failed with
     /// a refused key from that provider (the result then names the tool).
     public var keyCommand: String?
+    /// The run's key command failed before anything was built: the result shows its own
+    /// words, never the provider wording (`RunResult.Source.keyCommand`).
+    public var keyCommandFailure: CommandKeyError?
+    /// The loop has started the task: a failure from here on is a model's error. Before
+    /// it, only a model that failed to start is ("Could not start the actor model ...").
+    public private(set) var loopStarted = false
+    /// Answers the user gave in the pill, counted, and the count when the newest request
+    /// arrived: a request that arrived before the last answer is not answerable.
+    public private(set) var answersGiven = 0
+    private var requestArrivedAfter = 0
 
     public init() {}
 
@@ -442,6 +452,7 @@ public struct HUDState: Hashable, Sendable {
             break
         case .promptRequest(let r):
             promptRequest = r
+            requestArrivedAfter = answersGiven
             mode = .waiting(r.prompt)
             activity = nil
             modelRetrying = false
@@ -453,6 +464,7 @@ public struct HUDState: Hashable, Sendable {
         case .started(let t):
             task = t
             mode = .running
+            loopStarted = true
         case .state(let s):
             agentState = s
             switch s {
@@ -531,10 +543,22 @@ public struct HUDState: Hashable, Sendable {
         return ProviderProblem(message: failure.message).map { "\(what) \($0.text)" } ?? what
     }
     /// The id to answer the prompt on screen with: the newest request, if it is the
-    /// prompt shown. Nil while the shown prompt's own request has not arrived yet.
+    /// prompt shown and it arrived after the last answer. The id comes only from
+    /// `.promptRequest`, never from the words: a new prompt with the same words as the
+    /// one just answered is not answerable until its own request arrives.
     public var answerablePromptID: PromptID? {
-        guard case .waiting(let p) = mode, let r = promptRequest, r.prompt == p else { return nil }
+        guard case .waiting(let p) = mode, let r = promptRequest, r.prompt == p, requestArrivedAfter == answersGiven else { return nil }
         return r.id
+    }
+
+    /// The user answered a prompt in the pill.
+    public mutating func noteAnswered() { answersGiven += 1 }
+
+    /// Where a failure message came from, for the run's result.
+    public func failureSource(of message: String) -> RunResult.Source {
+        if let keyCommandFailure { return .keyCommand(keyCommandFailure) }
+        if loopStarted { return .model }
+        return ModelRole.allCases.contains { message.hasPrefix("Could not start the \($0.rawValue) model") } ? .model : .other
     }
 
     /// The loop's line when it sends a failed or silent turn again
@@ -572,7 +596,8 @@ public struct HUDState: Hashable, Sendable {
     /// How the run ended, once it has.
     public var result: RunResult? {
         guard case .finished(let o) = mode else { return nil }
-        return RunResult(o, pausedError: pausedError, keyCommand: keyCommand)
+        let source: RunResult.Source = if case .failed(let m) = o { failureSource(of: m) } else { .model } // a pause comes from the loop
+        return RunResult(o, pausedError: pausedError, keyCommand: keyCommand, source: source)
     }
 
     /// Headline text.
@@ -751,14 +776,39 @@ public struct RunResult: Hashable, Sendable {
     /// Done, but the watcher's check of the result did not run (the pill's symbol is neutral).
     public var unchecked: Bool { kind == .done && note != nil }
 
-    /// The result's main button: Try again, or Open Settings where the fix is the key in
-    /// Settings. A key from a command is fixed outside the app (sign in with the tool),
-    /// so Try again stays the main button there.
-    public var mainActionIsSettings: Bool { problem == .keyRefused || (problem == nil && fixInSettings == .apiKeys) }
+    /// Where a failure's message came from. Only a model's error is read for a provider
+    /// problem ("HTTP 401", "timed out"): Second Hand's own failures and a key command's
+    /// words are shown as they are, whatever words they hold.
+    public enum Source: Hashable, Sendable {
+        /// A model provider's error: a model failed to start, or a turn failed.
+        case model
+        /// Second Hand's own: the setup, input, screen capture.
+        case other
+        /// The run's key command failed (typed from where it was thrown).
+        case keyCommand(CommandKeyError)
+    }
+
+    /// The run's key command failed: its own error.
+    public var keyCommandFailure: CommandKeyError?
+
+    /// The result's main button: Try again, or Open Settings where the fix is in Settings.
+    /// A refused key from a command, or a command that failed or timed out, is fixed
+    /// outside the app (sign in with the tool), so Try again stays the main button there;
+    /// a command that is not found or prints no key is fixed on the Setup tab.
+    public var mainActionIsSettings: Bool {
+        if let e = keyCommandFailure {
+            switch e {
+            case .failed, .timedOut: return false
+            case .couldNotStart, .notFound, .empty, .notAKey, .tooLong: return true
+            }
+        }
+        return problem == .keyRefused || (problem == nil && fixInSettings == .apiKeys)
+    }
 
     /// Where in Settings the user fixes this failure, when there is such a place: the
     /// API Keys tab for a refused or missing key, the Setup tab for a key command.
     public var fixInSettings: SettingsPlace? {
+        if keyCommandFailure != nil { return .setup }
         switch problem {
         case .keyRefused?: return .apiKeys
         case .commandKeyRefused?: return .setup
@@ -772,8 +822,9 @@ public struct RunResult: Hashable, Sendable {
 
     /// `pausedError` is the error the run was paused on when it stopped: that stop
     /// reads as a failure. `keyCommand`: the command the refused key came from, so the
-    /// result names the tool to sign in with again.
-    public init(_ outcome: SessionOutcome, pausedError: String? = nil, keyCommand: String? = nil) {
+    /// result names the tool to sign in with again. `source`: where a failure's message
+    /// came from (only a model's error is read for a provider problem).
+    public init(_ outcome: SessionOutcome, pausedError: String? = nil, keyCommand: String? = nil, source: Source = .model) {
         func text(_ s: String) -> String? {
             let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
             return t.isEmpty ? nil : t
@@ -781,6 +832,7 @@ public struct RunResult: Hashable, Sendable {
         technical = nil
         problem = nil
         note = nil
+        keyCommandFailure = nil
         switch outcome {
         case .done(let summary, let verified):
             kind = .done
@@ -811,8 +863,15 @@ public struct RunResult: Hashable, Sendable {
                 detail = nil
             }
         }
+        if kind == .failed, case .keyCommand(let e) = source {
+            // The command's own words; the exit status stays for Copy details.
+            keyCommandFailure = e
+            detail = e.message
+            if e.details != e.message { technical = e.details }
+            return
+        }
         // A provider failure says what happened and what to do; the message stays for Copy.
-        if kind == .failed, let m = detail, let p = ProviderProblem(message: m) {
+        if kind == .failed, source == .model, let m = detail, let p = ProviderProblem(message: m) {
             let named = p.forCommandKey(keyCommand != nil)
             problem = named
             technical = m

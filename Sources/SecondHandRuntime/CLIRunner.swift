@@ -18,24 +18,45 @@ public struct CLIRunner: Sendable {
     public var interactive: Bool
     /// Asks the person at the terminal; returns their line (nil at end of input).
     public var readAnswer: @Sendable (String) async -> String?
+    /// Saved keys (the Keychain; tests use a fixed map). The OpenAI-compatible key is
+    /// only ever read under the account of the server in use (`ServerBoundKeys`).
+    public var savedKeys: any APIKeyResolver
 
     public init(catalog: ModelCatalog, environment: [String: String] = ProcessInfo.processInfo.environment,
                 interactive: Bool = false, readAnswer: @escaping @Sendable (String) async -> String? = { _ in nil },
+                savedKeys: any APIKeyResolver = KeychainKeyResolver(),
                 log: @escaping @Sendable (String) -> Void, print: @escaping @Sendable (String) -> Void) {
         self.catalog = catalog
         self.environment = environment
         self.interactive = interactive
         self.readAnswer = readAnswer
+        self.savedKeys = savedKeys
         self.log = log
         self.print = print
     }
 
+    /// Keys from the environment, then the saved ones.
+    var keys: any APIKeyResolver { ChainedKeyResolver([EnvironmentKeyResolver(environment: environment), savedKeys]) }
+
     /// The real components for `args` (keys from the environment, then the Keychain).
     /// `setup`: the `--setup` value, whose preset may carry its own server address.
     public func liveConfiguration(baseURL: String?, audit: String?, showOverlay: Bool, setup: String? = nil) -> LiveConfiguration {
-        LiveConfiguration(catalog: catalog, keys: ChainedKeyResolver.environmentThenKeychain(environment: environment),
+        LiveConfiguration(catalog: catalog, keys: keys,
                           compatibleBaseURL: try? compatibleServer(flag: baseURL, setup: setup).get().url, auditLocation: audit.map(Self.fileURL),
                           showOverlay: showOverlay)
+    }
+
+    /// "Sending the OpenAI-compatible key to gateway.example.com.": the line printed on
+    /// stderr before a run (or a measured check) that will send that key, from the
+    /// environment or the Keychain. Nil when the setup does not use that provider or no
+    /// key will be sent. Printed with `--quiet` too.
+    public func keyNotice(setup: ModelSetup, baseURL: String?, setupArgument: String?) -> String? {
+        guard setup.distinctChoices.contains(where: { $0.provider == .openAICompatible }),
+              case .success(let address) = compatibleServer(flag: baseURL, setup: setupArgument),
+              let server = address.binding else { return nil }
+        let reference = APIKeyReference(keychainAccount: ProviderKind.openAICompatible.keychainAccount)
+        let key = (try? ServerBoundKeys(server: server, base: keys).apiKey(for: reference)) ?? nil
+        return (key ?? "").isEmpty ? nil : ServerKeyText.cliSending(server)
     }
 
     /// The OpenAI-compatible server, highest first: `--base-url`, `SH_OPENAI_COMPAT_BASE_URL`,
@@ -81,6 +102,7 @@ public struct CLIRunner: Sendable {
             log("secondhand: \(e.message)") // never another server in its place
             return CLIParser.usageExitCode
         }
+        if let notice = keyNotice(setup: resolved.setup, baseURL: args.baseURL, setupArgument: args.setup) { log(notice) }
         let session = Session(setup: resolved.setup, catalog: catalog, environment: env,
                               options: SessionOptions(agent: Self.agentSettings(args), pausePolicy: .end))
         register(session)
@@ -227,6 +249,7 @@ public struct CLIRunner: Sendable {
                 log("secondhand: \(e.message)")
                 return CLIParser.usageExitCode
             }
+            if let notice = keyNotice(setup: resolved.setup, baseURL: args.baseURL, setupArgument: args.setup) { log(notice) }
             let cfg = liveConfiguration(baseURL: args.baseURL, audit: nil, showOverlay: false, setup: args.setup)
             do {
                 let report = try await SetupChecker(catalog: catalog, factory: cfg.sessionFactory).run(resolved.setup)

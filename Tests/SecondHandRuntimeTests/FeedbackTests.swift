@@ -180,7 +180,9 @@ import Testing
     #expect(ScreenDestination.line(for: ollama, compatibleBaseURL: "https://openrouter.ai/api/v1")
         == "Screen is sent to openrouter.ai while a task runs")
     #expect(ScreenDestination.line(for: ollama, compatibleBaseURL: "http://gpu-box.local:11434/v1")
-        == "Screen is sent to gpu-box.local while a task runs", "another machine on the network is not this Mac")
+        == "Screen is sent to a server on your network while a task runs", "another machine on the network is not this Mac")
+    #expect(ScreenDestination.line(for: ollama, compatibleBaseURL: "https://192.168.1.20/v1")
+        == "Screen is sent to a server on your network while a task runs")
 
     // Every role counts: the watcher sees frames, and safety gets the task and target labels.
     let mixed = ModelSetup(actor: ModelChoice(provider: .openAICompatible, modelID: "holo"),
@@ -204,7 +206,7 @@ import Testing
     #expect(line("http://127.1/v1") == "Screen is sent to 127.1 while a task runs", "only a full dotted IPv4 literal")
     #expect(line("http://localhost.example.com/v1") == "Screen is sent to localhost.example.com while a task runs")
     #expect(line("http://[::2]/v1") == "Screen is sent to ::2 while a task runs")
-    #expect(ScreenDestination.isLoopback("127.0.0.1") && !ScreenDestination.isLoopback("127.0.0.256"))
+    #expect(ServerKind.of(host: "127.0.0.1") == .thisMac && ServerKind.of(host: "127.0.0.256") == .elsewhere)
 }
 
 @Test func planningWhileTheUserTalksSendsTheScreenBeforeATaskRuns() {

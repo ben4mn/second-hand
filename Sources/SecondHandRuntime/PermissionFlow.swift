@@ -237,18 +237,17 @@ public struct PermissionRowLook: Hashable, Sendable {
     }
 }
 
-/// How often permission state is checked. Nothing polls when nothing can change.
+/// How often permission state is checked. Only a window that shows permissions keeps a
+/// timer; with none open, the app checks when it becomes active and when the menu opens.
 public enum PermissionPolling {
-    /// 1 s while a row waits or a window that shows state live is open; 5 s while a
-    /// needed permission is missing (the menu bar menu stays honest); else no timer.
-    public static func interval(anyWaiting: Bool, viewerVisible: Bool, requiredMissing: Bool) -> TimeInterval? {
-        if anyWaiting || viewerVisible { return 1 }
-        return requiredMissing ? 5 : nil
+    /// 1 s while a window that shows permissions is open, else no timer at all.
+    public static func interval(viewerVisible: Bool) -> TimeInterval? {
+        viewerVisible ? 1 : nil
     }
 
-    /// The live probe (a short-lived process): every second for a waiting row, every
-    /// five seconds for another missing one.
-    public static func liveProbeEvery(waiting: Bool) -> TimeInterval { waiting ? 1 : 5 }
+    /// The live probe (a short-lived process) runs only for a row waiting for a grant,
+    /// once a second at most.
+    public static let liveProbeEvery: TimeInterval = 1
 }
 
 // MARK: - The system, behind a protocol
@@ -327,7 +326,7 @@ public final class PermissionCenter {
     public var anyWaiting: Bool { flows.values.contains { $0.status == .waiting } }
 
     public var pollInterval: TimeInterval? {
-        PermissionPolling.interval(anyWaiting: anyWaiting, viewerVisible: !viewers.isEmpty, requiredMissing: !missingForRun.isEmpty)
+        PermissionPolling.interval(viewerVisible: !viewers.isEmpty)
     }
 
     /// Checks what this process can use (cheap; no probe).
@@ -340,13 +339,13 @@ public final class PermissionCenter {
         updatePolling()
     }
 
-    /// One poll: what this process can use, then the live probe where it is due.
+    /// One poll: what this process can use, then the live probe for a row waiting for a
+    /// grant (no other row starts a process).
     public func tick() async {
         refresh()
-        for p in AppPermission.allCases where p.hasLiveProbe && status(p) != .granted {
+        for p in AppPermission.allCases where p.hasLiveProbe && status(p) == .waiting {
             let t = now()
-            let every = PermissionPolling.liveProbeEvery(waiting: status(p) == .waiting)
-            if let last = lastProbe[p], t.timeIntervalSince(last) < every { continue }
+            if let last = lastProbe[p], t.timeIntervalSince(last) < PermissionPolling.liveProbeEvery { continue }
             lastProbe[p] = t
             let live = await system.liveState(p)
             lastLive[p] = live
@@ -375,8 +374,10 @@ public final class PermissionCenter {
 
     public func openSettings(_ p: AppPermission) { system.openSettings(p) }
 
-    /// Clears this app's decision for one permission (`tccutil`), then asks again.
+    /// Clears this app's decision for one permission (`tccutil`), then asks again. An
+    /// empty bundle id is refused: `tccutil reset <service>` alone would clear every app's.
     public func reset(_ p: AppPermission, bundleID: String) async {
+        guard PermissionReset.isValid(bundleID: bundleID) else { return }
         _ = await system.reset(p, bundleID: bundleID)
         asked.setAsked(p, false)
         lastLive[p] = nil
@@ -413,6 +414,14 @@ public final class PermissionCenter {
                 await self.tick()
             }
         }
+    }
+}
+
+/// `tccutil reset` takes one app's bundle id; without one it would reset every app.
+public enum PermissionReset {
+    public static func isValid(bundleID: String?) -> Bool {
+        guard let id = bundleID?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else { return false }
+        return id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") } && id.contains(".")
     }
 }
 

@@ -105,7 +105,10 @@ public enum CLIParser {
       secondhand permissions
 
     Keys come from ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY and
-    SH_OPENAI_COMPAT_API_KEY, or else the Keychain (the app's Settings).
+    SH_OPENAI_COMPAT_API_KEY, or else the Keychain (the app's Settings). An
+    OpenAI-compatible key saved in the app belongs to one server and goes only there;
+    no key goes over http unless the server is on this Mac. A run that sends that key
+    says so on stderr first.
 
     The OpenAI-compatible server: --base-url, else SH_OPENAI_COMPAT_BASE_URL, else the
     setup's own baseURL, else http://localhost:11434/v1.

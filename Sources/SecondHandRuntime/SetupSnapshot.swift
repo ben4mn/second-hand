@@ -21,8 +21,12 @@ public struct SetupSnapshot: Hashable, Sendable {
     /// The OpenAI-compatible server the setup talks to, nil when it uses none or its
     /// address is not valid (`serverProblem`).
     public let server: ServerAddress?
-    /// Why a run cannot start: the server address is not valid.
+    /// Why a run cannot start: the server address is not valid, or it is plain http to
+    /// a server elsewhere than this Mac (no key goes there).
     public let serverProblem: String?
+    /// The OpenAI-compatible server a key is saved for and shown with ("Key for ..."),
+    /// whether or not this setup uses that provider. Nil when the address is not valid.
+    public let keyServer: ServerAddress?
 
     public init(settings: AppSettings, catalog: ModelCatalog) {
         let setup = settings.setup(catalog: catalog)
@@ -41,9 +45,11 @@ public struct SetupSnapshot: Hashable, Sendable {
         switch settings.compatibleServer(catalog: catalog) {
         case .success(let s):
             server = usesCompatible ? s : nil
-            serverProblem = nil
+            keyServer = s
+            serverProblem = usesCompatible && s.keyUse == .notOverHTTP(blocksRun: true) ? ServerKeyText.httpRefusal : nil
         case .failure(let e):
             server = nil
+            keyServer = nil
             serverProblem = usesCompatible ? e.message : nil
         }
         screenLine = ScreenDestination.line(for: setup, compatibleBaseURL: server?.url.absoluteString ?? settings.compatibleBaseURL,

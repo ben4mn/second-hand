@@ -131,7 +131,7 @@ struct SetupPane: View {
                 Label("Check this setup", systemImage: "stopwatch")
             }
         }
-        .disabled(model.check == .running || !model.missingKeys.isEmpty)
+        .disabled(model.check == .running || !model.missingKeys.isEmpty || model.serverProblem != nil)
         .help("Sends 10 drawn test screens to the actor model and times its clicks. Uses your API key; never touches your screen.")
         .fixedSize()
     }
@@ -148,10 +148,11 @@ private struct ServerGroup: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Server address").font(.subheadline.weight(.semibold))
             ServerAddressField(model: model)
-            if let server = model.server, server.needsKey {
-                KeySourceEditor(model: model, host: server.hostKey, labelFont: .subheadline.weight(.semibold)) {
-                    Text(model.storedKeys.contains(.openAICompatible) ? "The key saved on the API Keys tab is used." : "Paste the key on the API Keys tab.")
-                        .font(.caption).foregroundStyle(.secondary)
+            // A key for exactly this server, or none: over plain http elsewhere than this
+            // Mac no key goes, and the address field says so instead.
+            if let server = model.server?.binding, server.mayCarryKey {
+                KeySourceEditor(model: model, server: server, labelFont: .subheadline.weight(.semibold)) {
+                    CompatibleKeyField(model: model, server: server)
                 }
             }
         }
@@ -253,6 +254,7 @@ private struct RolePicker: View {
 struct KeysPane: View {
     let model: AppModel
 
+
     var body: some View {
         Form {
             Section {
@@ -260,13 +262,9 @@ struct KeysPane: View {
                     KeyRow(model: model, provider: p)
                 }
             } footer: {
-                if model.activeKeyCommand != nil {
-                    Text("Saved keys are stored only in your macOS Keychain and sent only to that provider. A key from a command is kept in memory only.")
-                        .font(.caption).foregroundStyle(.secondary)
-                } else {
-                    Text("Keys are stored only in your macOS Keychain and sent only to that provider. They are never written to disk by Second Hand.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+                Text(ServerKeyText.keysFooter(commandActive: model.activeKeyCommand != nil))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .formStyle(.grouped)
@@ -282,8 +280,10 @@ private struct KeyRow: View {
 
     private var stored: Bool { model.storedKeys.contains(provider) }
     private var needed: Bool { model.providersNeedingKeys.contains(provider) }
-    /// The setup's key for this provider comes from a command (for its server host).
-    private var command: (command: String, host: String)? { provider == .openAICompatible ? model.activeKeyCommand : nil }
+    /// The setup's key for this provider comes from a command (for its server).
+    private var command: (command: String, server: ServerBinding)? { provider == .openAICompatible ? model.activeKeyCommand : nil }
+    /// The OpenAI-compatible key belongs to this server ("Key for gateway.example.com").
+    private var server: ServerBinding? { provider == .openAICompatible ? model.keyServer?.binding : nil }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -308,7 +308,7 @@ private struct KeyRow: View {
                 HStack(alignment: .firstTextBaseline) {
                     VStack(alignment: .leading, spacing: 2) {
                         Label("Key comes from a command", systemImage: "terminal").font(.callout)
-                        Text("Second Hand runs your command for \(command.host) when a task starts.")
+                        Text("Second Hand runs your command for \(command.server.displayHost) when a task starts.")
                             .font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -316,9 +316,16 @@ private struct KeyRow: View {
                     Button("Change on the Setup Tab") { model.showSettingsTab(.setup) }
                         .fixedSize()
                 }
+            } else if provider == .openAICompatible, server == nil {
+                Text("Set a valid server address on the Setup tab first.").font(.caption).foregroundStyle(.secondary)
+            } else if let server, !server.mayCarryKey {
+                NoticeLabel(text: ServerKeyText.httpRefusal, symbol: "exclamationmark.triangle.fill", tint: .attention)
             } else {
+            if let server {
+                Text(ServerKeyText.keyFor(server)).font(.caption).foregroundStyle(.secondary)
+            }
             HStack {
-                SecureField("\(provider.displayName) key", text: $text, prompt: Text(stored ? "Replace key" : "Paste key"))
+                SecureField(server.map(ServerKeyText.keyFor) ?? "\(provider.displayName) key", text: $text, prompt: Text(stored ? "Replace key" : "Paste key"))
                     .labelsHidden()
                     .textFieldStyle(.roundedBorder)
                     .onSubmit(save)
@@ -342,6 +349,23 @@ private struct KeyRow: View {
                 }
                 .frame(width: 18)
             }
+            if let server, !stored, let note = CompatibleKeyField.noKeyNote(server) {
+                Text(note).font(.caption).foregroundStyle(.secondary)
+            }
+            }
+            if provider == .openAICompatible {
+                // Keys for other servers stay theirs: listed, never sent here.
+                ForEach(model.otherSavedServers, id: \.self) { other in
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("Also saved: a key for \(other.isHTTPS ? other.displayHost : "http://\(other.displayHost)"). It is sent only to that server.")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
+                        Button("Remove", role: .destructive) { model.removeCompatibleKey(for: other) }
+                            .controlSize(.small)
+                            .fixedSize()
+                    }
+                }
             }
         }
         .padding(.vertical, 2)

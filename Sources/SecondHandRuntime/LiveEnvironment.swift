@@ -39,10 +39,17 @@ public struct LiveConfiguration: Sendable {
         ProviderEndpoints(openAICompatible: .custom(compatibleBaseURL ?? RuntimeCatalog.localBaseURL))
     }
 
+    /// The server the OpenAI-compatible sessions talk to: its key is the only one of that
+    /// provider they may get.
+    public var compatibleServer: ServerBinding? { ServerBinding(compatibleBaseURL ?? RuntimeCatalog.localBaseURL) }
+
     /// A factory for one task: its sessions share one HTTP client per provider host and
-    /// read each provider's key once.
+    /// read each provider's key once. The OpenAI-compatible key is read only under the
+    /// account of `compatibleServer`, and never for plain http elsewhere than this Mac
+    /// (`ServerBoundKeys`), whatever `keys` holds.
     public var sessionFactory: ProviderSessionFactory {
-        ProviderSessionFactory(catalog: catalog, keys: OnceKeyResolver(keys), endpoints: endpoints).sharingConnections()
+        ProviderSessionFactory(catalog: catalog, keys: OnceKeyResolver(ServerBoundKeys(server: compatibleServer, base: keys)),
+                               endpoints: endpoints).sharingConnections()
     }
 
     public var safetyPolicy: DefaultSafetyPolicy {
@@ -130,11 +137,16 @@ public struct LiveEnvironment: SessionEnvironment {
         return out
     }
 
-    /// Fails early, before touching input or the screen, if a provider has no key.
+    /// Fails early, before touching input or the screen, if a provider has no key, or if
+    /// the OpenAI-compatible server is elsewhere and plain http (no key goes there).
     public static func checkKeys(_ setup: ModelSetup, factory: ProviderSessionFactory) throws {
         var providers: [ProviderKind] = []
         for c in setup.distinctChoices where !providers.contains(c.provider) { providers.append(c.provider) }
         for p in providers {
+            if p == .openAICompatible, let url = factory.endpoints.openAICompatible?.baseURL,
+               let b = ServerBinding(url), ServerKeyUse(b) == .notOverHTTP(blocksRun: true) {
+                throw RuntimeError(ServerKeyText.httpRefusal)
+            }
             if p == .openAICompatible, factory.endpoints.openAICompatible?.requiresKey == false { continue }
             let key = try? factory.keys.apiKey(for: APIKeyReference(keychainAccount: p.keychainAccount))
             if (key ?? "").isEmpty {

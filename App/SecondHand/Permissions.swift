@@ -82,6 +82,8 @@ final class SystemPermissions: PermissionSystem {
 
     /// `tccutil reset <service> <bundle id>` for this permission and this app only.
     func reset(_ p: AppPermission, bundleID: String) async -> Bool {
+        // `tccutil reset <service>` without a bundle id clears every app's decision.
+        guard PermissionReset.isValid(bundleID: bundleID) else { return false }
         let services = p.tccServices
         return await Task.detached {
             services.allSatisfy { service in

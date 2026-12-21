@@ -408,6 +408,11 @@ public actor Session {
         return spoken ? .voice : .userInterface
     }
 
+    /// True once a plan made ahead for a stable voice draft is ready for its run (tests).
+    var isPlanReady: Bool {
+        get async { await loop?.isPlanReady ?? false }
+    }
+
     /// The agent loop's state (idle before the loop exists).
     public var agentState: AgentState {
         get async { await loop?.state ?? .idle }

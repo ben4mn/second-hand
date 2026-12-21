@@ -231,6 +231,9 @@ struct SpeculativePlanningTests {
         let planner = try #require(rig.role(.planner))
         await rig.loop.prepare(draft: "open TextEdit and type hello")
         #expect(await eventually { await planner.finishedAt.count == 1 }, "the plan is made while the user is still talking")
+        // The reply reaches the loop a moment after the planner ends its turn; a run started in
+        // between would rightly not wait for it (it was the source of a rare failure here).
+        #expect(await eventually { await rig.loop.isPlanReady })
         #expect(await planner.sent.first?.userText == "Task: open TextEdit and type hello\nWrite the plan.")
         #expect(await planner.sent.first?.frames.count == 1)
         // Nothing touches the screen before the utterance is committed.

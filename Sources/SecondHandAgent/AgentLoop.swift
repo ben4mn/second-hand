@@ -657,6 +657,14 @@ public actor AgentLoop {
     /// True while a speculative plan is in flight or waiting to be used.
     var hasSpeculation: Bool { speculation != nil }
 
+    /// True once the plan made ahead (`prepare(draft:)`) has come back and waits for its run:
+    /// a matching `run(task:)` now uses it without waiting. (The planner's reply reaches the
+    /// loop a moment after the planner session ends its turn.)
+    public var isPlanReady: Bool {
+        guard let s = speculation, let done = finishedSpeculation else { return false }
+        return done.generation == s.generation && done.plan != nil
+    }
+
     /// Task text for matching a draft: lowercased, whitespace collapsed, trailing punctuation dropped.
     static func normalizedTask(_ text: String) -> String {
         var s = text.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")

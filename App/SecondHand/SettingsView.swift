@@ -115,11 +115,14 @@ struct SetupPane: View {
                 }
             }
 
-            Section("Models by role") {
-                ForEach(ModelRole.allCases, id: \.self) { role in
-                    RolePicker(model: model, role: role)
+            // A setup that is not in the catalog has no models to show: never another setup's.
+            if model.setupProblem == nil {
+                Section("Models by role") {
+                    ForEach(ModelRole.allCases, id: \.self) { role in
+                        RolePicker(model: model, role: role)
+                    }
+                    PlanFirstToggle(model: model)
                 }
-                PlanFirstToggle(model: model)
             }
         }
         .formStyle(.grouped)

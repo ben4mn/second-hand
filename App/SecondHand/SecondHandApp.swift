@@ -68,6 +68,7 @@ struct MenuContent: View {
         } else {
             Text(RunPreflight.statusLine(missing: model.missingRunPermissions, setupName: model.setupName))
         }
+        Text(model.screenLine)
         if !model.hotkeyAvailable {
             Text(HotkeyNotice.menuLine(model.settings.hotkey))
         }

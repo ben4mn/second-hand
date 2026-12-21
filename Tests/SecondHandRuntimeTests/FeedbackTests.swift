@@ -179,3 +179,31 @@ import Testing
     #expect(!SyntheticInput.mayAnswerPrompt(triggeredBy: click), "nor its click")
     #expect(SyntheticInput.mayAnswerPrompt(triggeredBy: nil), "no event (an accessibility action) is the user")
 }
+
+// MARK: - Where the screen goes
+
+@Test func theScreenLineNamesEveryPlaceOutsideThisMac() {
+    let local = "http://localhost:11434/v1"
+    let anthropic = ModelSetup(actor: ModelChoice(provider: .anthropic, modelID: "a"),
+                               watcher: ModelChoice(provider: .anthropic, modelID: "b"))
+    #expect(ScreenDestination.line(for: anthropic, compatibleBaseURL: local) == "Screen is sent to Anthropic while a task runs")
+
+    let ollama = ModelSetup(actor: ModelChoice(provider: .openAICompatible, modelID: "holo"))
+    #expect(ScreenDestination.line(for: ollama, compatibleBaseURL: local) == "Screen stays on this Mac")
+    #expect(ScreenDestination.line(for: ollama, compatibleBaseURL: "http://127.0.0.1:1234/v1") == "Screen stays on this Mac")
+    #expect(ScreenDestination.line(for: ollama, compatibleBaseURL: "http://[::1]:11434/v1") == "Screen stays on this Mac")
+    #expect(ScreenDestination.line(for: ollama, compatibleBaseURL: "not a url") == "Screen stays on this Mac",
+            "an unreadable URL falls back to the local default, as the session does")
+    #expect(ScreenDestination.line(for: ollama, compatibleBaseURL: "https://openrouter.ai/api/v1")
+        == "Screen is sent to openrouter.ai while a task runs")
+    #expect(ScreenDestination.line(for: ollama, compatibleBaseURL: "http://gpu-box.local:11434/v1")
+        == "Screen is sent to gpu-box.local while a task runs", "another machine on the network is not this Mac")
+
+    // Every role counts: the watcher sees frames, and safety gets the task and target labels.
+    let mixed = ModelSetup(actor: ModelChoice(provider: .openAICompatible, modelID: "holo"),
+                           watcher: ModelChoice(provider: .gemini, modelID: "g"),
+                           safety: ModelChoice(provider: .anthropic, modelID: "h"))
+    #expect(ScreenDestination.destinations(for: mixed, compatibleBaseURL: local) == ["Gemini", "Anthropic"])
+    #expect(ScreenDestination.line(for: mixed, compatibleBaseURL: "https://openrouter.ai/api/v1")
+        == "Screen is sent to openrouter.ai, Gemini and Anthropic while a task runs")
+}

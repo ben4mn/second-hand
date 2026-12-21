@@ -116,6 +116,8 @@ final class AppModel {
         settings.providersNeedingKeys(catalog: catalog).filter { !storedKeys.contains($0) && !hasEnvironmentKey($0) }
     }
     var usesCompatibleProvider: Bool { setup.distinctChoices.contains { $0.provider == .openAICompatible } }
+    /// "Screen is sent to Anthropic while a task runs" or "Screen stays on this Mac".
+    var screenLine: String { ScreenDestination.line(for: setup, compatibleBaseURL: settings.compatibleBaseURL) }
 
     var setupName: String {
         let name = preset?.name ?? "Custom"

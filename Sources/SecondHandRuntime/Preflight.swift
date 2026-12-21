@@ -32,14 +32,16 @@ public enum RunPreflight {
     /// A plain sentence naming what is missing, or nil when nothing is.
     public static func message(_ missing: [RunPermission]) -> String? {
         guard !missing.isEmpty else { return nil }
-        return "Second Hand needs \(list(missing.map(\.title))) before it can run a task."
+        return "Second Hand needs \(Phrase.list(missing.map(\.title))) before it can run a task."
     }
 
     /// The menu bar's status line.
     public static func statusLine(missing: [RunPermission], setupName: String) -> String {
-        missing.isEmpty ? "Ready · \(setupName)" : "Needs permission: \(list(missing.map(\.title)))"
+        missing.isEmpty ? "Ready · \(setupName)" : "Needs permission: \(Phrase.list(missing.map(\.title)))"
     }
+}
 
+enum Phrase {
     /// "A", "A and B", "A, B and C".
     static func list(_ items: [String]) -> String {
         switch items.count {

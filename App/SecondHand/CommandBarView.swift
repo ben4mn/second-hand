@@ -97,7 +97,7 @@ struct CommandBarView: View {
                     SetupChip(name: model.setupName, grade: banner.grade, untested: banner.untested)
                 }
                 .buttonStyle(.plain)
-                .help("Change the model setup")
+                .help("Change the model setup. \(model.screenLine).")
                 .popover(isPresented: $showPresets, arrowEdge: .bottom) {
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach(SetupPicker.presets(model.catalog).filter(\.runnable)) { p in

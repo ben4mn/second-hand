@@ -109,13 +109,16 @@ struct SetupChip: View {
 }
 
 /// Yellow banner for grade C, red block for grade F (with "Run anyway"). The words use
-/// the primary colour; the symbol and the border carry the colour.
+/// the primary colour; the symbol and the border carry the colour. A setup that is not
+/// tested yet is information, not a warning: the dash chip and plain text, no box.
 struct ReadinessBannerView: View {
     let banner: ReadinessBanner
     var runAnyway: Binding<Bool>?
     var onUseRecommended: ((String) -> Void)?
     /// False where the headline already shows just above (the Settings Readiness row).
     var showsTitle = true
+    /// What switching to the recommended setup would still need ("Needs an Anthropic key.").
+    var recommendationNeeds: String?
 
     /// Something to show: a box with nothing in it is never drawn.
     private var hasContent: Bool {
@@ -125,41 +128,56 @@ struct ReadinessBannerView: View {
 
     var body: some View {
         if banner.style != .none, hasContent {
-            VStack(alignment: .leading, spacing: 6) {
-                if showsTitle {
+            if banner.notTested {
+                content.frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                content
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background((banner.style == .blocked ? Color.red : Color.yellow).opacity(0.12),
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder((banner.style == .blocked ? Color.red : Color.yellow).opacity(0.45)))
+            }
+        }
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if showsTitle {
+                if banner.notTested {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        GradeBadge(grade: nil)
+                        Text(banner.title).font(.callout).fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
                     NoticeLabel(text: banner.title, symbol: banner.style == .blocked ? "xmark.octagon.fill" : "exclamationmark.triangle.fill",
                                 tint: banner.style == .blocked ? .failure : .attention, font: .callout.weight(.semibold))
                 }
-                ForEach(banner.messages.prefix(3), id: \.self) { m in
-                    Text(m).font(.caption).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
-                }
-                let rec = onUseRecommended == nil ? nil : banner.recommendation
-                if rec != nil || (banner.allowsRunAnyway && runAnyway != nil) {
-                    HStack(alignment: .firstTextBaseline) {
-                        if let rec, let use = onUseRecommended {
-                            // Why to switch, then the button: never a button on its own.
-                            if let line = banner.recommendationLine {
-                                Text(line).font(.caption).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
-                            }
-                            Button("Switch to \(rec.name)") { use(rec.id) }
-                                .controlSize(.small)
-                                .fixedSize()
+            }
+            ForEach(banner.messages.prefix(3), id: \.self) { m in
+                Text(m).font(.callout).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
+            }
+            let rec = onUseRecommended == nil ? nil : banner.recommendation
+            if rec != nil || (banner.allowsRunAnyway && runAnyway != nil) {
+                HStack(alignment: .firstTextBaseline) {
+                    if let rec, let use = onUseRecommended {
+                        // Why to switch, and what it would need, then the button: never a button on its own.
+                        if let line = banner.recommendationLine {
+                            Text([line, recommendationNeeds].compactMap { $0 }.joined(separator: " "))
+                                .font(.body).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
                         }
-                        Spacer(minLength: 0)
-                        if banner.allowsRunAnyway, let runAnyway {
-                            Toggle("Run anyway", isOn: runAnyway)
-                                .toggleStyle(.checkbox)
-                                .controlSize(.small)
-                        }
+                        Button("Switch to \(rec.name)") { use(rec.id) }
+                            .fixedSize()
+                    }
+                    Spacer(minLength: 0)
+                    if banner.allowsRunAnyway, let runAnyway {
+                        Toggle("Run anyway", isOn: runAnyway)
+                            .toggleStyle(.checkbox)
+                            .controlSize(.small)
                     }
                 }
             }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background((banner.style == .blocked ? Color.red : Color.yellow).opacity(0.12),
-                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder((banner.style == .blocked ? Color.red : Color.yellow).opacity(0.45)))
         }
     }
 }

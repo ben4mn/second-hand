@@ -62,29 +62,38 @@ public struct ReadinessBanner: Hashable, Sendable {
             title = r.grade == .A ? "Ready" : "Ready, a little slower"
         case .C:
             style = .caution
-            title = notTested ? Self.notTestedTitle : "This setup may be slow or miss clicks"
+            title = notTested ? Self.notTestedTitle : "This setup may be slow or miss clicks."
         case .F:
             style = .blocked
-            title = "This setup cannot drive the screen well"
+            title = "This setup cannot drive the screen well."
         }
         let worthShowing = r.warnings.filter { $0.severity != .info }.map(\.message)
         messages = worthShowing.isEmpty && style != .none ? r.warnings.map(\.message) : worthShowing
         if notTested { messages.removeAll(where: Self.saysUntested) } // the headline says it
         messages = messages.map(Self.sentence)
         allNotes = r.warnings.map(\.message).filter { !notTested || !Self.saysUntested($0) }.map(Self.sentence)
-        let rec = r.recommendedPresetID.flatMap { catalog.preset(id: $0) }
-        recommendation = rec
-        recommendationLine = rec.map { p in
+        // Only a setup graded better, with a letter behind it, is worth switching to.
+        let rec = r.recommendedPresetID.flatMap { catalog.preset(id: $0) }.flatMap { p -> (CatalogPreset, SetupReadiness)? in
             let g = SetupGrader.grade(preset: p, catalog: catalog)
-            return p.taskResults != nil ? "\(p.name) is tested and graded \(g.grade.rawValue)." : "\(p.name) is graded \(g.grade.rawValue)."
+            return g.grade < r.grade && !(g.untested && g.grade != .F) ? (p, g) : nil
+        }
+        recommendation = rec?.0
+        recommendationLine = rec.map { p, g in
+            p.taskResults != nil ? "\(p.name) is tested and graded \(g.grade.rawValue)." : "\(p.name) is graded \(g.grade.rawValue)."
         }
         // The measured or tested fact first, saying plainly which it is.
         switch r.basis {
         case .catalog:
             if let t = taskResults {
-                basis = "Tested: passed \(t.passed) of \(t.total) real test tasks (\(t.date))"
                 let repeated = "Passed \(t.passed) of \(t.total) test tasks"
                 messages.removeAll { $0.hasPrefix(repeated) }
+                if style == .caution, t.total > 0, Double(t.passed) / Double(t.total) < SetupGrader.taskPassB {
+                    // The test result is the reason: the headline says it, once.
+                    title = "Failed most test tasks (\(t.passed) of \(t.total), \(HumanDate.format(t.date)))."
+                    basis = ""
+                } else {
+                    basis = "Tested: passed \(t.passed) of \(t.total) real test tasks (\(HumanDate.format(t.date)))"
+                }
             } else {
                 basis = notTested ? "" : "Estimated from the model catalog"
             }
@@ -164,7 +173,7 @@ public struct PresetDetail: Hashable, Sendable {
         let graded = SetupGrader.grade(preset: p, catalog: catalog)
         name = p.name
         summary = p.summary
-        warning = p.warning.map(ReadinessBanner.sentence)
+        warning = p.warning.flatMap { Self.withoutTaskResults($0, p.taskResults) }.map(ReadinessBanner.sentence)
         hasPlanner = p.setup.planner != nil
         grade = graded.grade
         untested = graded.untested
@@ -180,6 +189,27 @@ public struct PresetDetail: Hashable, Sendable {
             }
             return Role(role: role.rawValue.capitalized, model: model)
         }
+    }
+}
+
+extension PresetDetail {
+    /// The preset's warning without a first sentence that restates its test results
+    /// ("Experimental: passed 5 of 20 real test tasks."): the readiness headline says them.
+    static func withoutTaskResults(_ warning: String, _ tasks: TaskResults?) -> String? {
+        guard let t = tasks, let end = warning.firstIndex(of: "."),
+              warning[..<end].contains("passed \(t.passed) of \(t.total)") else { return warning }
+        let rest = warning[warning.index(after: end)...].trimmingCharacters(in: .whitespaces)
+        return rest.isEmpty ? nil : rest
+    }
+}
+
+/// Dates for people: "14 Dec 2026", from the catalog's "2026-12-14".
+public enum HumanDate {
+    public static func format(_ iso: String) -> String {
+        let parts = iso.split(separator: "-").compactMap { Int($0) }
+        let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        guard parts.count == 3, (1...12).contains(parts[1]), (1...31).contains(parts[2]) else { return iso }
+        return "\(parts[2]) \(months[parts[1] - 1]) \(parts[0])"
     }
 }
 
@@ -266,7 +296,38 @@ extension ProviderKind {
     public var shortName: String { self == .openAICompatible ? "OpenAI-compatible" : displayName }
 }
 
+/// How a provider's key row reads, the same in the welcome guide's step 3, its step 4
+/// and the API Keys tab (all read `AppModel.storedKeys` and the active key command).
+public enum KeyRowStatus: Hashable, Sendable {
+    /// A key command is in force for the setup's server.
+    case fromCommand
+    /// "Key saved in the Keychain", with Replace.
+    case saved
+    /// From the environment variable.
+    case environment
+    /// None: the paste field.
+    case none
+}
+
 public enum KeyStatus {
+    public static func row(_ p: ProviderKind, stored: Set<ProviderKind>, environment: Set<ProviderKind>,
+                           fromCommand: Set<ProviderKind> = []) -> KeyRowStatus {
+        if fromCommand.contains(p) { return .fromCommand }
+        if stored.contains(p) { return .saved }
+        if environment.contains(p) { return .environment }
+        return .none
+    }
+
+    /// "Needs an Anthropic key.", "Needs Anthropic and OpenAI keys.", nil for none.
+    public static func needsLine(_ providers: [ProviderKind]) -> String? {
+        guard let first = providers.first else { return nil }
+        if providers.count == 1 {
+            let article = "AEIOU".contains(first.shortName.prefix(1)) ? "an" : "a"
+            return "Needs \(article) \(first.shortName) key."
+        }
+        return "Needs \(Phrase.list(providers.map(\.shortName))) keys."
+    }
+
     /// Providers the setup needs a key for (`AppSettings.providersNeedingKeys`: a
     /// loopback server needs none) that have no key: none saved in the Keychain, none in
     /// the environment, and no active key command.
@@ -468,7 +529,7 @@ public struct HUDState: Hashable, Sendable {
     }
 
     /// The pill's line while the model is retried.
-    public static let retryingLine = "The model is slow. Trying again"
+    public static let retryingLine = "The model is slow. Trying again."
 
     /// The error the run is paused on, in plain words when it is a provider failure.
     public var pausedErrorText: String? {
@@ -650,6 +711,16 @@ public struct RunResult: Hashable, Sendable {
     /// The plain-word problem, when the failure is one.
     public var problem: ProviderProblem?
 
+    /// Where in Settings the user fixes this failure, when there is such a place: the
+    /// API Keys tab for a refused or missing key, the Setup tab for a key command.
+    public var fixInSettings: SettingsPlace? {
+        switch problem {
+        case .keyRefused?: return .apiKeys
+        case .commandKeyRefused?: return .setup
+        default: return kind == .failed && (detail?.hasPrefix("No API key for") ?? false) ? .apiKeys : nil
+        }
+    }
+
     /// How long a result that does not stay is shown. The countdown stops while the
     /// pointer is over the pill.
     public static let hideAfterSeconds: TimeInterval = 15
@@ -715,6 +786,11 @@ public struct RunResult: Hashable, Sendable {
         let first = fullText.split(whereSeparator: \.isNewline).first.map(String.init) ?? fullText
         return first.count > 100 ? String(first.prefix(99)) + "…" : first
     }
+}
+
+/// A place in Settings a result can send the user to.
+public enum SettingsPlace: String, Hashable, Sendable {
+    case setup, apiKeys
 }
 
 /// Counts down a result's time on screen. The count stops while the pointer is over

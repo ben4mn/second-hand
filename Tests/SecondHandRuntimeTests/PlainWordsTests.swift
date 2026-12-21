@@ -66,10 +66,10 @@ import Testing
     h.apply(.started(task: "t"))
     h.apply(.state(.thinking))
     h.apply(.warning("Model error (network); retrying"))
-    #expect(h.subtitle == "The model is slow. Trying again")
+    #expect(h.subtitle == "The model is slow. Trying again.")
     #expect(h.warning == nil, "the technical line is not shown")
     h.apply(.turnStarted(2))
-    #expect(h.subtitle == "The model is slow. Trying again", "until the model answers")
+    #expect(h.subtitle == "The model is slow. Trying again.", "until the model answers")
     h.apply(.command(ParsedCommand(seq: 1, frame: FrameID(1), sourceLine: "type hi", command: .type("hi"))))
     #expect(h.subtitle == "Typing")
     h.apply(.warning("Planner unavailable"))
@@ -255,4 +255,66 @@ import Testing
     #expect(h.subtitle == "You used the Mac, so I looked again.")
     h.apply(.command(ParsedCommand(seq: 5, frame: FrameID(2), sourceLine: "type hi", command: .type("hi"))))
     #expect(h.subtitle == "Typing", "the next command replaces it")
+}
+
+// MARK: - Second review of the renders
+
+@Test func failingTestTasksAreTheHeadlineSaidOnceWithAHumanDate() {
+    #expect(HumanDate.format("2026-12-14") == "14 Dec 2026")
+    #expect(HumanDate.format("soon") == "soon")
+    let tasks = TaskResults(suite: "t", passed: 5, total: 20, date: "2026-12-14", firstCommandP50Ms: 900)
+    let p = CatalogPreset(id: "local", name: "Local", summary: "s", setup: ModelSetup(actor: TestCatalog.fast),
+                          warning: "Experimental: passed 5 of 20 real test tasks. Needs an Ollama server.", taskResults: tasks)
+    let cat = TestCatalog.catalog.merging(ModelCatalog(presets: [p]))
+    let b = ReadinessBanner(SetupGrader.grade(preset: p, catalog: cat), catalog: cat, taskResults: tasks)
+    #expect(b.title == "Failed most test tasks (5 of 20, 14 Dec 2026).")
+    #expect(b.basis.isEmpty && !b.messages.contains { $0.contains("5 of 20") }, "said once")
+    #expect(PresetDetail(presetID: "local", catalog: cat)?.warning == "Needs an Ollama server.", "the card does not repeat it")
+    #expect(PresetDetail.withoutTaskResults("Slow on big screens.", tasks) == "Slow on big screens.")
+    let slow = ReadinessBanner(SetupGrader.grade(ModelSetup(actor: TestCatalog.slow), catalog: cat), catalog: cat)
+    #expect(slow.title == "This setup may be slow or miss clicks.")
+}
+
+@Test func aKeyFailureSendsTheUserToWhereTheKeyIsSet() {
+    #expect(RunResult(.failed("HTTP 401: bad key")).fixInSettings == .apiKeys)
+    #expect(RunResult(.failed("HTTP 401: bad key"), keyFromCommand: true).fixInSettings == .setup)
+    #expect(RunResult(.failed("No API key for Anthropic. Add one in Settings, or set ANTHROPIC_API_KEY.")).fixInSettings == .apiKeys)
+    #expect(RunResult(.failed("HTTP 529: overloaded")).fixInSettings == nil, "Try again is the way out")
+    #expect(RunResult(.done(summary: "ok", verified: true)).fixInSettings == nil)
+}
+
+@Test func stepThreeStepFourAndTheAPIKeysTabReadOneKeyState() {
+    // The three screens read the same inputs (`AppModel.storedKeys`, the environment, the
+    // active key command): a row that reads "saved" is never missing in step 4, and a
+    // missing key is always the paste field.
+    let needed: [ProviderKind] = [.openAICompatible, .anthropic]
+    for stored in [Set<ProviderKind>(), [.openAICompatible], [.anthropic], [.openAICompatible, .anthropic]] {
+        for env in [Set<ProviderKind>(), [.anthropic]] {
+            for command in [Set<ProviderKind>(), [.openAICompatible]] {
+                let missing = KeyStatus.missing(needed: needed, stored: stored, environment: env, fromCommand: command)
+                for p in needed {
+                    let row = KeyStatus.row(p, stored: stored, environment: env, fromCommand: command)
+                    #expect((row == .none) == missing.contains(p), "\(p) stored \(stored) env \(env) command \(command)")
+                }
+            }
+        }
+    }
+    #expect(KeyStatus.row(.openAICompatible, stored: [.openAICompatible], environment: [], fromCommand: [.openAICompatible]) == .fromCommand,
+            "an active command wins over the saved key")
+    #expect(KeyStatus.needsLine([.anthropic]) == "Needs an Anthropic key.")
+    #expect(KeyStatus.needsLine([.gemini]) == "Needs a Gemini key.")
+    #expect(KeyStatus.needsLine([.anthropic, .openAI]) == "Needs Anthropic and OpenAI keys.")
+    #expect(KeyStatus.needsLine([]) == nil)
+}
+
+@Test func aSwitchIsOfferedOnlyToABetterGradedSetup() {
+    // Two untested presets: neither is offered for the other.
+    let a = ModelChoice(provider: .openAICompatible, modelID: "a"), b = ModelChoice(provider: .openAICompatible, modelID: "b")
+    let cat = ModelCatalog(models: [
+        CatalogModel(provider: .openAICompatible, modelID: "a", displayName: "A", vision: true, firstTokenMs: 700, grounding: .B),
+        CatalogModel(provider: .openAICompatible, modelID: "b", displayName: "B", vision: true, firstTokenMs: 700, grounding: .B),
+    ], presets: [CatalogPreset(id: "a", name: "A", summary: "s", setup: ModelSetup(actor: a)),
+                 CatalogPreset(id: "b", name: "B", summary: "s", setup: ModelSetup(actor: b))])
+    let banner = ReadinessBanner(SetupGrader.grade(ModelSetup(actor: a), catalog: cat), catalog: cat)
+    #expect(banner.recommendation == nil && banner.recommendationLine == nil, "no better setup: nothing to switch to")
 }

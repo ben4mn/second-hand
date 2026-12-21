@@ -116,6 +116,7 @@ struct CommandBarView: View {
                     SetupChip(name: model.setupName, grade: banner.chipGrade)
                 }
                 .buttonStyle(.plain)
+                .fixedSize() // the setup's name is never cut
                 .help("Change the model setup. \(model.screenLine).")
                 .popover(isPresented: $showPresets, arrowEdge: .bottom) {
                     PresetMenu(model: model, onPick: { showPresets = false }, onOpenSettings: {
@@ -134,11 +135,21 @@ struct CommandBarView: View {
                 } else if model.check == .running {
                     CheckStatusLine(model: model)
                 } else if let hint = model.runHint {
-                    let blocking = banner.style == .blocked || !model.missingKeys.isEmpty
-                    NoticeLabel(text: hint, symbol: blocking ? "xmark.octagon.fill" : "exclamationmark.triangle.fill",
-                                tint: blocking ? .failure : .attention)
-                        .lineLimit(3)
-                        .help(hint)
+                    if hint == ReadinessBanner.notTestedTitle {
+                        // Information, not a warning: plain words beside the dash chip, short
+                        // enough for one line; the "Check this setup" button says the rest.
+                        Text("Not tested yet.")
+                            .font(.caption)
+                            .fixedSize()
+                            .help(hint)
+                    } else {
+                        let blocking = banner.style == .blocked || !model.missingKeys.isEmpty || model.serverProblem != nil
+                        NoticeLabel(text: hint, symbol: blocking ? "xmark.octagon.fill" : "exclamationmark.triangle.fill",
+                                    tint: blocking ? .failure : .attention)
+                            .lineLimit(3)
+                            .layoutPriority(1)
+                            .help(hint)
+                    }
                 }
                 Spacer(minLength: 4)
                 if banner.allowsRunAnyway {
@@ -150,11 +161,13 @@ struct CommandBarView: View {
                     // The hint asks for the check: run it from here.
                     Button("Check this setup") { model.runCheck() }
                         .controlSize(.small)
+                        .fixedSize()
                         .help("Sends 10 drawn test screens to the actor model and times its clicks. Never touches your screen.")
                 }
                 Text("esc to close")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+                    .fixedSize()
                 Button(action: onOpenSettings) { Image(systemName: "gearshape") }
                     .buttonStyle(.borderless)
                     .help("Settings")
@@ -249,8 +262,7 @@ struct PresetMenu: View {
                             HStack {
                                 Image(systemName: "checkmark").opacity(p.id == model.selectedPresetID ? 1 : 0)
                                 Text(p.name)
-                                    .lineLimit(2)
-                                    .fixedSize(horizontal: false, vertical: true)
+                                    .lineLimit(1) // a name stays on one line
                                 Spacer(minLength: 16)
                                 GradeBadge(grade: p.chipGrade, caption: true)
                                     .frame(width: 84, alignment: .leading) // chips line up
@@ -277,7 +289,7 @@ struct PresetMenu: View {
                 .padding(.horizontal, 8).padding(.bottom, 4)
         }
         .padding(8)
-        .frame(width: 260)
+        .frame(width: 320)
     }
 }
 
@@ -294,6 +306,8 @@ private struct RecentRunRow: View {
                 Image(systemName: run.symbol)
                     .foregroundStyle(tint)
                     .frame(width: 18)
+                    .help(run.result.headline)
+                    .accessibilityLabel(run.result.headline)
                 Text(run.task)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)

@@ -37,8 +37,12 @@ struct SettingsView: View {
         // The window is resizable down to its minimum; each tab scrolls inside it.
         .frame(minWidth: WindowManager.settingsMinSize.width, maxWidth: .infinity,
                minHeight: WindowManager.settingsMinSize.height, maxHeight: .infinity)
-        .onAppear { model.settingsTabChanged(tab) }
+        .onAppear {
+            if let t = model.settingsTabRequest { tab = t }
+            model.settingsTabChanged(tab)
+        }
         .onChange(of: tab) { model.settingsTabChanged(tab) }
+        .onChange(of: model.settingsTabRequestCount) { if let t = model.settingsTabRequest { tab = t } } // a result's "Open Settings"
     }
 }
 
@@ -50,13 +54,20 @@ struct SetupPane: View {
     var body: some View {
         Form {
             Section {
-                // One pop-up, not a list: any number of setups fits, and the page
-                // keeps a single scroll area.
-                Picker("Setup", selection: Binding(get: { model.selectedPresetID ?? "" },
-                                                   set: { id in model.update { $0.selectPreset(id) } })) {
-                    ForEach(model.presetOptions.filter(\.runnable)) { p in
-                        Text(p.menuTitle).tag(p.id)
+                // One menu, not a list: any number of setups fits, and the page keeps a
+                // single scroll area. Closed, it shows the name only; the grade is in the
+                // card and the Readiness section.
+                LabeledContent("Setup") {
+                    Menu {
+                        ForEach(model.presetOptions.filter(\.runnable)) { p in
+                            Button { model.update { $0.selectPreset(p.id) } } label: {
+                                if p.id == model.selectedPresetID { Label(p.menuTitle, systemImage: "checkmark") } else { Text(p.menuTitle) }
+                            }
+                        }
+                    } label: {
+                        Text(model.setupName)
                     }
+                    .fixedSize()
                 }
                 if let card = model.presetDetail {
                     PresetCard(card: card)
@@ -71,13 +82,7 @@ struct SetupPane: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
 
-            Section("Models by role") {
-                ForEach(ModelRole.allCases, id: \.self) { role in
-                    RolePicker(model: model, role: role)
-                }
-                PlanFirstToggle(model: model)
-            }
-
+            // Right under the setup: whether it is ready, and the check.
             Section("Readiness") {
                 HStack(alignment: .firstTextBaseline) {
                     GradeBadge(grade: model.banner.chipGrade)
@@ -91,7 +96,8 @@ struct SetupPane: View {
                     checkButton
                 }
                 ReadinessBannerView(banner: model.banner, onUseRecommended: { id in model.update { $0.selectPreset(id) } },
-                                    showsTitle: false) // the headline is in the row above
+                                    showsTitle: false, // the headline is in the row above
+                                    recommendationNeeds: model.banner.recommendation.flatMap { KeyStatus.needsLine(model.missingKeys(forPreset: $0.id)) })
                 checkStatus
                 if model.banner.style == .none, !model.banner.allNotes.isEmpty {
                     ForEach(model.banner.allNotes, id: \.self) { n in
@@ -99,8 +105,16 @@ struct SetupPane: View {
                     }
                 }
             }
+
+            Section("Models by role") {
+                ForEach(ModelRole.allCases, id: \.self) { role in
+                    RolePicker(model: model, role: role)
+                }
+                PlanFirstToggle(model: model)
+            }
         }
         .formStyle(.grouped)
+        .visibleScroller() // a page longer than the window shows that it scrolls
     }
 
     private var checkButton: some View {
@@ -128,7 +142,7 @@ private struct ServerGroup: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Server").font(.subheadline.weight(.semibold))
+            Text("Server address").font(.subheadline.weight(.semibold))
             ServerAddressField(model: model)
             if let server = model.server, server.needsKey {
                 KeySourceEditor(model: model, host: server.hostKey) {
@@ -268,13 +282,14 @@ private struct KeyRow: View {
                 Text(provider.displayName).font(.body.weight(.medium))
                 if needed { Text("used by this setup").font(.caption2).foregroundStyle(.secondary) }
                 Spacer()
-                if command != nil {
+                switch model.keyRow(provider) { // the same state the welcome guide reads
+                case .fromCommand:
                     EmptyView() // said once, below, in place of the paste field
-                } else if stored {
+                case .saved:
                     NoticeLabel(text: "In Keychain", symbol: "checkmark.seal.fill", tint: .success)
-                } else if model.hasEnvironmentKey(provider) {
+                case .environment:
                     NoticeLabel(text: "From \(provider.environmentVariable)", symbol: "terminal", tint: .secondary)
-                } else {
+                case .none:
                     NoticeLabel(text: needed ? "Needed, not set" : "Not set", symbol: needed ? "exclamationmark.circle.fill" : "circle.dashed",
                                 tint: needed ? .failure : .secondary)
                 }
@@ -341,12 +356,13 @@ private struct VoiceSection: View {
                 }
             }
             Group {
-                Toggle("Listen when the command bar opens", isOn: Binding(get: { model.settings.voice.listenOnOpen },
+                // Off and dimmed while voice cannot be used; the saved choices come back with it.
+                Toggle("Listen when the command bar opens", isOn: Binding(get: { available && model.settings.voice.listenOnOpen },
                                                                          set: { v in model.update { $0.voice.listenOnOpen = v } }))
-                Toggle("Run when I stop talking", isOn: Binding(get: { model.settings.voice.runWhenUserStopsTalking },
+                Toggle("Run when I stop talking", isOn: Binding(get: { available && model.settings.voice.runWhenUserStopsTalking },
                                                                set: { v in model.update { $0.voice.runWhenUserStopsTalking = v } }))
                 VStack(alignment: .leading, spacing: 2) {
-                    Toggle("Plan while I talk", isOn: Binding(get: { model.settings.voice.planWhileTalking },
+                    Toggle("Plan while I talk", isOn: Binding(get: { available && model.settings.voice.planWhileTalking },
                                                               set: { v in model.update { $0.voice.planWhileTalking = v } }))
                     Text("When you pause, Second Hand starts to look at the screen and plan before you finish. Needs a setup with a planner.")
                         .font(.caption).foregroundStyle(.secondary)
@@ -359,7 +375,8 @@ private struct VoiceSection: View {
                     }
                 }
             }
-            .disabled(!supported)
+            .disabled(!available)
+            .opacity(available ? 1 : 0.5)
         } header: {
             Text("Voice")
         } footer: {

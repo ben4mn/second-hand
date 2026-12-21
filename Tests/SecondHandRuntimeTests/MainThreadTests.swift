@@ -125,7 +125,7 @@ func pumpDropsIgnoredEventsAndBatchesTheRestInOrder() async throws {
 @Test func readinessSaysPlainlyWhetherItWasTestedMeasuredOrEstimated() {
     let cat = TestCatalog.catalog
     let tested = SetupSnapshot(settings: AppSettings(presetID: "fast"), catalog: cat).banner
-    #expect(tested.basis == "Tested: passed 10 of 10 real test tasks (2026-12-14)")
+    #expect(tested.basis == "Tested: passed 10 of 10 real test tasks (14 Dec 2026)")
     let estimated = SetupSnapshot(settings: AppSettings(presetID: "slow"), catalog: cat).banner
     #expect(estimated.basis == "Estimated from the model catalog")
     var custom = AppSettings(presetID: "fast")

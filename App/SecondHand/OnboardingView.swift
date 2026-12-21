@@ -10,6 +10,8 @@ struct OnboardingView: View {
     @State private var step: Int
     /// One field per provider (a setup can need more than one key).
     @State private var keys: [ProviderKind: String] = [:]
+    /// Keys the user chose to replace in step 3.
+    @State private var replacing: Set<ProviderKind> = []
     /// Step 2: the selected row's bottom edge in the step's content, and the height of
     /// the box it scrolls in. The list starts at the top unless the selection is below it.
     @State private var selectedRowBottom: CGFloat = 0
@@ -210,25 +212,39 @@ struct OnboardingView: View {
         }
     }
 
-    /// A key for `p`: the paste field, and whether one is saved.
+    /// A key for `p`, read from the same state as step 4 and the API Keys tab
+    /// (`AppModel.keyRow`): a saved key says so, with Replace; none shows the paste field.
+    @ViewBuilder
     private func keyRow(_ p: ProviderKind) -> some View {
+        let row = model.keyRow(p)
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("\(p.shortName) key").font(.body.weight(.medium))
                 Spacer()
-                if model.storedKeys.contains(p) {
-                    NoticeLabel(text: "In Keychain", symbol: "checkmark.seal.fill", tint: .success)
-                } else if let url = p.keyHelpURL {
+                if row == .none, let url = p.keyHelpURL {
                     Link("Get a key", destination: url).font(.caption)
                 }
             }
-            HStack {
-                SecureField("\(p.displayName) key", text: binding(p), prompt: Text(model.storedKeys.contains(p) ? "Replace key" : "Paste key"))
-                    .labelsHidden()
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit { save(p) }
-                Button("Save") { save(p) }
-                    .disabled((keys[p] ?? "").trimmingCharacters(in: .whitespaces).isEmpty)
+            switch row {
+            case .saved where !replacing.contains(p):
+                HStack {
+                    NoticeLabel(text: "Key saved in the Keychain", symbol: "checkmark.seal.fill", tint: .success, font: .callout)
+                    Spacer()
+                    Button("Replace") { replacing.insert(p) }
+                }
+            case .environment:
+                NoticeLabel(text: "Key from \(p.environmentVariable)", symbol: "terminal", tint: .secondary, font: .callout)
+            case .fromCommand:
+                EmptyView() // the key command above gives it
+            default:
+                HStack {
+                    SecureField("\(p.displayName) key", text: binding(p), prompt: Text(row == .saved ? "New key" : "Paste key"))
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { save(p) }
+                    Button("Save") { save(p) }
+                        .disabled((keys[p] ?? "").trimmingCharacters(in: .whitespaces).isEmpty)
+                }
             }
         }
     }
@@ -238,7 +254,10 @@ struct OnboardingView: View {
     }
 
     private func save(_ p: ProviderKind) {
-        if model.saveKey(keys[p] ?? "", for: p) { keys[p] = "" }
+        if model.saveKey(keys[p] ?? "", for: p) {
+            keys[p] = ""
+            replacing.remove(p)
+        }
     }
 
     private var testStep: some View {

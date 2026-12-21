@@ -188,8 +188,20 @@ public struct PermissionRowLook: Hashable, Sendable {
     public var help: String?
     public var showsReset: Bool
     public var action: Action?
+    /// The one main button: "Grant" before the system has asked, "Open Settings" after
+    /// (both start the grant), "Restart".
+    public var actionTitle: String? {
+        switch action {
+        case .grant?: asked ? "Open Settings" : "Grant"
+        case .restart?: "Restart"
+        case nil: nil
+        }
+    }
+    /// The system has shown its request for this permission before.
+    public var asked: Bool
 
     public init(_ flow: PermissionFlow, now: Date) {
+        asked = flow.asked
         steps = []
         help = nil
         showsReset = false
@@ -212,7 +224,7 @@ public struct PermissionRowLook: Hashable, Sendable {
                 showsReset = true
             }
         case .restartNeeded:
-            statusText = "Granted, needs a restart"
+            statusText = "Granted, restart needed"
             symbol = "arrow.clockwise.circle.fill"
             tone = .amber
             action = .restart

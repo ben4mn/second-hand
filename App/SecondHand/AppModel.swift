@@ -91,6 +91,11 @@ final class AppModel {
     @ObservationIgnored var onAnswerHold: (() -> Void)?
     /// Called when a task starts (the app hides the command bar).
     @ObservationIgnored var onTaskStarted: (() -> Void)?
+    /// Opens the Settings window (the app shows it).
+    @ObservationIgnored var onOpenSettings: (() -> Void)?
+    /// The tab Settings should show, set by a result's "Open Settings"; the window reads it.
+    private(set) var settingsTabRequest: SettingsTab?
+    private(set) var settingsTabRequestCount = 0
     /// True while the pointer is over the HUD pill (a shown result does not hide then).
     @ObservationIgnored var isPointerOverHUD: (() -> Bool)?
     /// Called when the HUD's mode changes (the pill decides whether it takes the mouse).
@@ -107,6 +112,8 @@ final class AppModel {
 
     /// True in `--render-screens` mode.
     @ObservationIgnored let isPreview: Bool
+    /// `--render-screens`: the time the pill's clock reads, so every render shows the same.
+    @ObservationIgnored private(set) var previewNow: Date?
 
     init(store: any SettingsStore = UserDefaultsSettingsStore(), preview: Preview? = nil) {
         self.store = store
@@ -153,6 +160,7 @@ final class AppModel {
         self.hotkeyAvailable = hotkeyAvailable
         self.allowArmed = allowArmed
         self.keyTest = keyTest
+        if let started = hud.startedAt { previewNow = started.addingTimeInterval(14) }
     }
 
     // MARK: Settings
@@ -483,6 +491,27 @@ final class AppModel {
         setHUD(HUDState())
         onHUDVisibility?(false)
         if !commandBarOpen { stopListening() } // the microphone is never on with nothing on screen
+    }
+
+    /// "Open Settings" on a result: Settings at the place where its key or key command is set.
+    func openSettings(_ place: SettingsPlace) {
+        settingsTabRequest = place == .setup ? .setup : .keys
+        settingsTabRequestCount += 1
+        onOpenSettings?()
+    }
+
+    /// The keys a preset would still need here, for the "Switch to ..." suggestion.
+    func missingKeys(forPreset id: String) -> [ProviderKind] {
+        var s = settings
+        s.selectPreset(id)
+        return KeyStatus.missing(needed: s.providersNeedingKeys(catalog: catalog), stored: storedKeys, environment: environmentKeys,
+                                 fromCommand: s.activeKeyCommand(catalog: catalog) == nil ? [] : [.openAICompatible])
+    }
+
+    /// How a provider's key row reads: the same in onboarding and the API Keys tab.
+    func keyRow(_ p: ProviderKind) -> KeyRowStatus {
+        KeyStatus.row(p, stored: storedKeys, environment: environmentKeys,
+                      fromCommand: activeKeyCommand == nil ? [] : [.openAICompatible])
     }
 
     /// Puts the finished result's full text on the clipboard.

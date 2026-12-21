@@ -58,6 +58,9 @@ private struct PermissionRow: View {
     var onGrantStarted: () -> Void
     var onRestart: () -> Void
 
+    /// The trailing column: the status on one line and the row's one main button.
+    private static let trailingWidth: CGFloat = 196
+
     var body: some View {
         let look = center.look(permission)
         VStack(alignment: .leading, spacing: 8) {
@@ -73,38 +76,12 @@ private struct PermissionRow: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .layoutPriority(1)
-                Spacer(minLength: 8)
-                status(look)
-                switch look.action {
-                case .grant?:
-                    Button("Grant") {
-                        center.grant(permission)
-                        onGrantStarted()
-                    }
-                    .fixedSize() // buttons never shrink
-                case .restart?:
-                    // One Restart button however many rows wait for it.
-                    if PermissionSummary.restartRow(center) == permission {
-                        Button("Restart", action: onRestart)
-                            .buttonStyle(.borderedProminent)
-                            .fixedSize()
-                    }
-                case nil:
-                    EmptyView()
+                .frame(maxWidth: .infinity, alignment: .leading) // the description takes the rest
+                VStack(alignment: .trailing, spacing: 6) {
+                    status(look)
+                    mainAction(look)
                 }
-                if look.showsProgress {
-                    // Grant became a spinner: the way to System Settings stays plain to see.
-                    Button("Open System Settings") { center.openSettings(permission) }
-                        .help("Open \(permission.title) in System Settings")
-                        .fixedSize()
-                } else {
-                    Button("Open Settings") { center.openSettings(permission) }
-                        .buttonStyle(.link)
-                        .help("Open \(permission.title) in System Settings")
-                        .accessibilityLabel("Open \(permission.title) in System Settings")
-                        .fixedSize()
-                }
+                .frame(width: Self.trailingWidth, alignment: .trailing)
             }
             if !look.steps.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
@@ -123,16 +100,46 @@ private struct PermissionRow: View {
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
-                    Button("Reset") {
+                    Button("Reset this permission") {
                         let id = Bundle.main.bundleIdentifier ?? ""
                         Task { await center.reset(permission, bundleID: id) }
                     }
+                    .fixedSize()
                     .help("Clears Second Hand's \(permission.title) entry (tccutil reset) and asks again")
                 }
                 .padding(.leading, 44)
             }
         }
         .padding(12)
+    }
+
+    /// One main action at a time: Grant (or Open Settings once the system has asked),
+    /// Open System Settings while it waits, one Restart.
+    @ViewBuilder
+    private func mainAction(_ look: PermissionRowLook) -> some View {
+        switch look.action {
+        case .grant?:
+            Button(look.actionTitle ?? "Grant") {
+                center.grant(permission)
+                onGrantStarted()
+            }
+            .help(look.asked ? "Open \(permission.title) in System Settings" : "Ask macOS for \(permission.title)")
+            .fixedSize()
+        case .restart?:
+            if PermissionSummary.restartRow(center) == permission {
+                Button("Restart", action: onRestart)
+                    .buttonStyle(.borderedProminent)
+                    .help("Quit and reopen Second Hand so it can use the permission")
+                    .fixedSize()
+            }
+        case nil:
+            if look.showsProgress {
+                // Grant became a spinner: the way to System Settings stays plain to see.
+                Button("Open System Settings") { center.openSettings(permission) }
+                    .help("Open \(permission.title) in System Settings")
+                    .fixedSize()
+            }
+        }
     }
 
     private func status(_ look: PermissionRowLook) -> some View {
@@ -144,12 +151,10 @@ private struct PermissionRow: View {
             }
             Text(look.statusText)
                 .foregroundStyle(look.tone == .neutral ? .secondary : .primary)
-                .fixedSize(horizontal: false, vertical: true)
-                .multilineTextAlignment(.trailing)
+                .fixedSize()
         }
         .font(.subheadline)
-        // Room for "Not granted" on one line; the long restart line wraps.
-        .frame(minWidth: 110, maxWidth: 190, alignment: .trailing)
+        .lineLimit(1)
         .accessibilityElement(children: .combine)
     }
 

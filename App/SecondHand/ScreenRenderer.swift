@@ -79,12 +79,15 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
             out.append(Shot(name: name, screen: screen, state: state, make: make))
         }
 
-        // Onboarding: the owner's flow, his own gateway setup among 7 presets. Step 3 is
-        // before the key is saved; step 4 after.
+        // Onboarding: the owner's flow, his own gateway setup among 7 presets, its key
+        // saved (as the API Keys tab and step 4 show it). Step 3 also before it is saved.
         for step in 0..<OnboardingView.titles.count {
-            add("onboarding-step\(step + 1)", "Onboarding", "Step \(step + 1), 7 presets, own gateway setup") {
-                Self.onboarding(Fixtures.gatewayModel(keys: step == 2 ? [] : [.openAICompatible]), step: step)
+            add("onboarding-step\(step + 1)", "Onboarding", "Step \(step + 1), 7 presets, own gateway setup, key saved") {
+                Self.onboarding(Fixtures.gatewayModel(), step: step)
             }
+        }
+        add("onboarding-step3-first-time", "Onboarding", "Step 3, gateway setup, no key saved yet") {
+            Self.onboarding(Fixtures.gatewayModel(keys: []), step: 2)
         }
         add("onboarding-step3-key-command", "Onboarding", "Step 3, gateway setup, key from a command") {
             Self.onboarding(Fixtures.gatewayModel(settings: Fixtures.gatewaySettings(keyCommand: true), keys: []), step: 2)
@@ -113,7 +116,7 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
 
         // Permissions window.
         let permissionStates: [(String, String, () async -> PermissionCenter)] = [
-            ("permissions-none", "None granted", { await Fixtures.center(usable: []) }),
+            ("permissions-none", "First launch: none granted, none asked yet", { await Fixtures.center(usable: [], asked: false) }),
             ("permissions-one-left", "One needed permission left", { await Fixtures.center(usable: [.accessibility, .microphone, .inputMonitoring]) }),
             ("permissions-waiting", "Screen Recording waiting for you", { await Fixtures.center(usable: [.accessibility, .microphone, .inputMonitoring], waiting: .screenRecording) }),
             ("permissions-waiting-long", "Input Monitoring waiting 25 s (stale-entry help)", { await Fixtures.center(usable: [.accessibility, .microphone, .screenRecording], waiting: .inputMonitoring, waitedSeconds: 25) }),
@@ -232,10 +235,11 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
         }
 
         // HUD.
-        for (name, state, hud) in Fixtures.huds() {
+        for (name, state, _) in Fixtures.huds() {
             add(name, "HUD", state) {
+                // Built when drawn, so every pill's clock reads about 0:14.
                 let model = Fixtures.model()
-                model.loadPreview(hud: hud)
+                model.loadPreview(hud: Fixtures.huds().first { $0.0 == name }?.2 ?? HUDState())
                 return Self.hudPanel(model)
             }
         }
@@ -326,14 +330,17 @@ private final class FixedPermissionSystem: PermissionSystem {
     init(usable: Set<AppPermission>) { self.usable = usable }
     func isUsable(_ p: AppPermission) -> Bool { usable.contains(p) }
     func liveState(_ p: AppPermission) async -> Bool? { live[p] }
-    func neverAsked(_ p: AppPermission) -> Bool? { false }
+    var neverAskedAnswer = false
+    func neverAsked(_ p: AppPermission) -> Bool? { neverAskedAnswer }
     func showSystemRequest(_ p: AppPermission) {}
     func openSettings(_ p: AppPermission) {}
     func reset(_ p: AppPermission, bundleID: String) async -> Bool { true }
 }
 
 private struct NoAskedStore: AskedStore {
-    func wasAsked(_ p: AppPermission) -> Bool { true }
+    /// False: the first launch, the system has asked nothing yet (rows say "Grant").
+    var asked = true
+    func wasAsked(_ p: AppPermission) -> Bool { asked }
     func setAsked(_ p: AppPermission, _ value: Bool) {}
 }
 
@@ -400,10 +407,11 @@ private enum Fixtures {
     /// Permissions: `usable` granted; `waiting` pressed Grant (`waitedSeconds` ago);
     /// `restart` granted in System Settings but not usable in this process.
     static func center(usable: Set<AppPermission> = Set(AppPermission.allCases), waiting: AppPermission? = nil,
-                       waitedSeconds: TimeInterval = 2, restart: AppPermission? = nil) async -> PermissionCenter {
+                       waitedSeconds: TimeInterval = 2, restart: AppPermission? = nil, asked: Bool = true) async -> PermissionCenter {
         let system = FixedPermissionSystem(usable: usable)
+        system.neverAskedAnswer = !asked
         let clock = RenderClock()
-        let center = PermissionCenter(system: system, asked: NoAskedStore(), autoPoll: false, now: { clock.now })
+        let center = PermissionCenter(system: system, asked: NoAskedStore(asked: asked), autoPoll: false, now: { clock.now })
         if let waiting {
             center.grant(waiting)
             clock.now = clock.now.addingTimeInterval(waitedSeconds)
@@ -478,13 +486,13 @@ private enum Fixtures {
         var confirm = running()
         ask(&confirm, .confirm("Replace the file \"2026-12-01.jpg\" that is already in this folder?"))
         var question = running()
-        ask(&question, .question("Two photos have the same Date Modified, 2026-12-03. Should the second one be 2026-12-03-2 or should I skip it?"))
+        ask(&question, .question("IMG_0413 and IMG_0415 have the same Date Modified, 2026-12-03. Should the second one be 2026-12-03-2, or should I skip it?"))
         var paused = running()
         paused.apply(.paused(.userTookOver(.mouse)))
         var pausedError = running()
         pausedError.apply(.paused(.error("HTTP 429: rate_limit_error: Number of requests has exceeded your rate limit")))
         var done = running()
-        done.apply(.finished(.done(summary: "Renamed IMG_0412, IMG_0413 and IMG_0415 to 2026-12-01, 2026-12-03 and 2026-12-04.", verified: true)),
+        done.apply(.finished(.done(summary: "Renamed IMG_0412, IMG_0413 and IMG_0415 to 2026-12-01, 2026-12-03 and 2026-12-03-2.", verified: true)),
                    now: start.addingTimeInterval(14))
         var failed = running()
         failed.apply(.paused(.error("HTTP 529: overloaded_error: Overloaded")))

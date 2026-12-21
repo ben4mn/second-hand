@@ -2124,7 +2124,7 @@ the line under it, in plain words:
 | Headline | Line under it |
 |---|---|
 | Getting ready | the task |
-| Thinking / Working | what it is doing: "Clicking", "Typing", "Scrolling", "Waiting for the screen", ...; while the session waits: "Planning", "Checking the result", "Trying another way" (`SessionActivity`); while a failed or silent turn is sent again: "The model is slow. Trying again" |
+| Thinking / Working | what it is doing: "Clicking", "Typing", "Scrolling", "Waiting for the screen", ...; while the session waits: "Planning", "Checking the result", "Trying another way" (`SessionActivity`); while a failed or silent turn is sent again: "The model is slow. Trying again."; after you used the Mac during or just after a prompt: "You used the Mac, so I looked again." |
 | Listening | the task (voice: you are talking over the agent) |
 | Needs your OK | the task, with the reason and Deny / Allow |
 | Has a question | the task, with the question and an answer field |
@@ -2161,9 +2161,10 @@ and the full summary or message. A provider failure says what happened and what 
 (`ProviderProblem`): "The server refused the key. Check the key in Settings." (401, 403),
 "The model provider is limiting requests. Try again in a moment." (429), "The model
 provider is having trouble. Try again." (5xx, 529, overloaded), "The model did not answer
-in time.", "No connection to the model server." Copy puts the headline, that line and the
+in time.", "No connection to the model server." Copy details puts the headline, that line and the
 provider's own message on the clipboard. A failure stays until you close it or start a
-task, with Copy and Try again; any other result hides after 15 s, and the count stops
+task, with Copy details and Try again; a refused or missing key adds "Open Settings" as the
+main button, at the API Keys tab or, for a key command, the Setup tab; any other result hides after 15 s, and the count stops
 while the pointer is over the pill.
 
 ### Settings
@@ -2171,36 +2172,41 @@ while the pointer is over the pill.
 The window opens at the top with no field focused, is resizable down to 560 x 440, and
 each tab scrolls.
 
-- **Setup**: one "Setup" pop-up (every setup with its grade, "(not tested yet)" when there
-  is none) and a card with its summary, warning and the model per role ("No planner" when
-  it has none). For an OpenAI-compatible server the card has a Server group: the address
-  the setup uses ("Set by this setup" when the setup names its own, else the editable
-  address, checked when you press Return) and, for a server that needs a key, "Saved key"
-  or "Key from a command" with the command, a Test button and what Test found (see
-  docs/model-setups.md, "Gateways with short-lived keys"). Then the per-role model pop-ups ("Setup default: ..."), "Plan before acting"
-  (`AppSettings.planFirst`, off by default; "Starts slower. Can help on long tasks.";
-  disabled, with the reason, for a setup without a planner), and Readiness: the grade with
-  what it rests on ("Tested: passed 20 of 20 real test tasks", "Measured on this Mac ...",
-  "Estimated from the model catalog"), "Check this setup", and a better setup to switch to
-  with one sentence saying why. A setup with nothing measured or tested behind its grade
-  shows a dash, not a letter, and reads "Not tested yet. Check this setup to see its speed
-  and accuracy."
+- **Setup**: one "Setup" menu (each setup with its grade, "(not tested yet)" when there
+  is none; closed, it shows the name only) and a card with its summary, warning and the
+  model per role ("No planner" when it has none). For an OpenAI-compatible server the card
+  has a "Server address" group: the address the setup uses ("Set by this setup" when the
+  setup names its own, else the editable address, checked when you press Return) and, for
+  a server that needs a key, "Saved key" or "Key from a command" with the command, a Test
+  button and what Test found (see docs/model-setups.md, "Gateways with short-lived keys").
+  Right under it, Readiness: the grade with what it rests on ("Tested: passed 20 of 20
+  real test tasks (14 Dec 2026)", "Measured on this Mac ...", "Estimated from the model
+  catalog"; a setup that failed most test tasks says so as its headline), "Check this
+  setup", and a better setup to switch to, with one sentence saying why and which key it
+  would still need. A setup with nothing measured or tested behind its grade shows a dash,
+  not a letter, and reads "Not tested yet. Check this setup to see its speed and
+  accuracy." in plain text, not as a warning. Then the per-role model pop-ups ("Setup
+  default: ...") and "Plan before acting" (`AppSettings.planFirst`, off by default;
+  "Starts slower. Can help on long tasks."; disabled, with the reason, for a setup without
+  a planner).
 - **API Keys**: one row per provider, Keychain only, a key from the environment shown as
   such; "Key comes from a command" in place of the paste field while a key command is
   active for the setup's server.
 - **General**: the shortcut recorder (with a notice when another app owns it); Voice
   (listen when the bar opens, run when I stop talking, plan while I talk, end-of-speech
-  pause, and a status line such as "Needs macOS 26"; how to talk is shown only where voice
-  works); cursor speed, overlay, blocked apps, audit log location.
+  pause, and a status line such as "Needs macOS 26"; where voice cannot be used the voice
+  controls are off and dimmed, and how to talk is not shown); cursor speed, overlay,
+  blocked apps, audit log location.
 - **Permissions**: the same rows as the Permissions window.
 
 ### Permissions and Restart
 
-One honest state per permission (`PermissionFlow`): Not granted (Grant), Waiting for you
+One honest state per permission (`PermissionFlow`), each with one main button: Not granted
+(Grant, or Open Settings once the system has asked), Waiting for you
 (a spinner, "1. Turn on Second Hand in System Settings. 2. Come back here." and Open
 System Settings; after 20 s a hint that the switch may belong to an older build, with
-Reset, which runs `tccutil reset` for this app and asks again), Granted, needs a restart
-(one Restart button), Granted. Grant shows the system's own request once, then opens the
+"Reset this permission", which runs `tccutil reset` for this app and asks again), Granted,
+restart needed (one Restart button for all such rows), Granted. Grant shows the system's own request once, then opens the
 right pane. The window's heading follows the state: "Second Hand needs a few
 permissions", "One permission left", "Restart Second Hand to finish", "Second Hand has
 what it needs".

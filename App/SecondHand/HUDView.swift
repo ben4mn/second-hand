@@ -30,15 +30,24 @@ struct HUDView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             }
-            if hud.result?.staysUntilClosed == true {
-                // Their own row, so the header keeps room for the task.
+            if let result = hud.result, result.staysUntilClosed {
+                // Their own row, so the header keeps room for the task. A key problem is
+                // fixed in Settings, so that is the main button; Try again alone would fail again.
                 HStack {
                     Spacer()
-                    Button { model.copyResult() } label: { Label("Copy", systemImage: "doc.on.doc") }
-                        .help("Copy the full message")
-                    Button { model.tryAgain() } label: { Label("Try again", systemImage: "arrow.clockwise") }
-                        .buttonStyle(.borderedProminent)
-                        .help("Run the same task again")
+                    Button { model.copyResult() } label: { Label("Copy details", systemImage: "doc.on.doc") }
+                        .help("Copy the message and the provider's own words")
+                    if let place = result.fixInSettings {
+                        Button { model.tryAgain() } label: { Label("Try again", systemImage: "arrow.clockwise") }
+                            .help("Run the same task again")
+                        Button { model.openSettings(place) } label: { Label("Open Settings", systemImage: "gearshape") }
+                            .buttonStyle(.borderedProminent)
+                            .help(place == .setup ? "Open Settings at the key command" : "Open Settings at the API keys")
+                    } else {
+                        Button { model.tryAgain() } label: { Label("Try again", systemImage: "arrow.clockwise") }
+                            .buttonStyle(.borderedProminent)
+                            .help("Run the same task again")
+                    }
                 }
                 .controlSize(.small)
             }
@@ -75,8 +84,7 @@ struct HUDView: View {
             } else {
                 Image(systemName: hud.symbol)
                     .font(.title3)
-                    .foregroundStyle(symbolColor)
-                    .symbolEffect(.pulse, isActive: hud.mode == .running || hud.mode == .preparing)
+                    .foregroundStyle(symbolColor) // steady: a pulse dimmed it below a readable contrast
                     .frame(width: 24)
             }
             VStack(alignment: .leading, spacing: 1) {
@@ -100,7 +108,7 @@ struct HUDView: View {
             }
             Spacer(minLength: 8)
             TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                Text(HUDState.formatElapsed(hud.elapsed(now: ctx.date)))
+                Text(HUDState.formatElapsed(hud.elapsed(now: model.previewNow ?? ctx.date)))
                     .font(.callout.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
@@ -147,7 +155,7 @@ struct HUDView: View {
             case .stopped?: .secondary
             default: .failure
             }
-        default: .accentColor
+        default: .primary // the state symbols in the label colour: the accent was near 2:1 on the pill
         }
     }
 

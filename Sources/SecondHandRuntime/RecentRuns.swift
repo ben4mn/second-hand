@@ -100,38 +100,45 @@ public enum HistoryKey {
 /// Up and Down in the command bar step through earlier tasks, like a shell history:
 /// Up from the user's own text recalls the newest task, Down past the newest brings
 /// the user's text back. Editing a recalled task makes it the user's text.
+///
+/// The cursor remembers the task it showed, not an index: a run can finish while the
+/// bar is open and put its task at the front, and the next step goes on from where the
+/// shown task is now.
 public struct TaskHistoryCursor: Hashable, Sendable {
-    /// Index into the history while browsing; nil while on the user's own text.
-    public private(set) var position: Int?
     private var draft = ""
-    private var shown: String?
+    /// The recalled task in the field; nil while on the user's own text.
+    public private(set) var shown: String?
 
     public init() {}
 
+    public var isBrowsing: Bool { shown != nil }
+
     /// Up: the next older task, or nil at the oldest (or with no history).
     public mutating func older(current: String, history: [String]) -> String? {
-        if position != nil, current != shown { position = nil } // edited: browse from the newest again
-        let next = position.map { $0 + 1 } ?? 0
+        var next = 0
+        if let shown, current == shown {
+            // Still on a recalled task: one older than where it is now (the newest if it fell off the list).
+            if let i = history.firstIndex(of: shown) { next = i + 1 }
+        } else {
+            draft = current // the user's own text (or an edited recall) comes back past the newest
+            shown = nil
+        }
         guard next < history.count else { return nil }
-        if position == nil { draft = current }
-        position = next
         shown = history[next]
         return shown
     }
 
     /// Down: the next newer task, then the user's own text. Nil when not browsing.
     public mutating func newer(current: String, history: [String]) -> String? {
-        guard let p = position, current == shown else {
-            position = nil
+        guard let shown, current == shown else {
+            self.shown = nil
             return nil
         }
-        guard p > 0, p - 1 < history.count else {
-            position = nil
-            shown = nil
+        guard let i = history.firstIndex(of: shown), i > 0 else {
+            self.shown = nil
             return draft
         }
-        position = p - 1
-        shown = history[p - 1]
-        return shown
+        self.shown = history[i - 1]
+        return self.shown
     }
 }

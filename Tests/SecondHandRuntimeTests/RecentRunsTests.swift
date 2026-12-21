@@ -74,7 +74,7 @@ private func record(_ runs: inout RecentRuns, _ task: String, _ outcome: Session
     #expect(c.newer(current: "middle", history: history) == "newest")
     #expect(c.newer(current: "newest", history: history) == "draft", "past the newest: the user's own text comes back")
     #expect(c.newer(current: "draft", history: history) == nil)
-    #expect(c.position == nil)
+    #expect(!c.isBrowsing)
 
     // Editing a recalled task makes it the new draft.
     #expect(c.older(current: "", history: history) == "newest")
@@ -96,4 +96,27 @@ private func record(_ runs: inout RecentRuns, _ task: String, _ outcome: Session
     #expect(HistoryKey.action(keyCode: up, hasModifiers: false, hasMarkedText: false, isOurs: true) == .passThrough,
             "the agent's keys are not the user's history (and the input guard drops them)")
     #expect(HistoryKey.action(keyCode: 0, hasModifiers: false, hasMarkedText: false, isOurs: false) == .passThrough)
+}
+
+@Test func theCursorFollowsTheTaskWhenTheListChanges() {
+    var c = TaskHistoryCursor()
+    #expect(c.older(current: "draft", history: ["a", "b", "c"]) == "a")
+    // A run finishes while the bar is open: its task goes to the front.
+    #expect(c.older(current: "a", history: ["new", "a", "b", "c"]) == "b", "no repeat of a")
+    #expect(c.newer(current: "b", history: ["new", "a", "b", "c"]) == "a")
+    #expect(c.newer(current: "a", history: ["new", "a", "b", "c"]) == "new")
+    #expect(c.newer(current: "new", history: ["new", "a", "b", "c"]) == "draft")
+
+    // The recalled task ran again and moved to the front.
+    var e = TaskHistoryCursor()
+    #expect(e.older(current: "", history: ["a", "b", "c"]) == "a")
+    #expect(e.older(current: "a", history: ["a", "b", "c"]) == "b")
+    #expect(e.older(current: "b", history: ["b", "a", "c"]) == "a", "from where b is now")
+    #expect(e.newer(current: "a", history: ["b", "a", "c"]) == "b")
+
+    // The recalled task fell off the list: start again from the newest.
+    var f = TaskHistoryCursor()
+    #expect(f.older(current: "", history: ["x", "y"]) == "x")
+    #expect(f.older(current: "x", history: ["p", "q"]) == "p")
+    #expect(f.newer(current: "p", history: ["p", "q"]) == "")
 }

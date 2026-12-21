@@ -97,10 +97,11 @@ One `AgentLoop` actor per task. Each turn:
    the turn short.
 5. `wait-change` waits for the screen to change and settle (120 ms quiet) instead
    of sleeping.
-6. Keys and typing run only where the model saw or put the keyboard focus (the focus at
-   the turn's frame, or where its own clicks put it), and nothing more is typed in a
-   turn after Return; otherwise the rest of the turn is dropped and the next turn looks
-   first (docs/agent-loop.md, "See before you type").
+6. Keys and typing run only where the one expected focus is (the focus at the turn's
+   frame, or where the agent's own click put it once the focus arrived there), read right
+   before each chord or piece; a shortcut that may open a panel, a window or an app, and
+   Return (except as a line break in a document), leaves no expected focus, so typing then
+   waits for the next turn's frame (docs/agent-loop.md, "See before you type").
 7. After the turn, if input ran, wait briefly (600 ms) for a change and then for it
    to settle (1.5 s total cap); the next turn starts as soon as the screen is quiet.
 
@@ -206,16 +207,24 @@ time, with only six runs per mode; the 2.29x above is the simulated figure.
 - **Confirms** typing text that looks like a credential (API key shapes, private
   keys, JWTs, `password: …`, mixed-class password-like tokens).
 - **Confirms** a send: Return (alone or with Command, Control or Option; Shift+Return is
-  a new line), or typed text with a line break, while keyboard focus is in a text field
-  or text area (or an element whose role is not known) of a messaging or mail app:
-  Slack, Messages, Mail, Outlook, Teams, Discord, WhatsApp, Telegram, Signal, Zoom,
-  Messenger, Spark, Superhuman, and the Claude and ChatGPT desktop apps
-  (`defaultMessagingApps`, bundle id to name). In a browser (Safari, Chrome, Firefox,
-  Edge, Brave, Arc, Opera, Vivaldi) only when the field's title or description says
-  message, chat, compose, reply or comment. The prompt says "This would send what is
-  typed in Slack." The lists are data (`messagingApps`, `webMessagingApps`,
-  `webMessagingWords`), so the user's own additions can join them. With `--on-confirm
-  deny` such a Return is refused.
+  a new line), or typed text with a Return in it (a line terminator, or U+0003), while
+  keyboard focus is on an element that takes text (any role but buttons, rows, links and
+  the like; an unknown role counts) of a messaging or mail app: Slack, Messages, Mail,
+  Outlook, Teams (both generations), Discord, WhatsApp, Telegram, Signal, Zoom, Messenger,
+  Spark, Superhuman, and the Claude and ChatGPT desktop apps (`defaultMessagingApps`). In
+  a browser (Safari, Chrome, Firefox, Edge, Brave, Arc, Opera, Vivaldi): Command+Return (or
+  Control, Option) in any element that takes text; plain Return in a multi-line one whose
+  title, description, placeholder or window title says message, chat, reply, comment,
+  post, tweet, send, compose, write or say, or names a listed messaging or mail product.
+  Listed ids match as app families (`AppFamily`): an id also covers ids that start with it
+  and a dot (`com.google.Chrome.canary`, a browser's web apps `com.google.Chrome.app.<id>`)
+  or a build suffix (`com.hnc.DiscordPTB`, `...Canary`, `...Beta`, `...Dev`, `...Nightly`,
+  `org.mozilla.firefoxdeveloperedition`, `com.apple.SafariTechnologyPreview`). The policy
+  uses the focused element's own app when the loop read it (`FocusFacts`: a panel may belong
+  to another app than the one in front). The prompt says "This would send what is typed in
+  Slack." The lists are data (`messagingApps`, `webMessagingApps`, `webMessagingWords`,
+  `terminalApps`: Terminal, iTerm2, Warp, Ghostty, kitty, Alacritty, WezTerm), so the
+  user's own additions can join them. With `--on-confirm deny` such a Return is refused.
 - `release` is always allowed.
 
 Streamed typing is reviewed per line: the first fragment that needs confirmation

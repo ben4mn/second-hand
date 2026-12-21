@@ -101,33 +101,10 @@ struct CommandBarView: View {
                 .buttonStyle(.plain)
                 .help("Change the model setup. \(model.screenLine).")
                 .popover(isPresented: $showPresets, arrowEdge: .bottom) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(model.presetOptions.filter(\.runnable)) { p in
-                            Button {
-                                model.update { $0.selectPreset(p.id) }
-                                showPresets = false
-                            } label: {
-                                HStack {
-                                    Image(systemName: "checkmark").opacity(p.id == model.settings.presetID ? 1 : 0)
-                                    Text(p.name)
-                                    Spacer(minLength: 16)
-                                    GradeBadge(grade: p.grade, untested: p.untested)
-                                }
-                                .padding(.horizontal, 8).padding(.vertical, 5)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        Divider().padding(.vertical, 4)
-                        Button("Setup Settings…") {
-                            showPresets = false
-                            onOpenSettings()
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.horizontal, 8).padding(.bottom, 4)
-                    }
-                    .padding(8)
-                    .frame(width: 240)
+                    PresetMenu(model: model, onPick: { showPresets = false }, onOpenSettings: {
+                        showPresets = false
+                        onOpenSettings()
+                    })
                 }
 
                 if let line = voiceLine {
@@ -141,8 +118,9 @@ struct CommandBarView: View {
                     Label(hint, systemImage: banner.style == .blocked || !model.missingKeys.isEmpty ? "xmark.octagon" : "exclamationmark.triangle")
                         .font(.caption)
                         .foregroundStyle(banner.style == .blocked || !model.missingKeys.isEmpty ? Color.red : Color.orange)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .help(hint)
                 }
                 Spacer(minLength: 4)
                 if banner.allowsRunAnyway {
@@ -227,6 +205,49 @@ struct CommandBarView: View {
     }
 }
 
+/// The setup chip's popover: the presets in their own scroll area (any number fits),
+/// and "Setup Settings…" pinned below them.
+struct PresetMenu: View {
+    let model: AppModel
+    var onPick: () -> Void
+    var onOpenSettings: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(model.presetOptions.filter(\.runnable)) { p in
+                        Button {
+                            model.update { $0.selectPreset(p.id) }
+                            onPick()
+                        } label: {
+                            HStack {
+                                Image(systemName: "checkmark").opacity(p.id == model.selectedPresetID ? 1 : 0)
+                                Text(p.name)
+                                    .lineLimit(2)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 16)
+                                GradeBadge(grade: p.grade, untested: p.untested)
+                            }
+                            .padding(.horizontal, 8).padding(.vertical, 5)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .frame(maxHeight: 320)
+            .fixedSize(horizontal: false, vertical: true)
+            Divider().padding(.vertical, 4)
+            Button("Setup Settings…", action: onOpenSettings)
+                .buttonStyle(.plain)
+                .padding(.horizontal, 8).padding(.bottom, 4)
+        }
+        .padding(8)
+        .frame(width: 260)
+    }
+}
+
 /// One earlier task under the field: its outcome, the task, how long it took and when.
 /// Clicking it puts the task back in the field.
 private struct RecentRunRow: View {
@@ -241,8 +262,9 @@ private struct RecentRunRow: View {
                     .foregroundStyle(tint)
                     .frame(width: 18)
                 Text(run.task)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.leading)
                 Spacer(minLength: 12)
                 Text(run.detail())
                     .font(.caption.monospacedDigit())
@@ -256,7 +278,7 @@ private struct RecentRunRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help(run.summary)
+        .help("\(run.task)\n\(run.summary)")
         .accessibilityLabel("\(run.task). \(run.summary)")
     }
 

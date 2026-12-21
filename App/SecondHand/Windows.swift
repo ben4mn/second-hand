@@ -39,6 +39,29 @@ final class FloatingPanel: NSPanel {
     }
 }
 
+extension FloatingPanel {
+    /// The command bar's panel with its view, sized to it (also used by `--render-screens`).
+    static func commandBar(_ view: CommandBarView) -> FloatingPanel {
+        let p = FloatingPanel(focusable: true)
+        let host = NSHostingView(rootView: view)
+        host.sizingOptions = [.intrinsicContentSize] // the panel follows the view's size from here on
+        p.contentView = host
+        p.setContentSize(host.fittingSize) // measured once, when the panel is made
+        return p
+    }
+
+    /// The HUD pill's panel with its view (also used by `--render-screens`).
+    static func hud(_ view: HUDView) -> FloatingPanel {
+        let p = FloatingPanel(focusable: true)
+        p.level = .statusBar
+        p.isMovableByWindowBackground = true
+        let host = NSHostingView(rootView: view)
+        host.sizingOptions = [.intrinsicContentSize]
+        p.contentView = host
+        return p
+    }
+}
+
 /// The command bar: "What should I do?", the setup chip, Run.
 @MainActor
 final class CommandBarController {
@@ -84,8 +107,6 @@ final class CommandBarController {
     }
 
     private func makePanel() -> FloatingPanel {
-        let p = FloatingPanel(focusable: true)
-        p.onCancel = { [weak self] in self?.hide() }
         let view = CommandBarView(model: model, onRun: { [weak self] task in self?.run(task) },
                                   onClose: { [weak self] in self?.hide() },
                                   onOpenSettings: { [weak self] in
@@ -98,10 +119,8 @@ final class CommandBarController {
                                       self.hide()
                                       WindowManager.shared.showPermissions(model: self.model)
                                   })
-        let host = NSHostingView(rootView: view)
-        host.sizingOptions = [.intrinsicContentSize] // the panel follows the view's size from here on
-        p.contentView = host
-        p.setContentSize(host.fittingSize) // measured once, when the panel is made
+        let p = FloatingPanel.commandBar(view)
+        p.onCancel = { [weak self] in self?.hide() }
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: NSWindow.didResizeNotification, object: p, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.keepTop() }
@@ -221,12 +240,7 @@ final class HUDController {
 
     private func show() {
         if panel == nil {
-            let p = FloatingPanel(focusable: true)
-            p.level = .statusBar
-            p.isMovableByWindowBackground = true
-            let host = NSHostingView(rootView: HUDView(model: model))
-            host.sizingOptions = [.intrinsicContentSize]
-            p.contentView = host
+            let p = FloatingPanel.hud(HUDView(model: model))
             observer = NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: p, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.pinTop() }
             }
@@ -291,6 +305,31 @@ final class WindowManager {
         }
     }
 
+    /// Settings opens at this size and can be made smaller down to `settingsMinSize`.
+    static let settingsSize = NSSize(width: 640, height: 640)
+    static let settingsMinSize = NSSize(width: 560, height: 440)
+
+    /// The window the app shows for `id` (also used by `--render-screens`). A standard
+    /// title bar: content never runs under it. Settings is resizable; onboarding and
+    /// Permissions keep their own size, and their middle scrolls.
+    static func makeWindow<V: View>(id: String, title: String, @ViewBuilder content: () -> V) -> NSWindow {
+        let controller = NSHostingController(rootView: content())
+        let w = NSWindow(contentViewController: controller)
+        w.title = title
+        w.isReleasedWhenClosed = false
+        if id == "settings" {
+            controller.sizingOptions = [.minSize]
+            w.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+            w.contentMinSize = settingsMinSize
+            w.setContentSize(settingsSize)
+        } else {
+            controller.sizingOptions = [.preferredContentSize]
+            w.styleMask = [.titled, .closable, .miniaturizable]
+        }
+        w.center()
+        return w
+    }
+
     func window(_ id: String) -> NSWindow? { windows[id] }
 
     func close(_ id: String) { windows[id]?.close() }
@@ -304,14 +343,7 @@ final class WindowManager {
             NSApp.activate()
             return
         }
-        let controller = NSHostingController(rootView: content())
-        controller.sizingOptions = [.preferredContentSize]
-        let w = NSWindow(contentViewController: controller)
-        w.title = title
-        w.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
-        w.titlebarAppearsTransparent = id == "onboarding"
-        w.isReleasedWhenClosed = false
-        w.center()
+        let w = Self.makeWindow(id: id, title: title, content: content)
         windows[id] = w
         if let visible {
             closeObservers[id] = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { _ in

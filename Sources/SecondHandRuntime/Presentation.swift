@@ -122,6 +122,13 @@ public enum SetupPicker {
         return out
     }
 
+    /// The preset row to show as selected: the saved one, or, when the catalog lacks it,
+    /// the one the app falls back to and really uses. Showing it never writes it: the
+    /// saved id stays, so a user preset comes back once its file loads again.
+    public static func selectedPresetID(_ settings: AppSettings, catalog: ModelCatalog) -> String? {
+        settings.preset(catalog: catalog)?.id
+    }
+
     /// "Same as actor" / "Preset default" text for an unset role.
     public static func fallbackLabel(for role: ModelRole, setup: ModelSetup, catalog: ModelCatalog) -> String {
         let c = setup.choice(for: role)
@@ -290,6 +297,13 @@ public struct HUDState: Hashable, Sendable {
         case .finished: task
         default: currentCommand ?? (task.isEmpty ? "Starting…" : task)
         }
+    }
+
+    /// True when `subtitle` is a command (one monospaced line); false when it is the
+    /// task, which wraps so it is never cut.
+    public var subtitleIsCommand: Bool {
+        if case .finished = mode { return false }
+        return currentCommand != nil
     }
 
     /// The agent's latest `say` line while the run is active (the HUD wraps it to three

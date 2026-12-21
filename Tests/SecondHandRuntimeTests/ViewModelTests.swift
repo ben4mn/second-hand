@@ -319,3 +319,30 @@ func setupCheckerGradesFromMeasurements() async throws {
     let bad = try await checker.run(TestCatalog.fastSetup, actor: mute, config: config)
     #expect(bad.readiness.grade == .F)
 }
+
+// MARK: - Which preset shows as selected
+
+@Test func thePickerShowsTheSavedPresetAndNeverWritesOne() {
+    let cat = TestCatalog.catalog
+    #expect(SetupPicker.selectedPresetID(AppSettings(presetID: "slow"), catalog: cat) == "slow", "the saved preset")
+    // A saved preset the catalog lacks (say, a user preset whose file did not load): the
+    // row shown is the one the app really uses, and the saved id is left alone.
+    let missing = AppSettings(presetID: "omg-fast")
+    #expect(SetupPicker.selectedPresetID(missing, catalog: cat) == "fast")
+    #expect(missing.presetID == "omg-fast")
+    let withUserPreset = cat.merging(ModelCatalog(presets: [
+        CatalogPreset(id: "omg-fast", name: "Mine", summary: "", setup: ModelSetup(actor: TestCatalog.fast)),
+    ]))
+    #expect(SetupPicker.selectedPresetID(missing, catalog: withUserPreset) == "omg-fast")
+}
+
+@Test func thePresetListKeepsEveryEntry() {
+    var presets = TestCatalog.catalog.presets
+    for i in 0..<30 {
+        presets.append(CatalogPreset(id: "extra-\(i)", name: "Extra \(i)", summary: String(repeating: "word ", count: i),
+                                     setup: ModelSetup(actor: TestCatalog.fast)))
+    }
+    let options = SetupPicker.presets(ModelCatalog(models: TestCatalog.catalog.models, presets: presets))
+    #expect(options.count == 34)
+    #expect(options.filter(\.runnable).count == 33)
+}

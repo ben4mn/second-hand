@@ -3,7 +3,7 @@ import SecondHandCore
 import SecondHandRuntime
 import SwiftUI
 
-@main
+/// The menu bar app. Started by `Launcher`.
 struct SecondHandApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 

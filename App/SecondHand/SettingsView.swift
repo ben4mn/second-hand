@@ -25,11 +25,16 @@ struct SettingsView: View {
             GeneralPane(model: model)
                 .tabItem { Label("General", systemImage: "gearshape") }
                 .tag(SettingsTab.general)
-            PermissionsView(model: model.permissions)
-                .tabItem { Label("Permissions", systemImage: "lock.shield") }
-                .tag(SettingsTab.permissions)
+            ScrollView {
+                PermissionsView(model: model.permissions)
+                    .frame(maxWidth: .infinity)
+            }
+            .tabItem { Label("Permissions", systemImage: "lock.shield") }
+            .tag(SettingsTab.permissions)
         }
-        .frame(width: 600, height: 620)
+        // The window is resizable down to its minimum; each tab scrolls inside it.
+        .frame(minWidth: WindowManager.settingsMinSize.width, maxWidth: .infinity,
+               minHeight: WindowManager.settingsMinSize.height, maxHeight: .infinity)
     }
 }
 
@@ -42,9 +47,24 @@ struct SetupPane: View {
     var body: some View {
         Form {
             Section {
-                ForEach(model.presetOptions) { p in
-                    PresetRow(option: p, selected: p.id == model.settings.presetID) {
-                        model.update { $0.selectPreset(p.id) }
+                // Its own scroll area: with many presets the sections below stay close,
+                // and the saved preset is scrolled into view.
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 10) {
+                            ForEach(model.presetOptions) { p in
+                                PresetRow(option: p, selected: p.id == model.selectedPresetID) {
+                                    model.update { $0.selectPreset(p.id) }
+                                }
+                                .id(p.id)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .frame(minHeight: 120, maxHeight: 260)
+                    .onAppear {
+                        guard let id = model.selectedPresetID else { return }
+                        DispatchQueue.main.async { proxy.scrollTo(id, anchor: .center) }
                     }
                 }
             } header: {
@@ -60,7 +80,9 @@ struct SetupPane: View {
                 }
                 if model.usesCompatibleProvider {
                     LabeledContent("Server URL") {
-                        TextField("http://localhost:11434/v1", text: $baseURL)
+                        TextField("Server URL", text: $baseURL, prompt: Text(verbatim: RuntimeCatalog.localBaseURL.absoluteString))
+                            .labelsHidden() // in a Form the title would show as a second label
+                            .multilineTextAlignment(.leading)
                             .textFieldStyle(.roundedBorder)
                             .onSubmit { model.update { $0.compatibleBaseURL = baseURL } }
                     }
@@ -110,7 +132,7 @@ struct SetupPane: View {
         switch model.check {
         case .idle:
             if !model.missingKeys.isEmpty {
-                Text("Add a \(model.missingKeys[0].displayName) key to run the check.").font(.caption).foregroundStyle(.secondary)
+                Text("Add the \(model.missingKeys[0].displayName) key in API Keys to run the check.").font(.caption).foregroundStyle(.secondary)
             }
         case .running:
             Text("Checking: 10 test screens…").font(.caption).foregroundStyle(.secondary)
@@ -244,7 +266,8 @@ private struct KeyRow: View {
                 }
             }
             HStack {
-                SecureField(stored ? "Replace key" : "Paste key", text: $text)
+                SecureField("\(provider.displayName) key", text: $text, prompt: Text(stored ? "Replace key" : "Paste key"))
+                    .labelsHidden()
                     .textFieldStyle(.roundedBorder)
                     .onSubmit(save)
                 Button("Save", action: save).disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -390,7 +413,8 @@ struct GeneralPane: View {
                     }
                 }
                 HStack {
-                    TextField("Bundle ID, e.g. com.example.bank", text: $newBundleID)
+                    TextField("Bundle ID", text: $newBundleID, prompt: Text(verbatim: "Bundle ID, e.g. com.example.bank"))
+                        .labelsHidden()
                         .textFieldStyle(.roundedBorder)
                         .onSubmit { add(newBundleID) }
                     Button("Add") { add(newBundleID) }.disabled(newBundleID.trimmingCharacters(in: .whitespaces).isEmpty)

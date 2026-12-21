@@ -259,3 +259,13 @@ import Testing
     #expect(PanelPlacement.commandBar(in: visible, size: CGSize(width: 700, height: 100)) == CGPoint(x: 1650, y: 620))
     #expect(PanelPlacement.hud(in: visible, size: CGSize(width: 520, height: 60)) == CGPoint(x: 1740, y: 930))
 }
+
+@Test func theSubtitleSaysWhetherItIsACommandOrTheTask() {
+    var h = HUDState(task: "rename the photos")
+    #expect(!h.subtitleIsCommand, "the task: wraps in the regular font")
+    h.apply(.command(ParsedCommand(seq: 1, frame: FrameID(1), sourceLine: "click 1,1",
+                                   command: .click(at: ActionPoint(1, 1), button: .left, count: 1))))
+    #expect(h.subtitleIsCommand, "a command: one monospaced line")
+    h.apply(.finished(.stopped))
+    #expect(!h.subtitleIsCommand)
+}

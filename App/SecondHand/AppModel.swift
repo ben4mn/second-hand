@@ -35,7 +35,7 @@ final class AppModel {
     private(set) var check: CheckStatus = .idle
     /// "Run anyway" for a grade F setup; reset after each run.
     var runAnyway = false
-    let permissions = PermissionsModel()
+    let permissions: PermissionsModel
     /// The command bar's text. Voice fills it while the user talks.
     var commandText = ""
     /// The microphone and the live caption (command bar).
@@ -82,26 +82,62 @@ final class AppModel {
     /// Called when the HUD's mode changes (the pill decides whether it takes the mouse).
     @ObservationIgnored var onHUDModeChange: ((HUDState.Mode) -> Void)?
 
-    init(store: any SettingsStore = UserDefaultsSettingsStore()) {
+    /// Fixed state for `--render-screens`: the model then touches no Keychain, starts no
+    /// voice and makes no permission calls.
+    struct Preview {
+        var catalog: ModelCatalog
+        var storedKeys: Set<ProviderKind> = []
+        var voiceAvailability: VoiceAvailability? = .ready
+        var permissions: [PermissionKind: PermissionState]
+    }
+
+    /// True in `--render-screens` mode.
+    @ObservationIgnored let isPreview: Bool
+
+    init(store: any SettingsStore = UserDefaultsSettingsStore(), preview: Preview? = nil) {
         self.store = store
+        isPreview = preview != nil
         let loaded = store.load()
         settings = loaded
         var loadError: String?
         let catalog: ModelCatalog
-        do {
-            catalog = try RuntimeCatalog.load()
-        } catch {
-            loadError = "Your model catalog file could not be read (\(error.localizedDescription)); using the built-in catalog."
-            catalog = RuntimeCatalog.withExtras((try? ModelCatalog.bundled()) ?? ModelCatalog())
+        if let preview {
+            catalog = preview.catalog
+        } else {
+            do {
+                catalog = try RuntimeCatalog.load()
+            } catch {
+                loadError = "Your model catalog file could not be read (\(error.localizedDescription)); using the built-in catalog."
+                catalog = RuntimeCatalog.withExtras((try? ModelCatalog.bundled()) ?? ModelCatalog())
+            }
         }
         self.catalog = catalog
         catalogError = loadError
         snapshot = SetupSnapshot(settings: loaded, catalog: catalog)
         presetOptions = SetupPicker.presets(catalog)
-        let env = ProcessInfo.processInfo.environment
-        environmentKeys = Set(ProviderKind.allCases.filter { !(env[$0.environmentVariable] ?? "").isEmpty })
-        refreshKeys()
-        setUpVoice()
+        permissions = preview.map { PermissionsModel(fixed: $0.permissions) } ?? PermissionsModel()
+        if let preview {
+            environmentKeys = []
+            storedKeys = preview.storedKeys
+            voiceAvailability = preview.voiceAvailability
+            updateMissingKeys()
+        } else {
+            let env = ProcessInfo.processInfo.environment
+            environmentKeys = Set(ProviderKind.allCases.filter { !(env[$0.environmentVariable] ?? "").isEmpty })
+            refreshKeys()
+            setUpVoice()
+        }
+    }
+
+    /// Sets what a screen shows, for `--render-screens` only.
+    func loadPreview(hud: HUDState = HUDState(), recent: RecentRuns = RecentRuns(), commandText: String = "",
+                     hotkeyAvailable: Bool = true, allowArmed: Bool = true) {
+        guard isPreview else { return }
+        self.hud = hud
+        self.recent = recent
+        self.commandText = commandText
+        self.hotkeyAvailable = hotkeyAvailable
+        self.allowArmed = allowArmed
     }
 
     // MARK: Settings
@@ -142,6 +178,8 @@ final class AppModel {
     var providersNeedingKeys: [ProviderKind] { snapshot.providersNeedingKeys }
     var usesCompatibleProvider: Bool { snapshot.usesCompatibleProvider }
     var setupName: String { snapshot.name }
+    /// The preset row shown as selected (the saved one, or the one really used).
+    var selectedPresetID: String? { snapshot.preset?.id }
     /// "Screen is sent to Anthropic while a task runs" or "Screen stays on this Mac".
     var screenLine: String { snapshot.screenLine }
 
@@ -153,6 +191,7 @@ final class AppModel {
     // MARK: Keys (Keychain only)
 
     func refreshKeys() {
+        guard !isPreview else { return }
         var s: Set<ProviderKind> = []
         for p in ProviderKind.allCases where ((try? keychain.get(account: p.keychainAccount)) ?? nil)?.isEmpty == false {
             s.insert(p)
@@ -171,7 +210,7 @@ final class AppModel {
     @discardableResult
     func saveKey(_ key: String, for p: ProviderKind) -> Bool {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
+        guard !trimmed.isEmpty, !isPreview else { return false }
         do {
             try keychain.set(trimmed, account: p.keychainAccount)
             refreshKeys()
@@ -183,6 +222,7 @@ final class AppModel {
     }
 
     func removeKey(for p: ProviderKind) {
+        guard !isPreview else { return }
         try? keychain.delete(account: p.keychainAccount)
         refreshKeys()
     }

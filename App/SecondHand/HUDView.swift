@@ -71,11 +71,21 @@ struct HUDView: View {
                 Text(hud.title)
                     .font(.callout.weight(.semibold))
                     .lineLimit(1)
-                Text(hud.subtitle)
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                if hud.subtitleIsCommand {
+                    Text(hud.subtitle)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                } else {
+                    // The task: it wraps, so its meaning is never cut.
+                    Text(hud.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .help(hud.subtitle)
+                }
             }
             Spacer(minLength: 8)
             TimelineView(.periodic(from: .now, by: 1)) { ctx in

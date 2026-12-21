@@ -85,7 +85,11 @@ final class PermissionsModel {
     @ObservationIgnored private var liveViewers: Set<String> = []
     @ObservationIgnored private var activeObserver: NSObjectProtocol?
 
+    /// Fixed states (`--render-screens`): no system calls, no polling, no observers.
+    @ObservationIgnored private let fixed: Bool
+
     init() {
+        fixed = false
         refresh()
         activeObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification,
                                                                 object: nil, queue: .main) { [weak self] _ in
@@ -93,8 +97,14 @@ final class PermissionsModel {
         }
     }
 
+    init(fixed states: [PermissionKind: PermissionState]) {
+        fixed = true
+        self.states = states
+    }
+
     /// A window that shows permission state live opened (`on`) or closed.
     func setLive(_ on: Bool, for viewer: String) {
+        guard !fixed else { return }
         if on { liveViewers.insert(viewer) } else { liveViewers.remove(viewer) }
         if liveViewers.isEmpty {
             timer?.invalidate()
@@ -123,6 +133,7 @@ final class PermissionsModel {
     }
 
     func refresh() {
+        guard !fixed else { return }
         var next: [PermissionKind: PermissionState] = [:]
         next[.screenRecording] = CGPreflightScreenCaptureAccess() ? .granted : .denied
         // Hands need both (`SystemHandsPermissions`); macOS lists posting events under Accessibility.
@@ -137,6 +148,7 @@ final class PermissionsModel {
     }
 
     func request(_ kind: PermissionKind) {
+        guard !fixed else { return }
         Log.app.info("Requesting permission: \(kind.rawValue, privacy: .public)")
         switch kind {
         case .screenRecording:
@@ -160,6 +172,7 @@ final class PermissionsModel {
     }
 
     func openSettings(_ kind: PermissionKind) {
+        guard !fixed else { return }
         NSWorkspace.shared.open(kind.settingsURL)
     }
 }

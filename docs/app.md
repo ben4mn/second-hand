@@ -198,7 +198,8 @@ task, with Copy details and Try again; a refused or missing saved key adds "Open
 the main button, at the API Keys tab. A key from a command that was refused names the tool
 ("The server refused the key from my-gateway-cli. Sign in with it again, then try again.");
 Try again stays the main button there, with Open Settings beside it, at the Setup tab. A
-run paused on that refusal ends instead (Resume would send the same key again). A key
+run paused on that refusal ends instead (Resume would send the same key again), and so
+does a run paused on a refused saved key, with Open Settings and Try again. A key
 command that failed shows its own words ("The command failed. It said: ..."), never read as
 a model problem; Second Hand's own failures before the task starts (input, screen capture)
 are shown as they are too. Any other result hides after 15 s, and the count stops while
@@ -243,7 +244,9 @@ each tab scrolls.
   such. The OpenAI-compatible row names its server ("Key for gateway.example.com") and
   lists keys saved for other servers, with Remove; "Key comes from a command" takes the
   paste field's place while a key command is active for the setup's server, with a button
-  to the Setup tab. The footnote: "Saved keys are stored only in your macOS Keychain. Each
+  to the Setup tab. A key an earlier version saved for every server, while no address of
+  the person's own ties it to one, gets a row of its own: pick its server, or remove it.
+  The footnote: "Saved keys are stored only in your macOS Keychain. Each
   is sent only to its provider; an OpenAI-compatible key only to the server it was saved
   for." (and "A key from a command is kept in memory only." while one is active).
 - **General**: the shortcut recorder (with a notice when another app owns it); Voice
@@ -303,6 +306,11 @@ only: a user setup "My Gateway Fast" on `https://gateway.example.com/v1`.
 
 `--ui-snapshot <dir>` opens the real command bar and Settings, writes PNGs and quits (for
 docs; never starts a task).
+
+A missing key's message in the app names Settings only ("No API key for Anthropic. Add
+one in Settings."): the app does not read keys it binds from the environment. The CLI's
+also names the variable. The app's Info.plist allows plain http to this Mac and the local
+network (`NSAllowsLocalNetworking`), for local models, and nothing wider.
 
 `--keychain-service <name>` (Debug builds only; a Release build has no such argument)
 keeps the app's keys under that Keychain service instead of
@@ -379,10 +387,11 @@ secondhand permissions
   OpenAI-compatible provider at Ollama, LM Studio, vLLM or OpenRouter; without them a
   preset's own `baseURL` is used, then `http://localhost:11434/v1`. An address that is
   not valid ends the run with exit 64. The CLI has no key commands: pass a short-lived key
-  in `SH_OPENAI_COMPAT_API_KEY` (docs/model-setups.md, "Gateways with short-lived keys"). A
-  Keychain key goes only to the server it was saved for, and a run that sends that key
-  says so on stderr first, with `--quiet` too: "Sending the OpenAI-compatible key to
-  gateway.example.com."
+  in `SH_OPENAI_COMPAT_API_KEY` with `--base-url` naming its server (docs/model-setups.md,
+  "Gateways with short-lived keys"); that key never follows a setup's own `baseURL` to
+  another server, and such a run stops first (exit 64). A Keychain key goes only to the
+  server it was saved for, and a run that sends that key says so on stderr first, with
+  `--quiet` too: "Sending the OpenAI-compatible key to gateway.example.com."
 - The binary loads the catalog from the `SecondHand_SecondHandProtocol.bundle`
   next to it: copy both when installing elsewhere (for example into the VM).
 - With the overlay on it runs an `NSApplication` loop (accessory policy, no Dock

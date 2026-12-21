@@ -24,15 +24,20 @@
 	<string>public.app-category.productivity</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright 2026 Ben Foreman. Apache-2.0.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Second Hand listens to your voice so you can talk to the agent while it works.</string>
 	<key>NSScreenCaptureUsageDescription</key>
 	<string>Second Hand watches the screen so the agent can see what it is doing.</string>
-	<key>SHBuildMarker</key>
-	<string>test build 1</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Second Hand turns your speech into text on this Mac so you can talk to the agent.</string>
+	<key>SHBuildMarker</key>
+	<string>test build 1</string>
 </dict>
 </plist>

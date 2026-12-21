@@ -21,6 +21,9 @@ public struct LiveConfiguration: Sendable {
     public var auditLocation: URL?
     public var showOverlay: Bool
     public var capture: CaptureConfiguration
+    /// What a missing key's message tells the person to do: the app has Settings only;
+    /// the CLI also names the environment variable.
+    public var missingKeyAdvice: MissingKeyAdvice = .app
 
     public init(catalog: ModelCatalog, keys: any APIKeyResolver = KeychainKeyResolver(), compatibleBaseURL: URL? = nil,
                 cursorSpeed: MoveSpeed = .fast, blockedBundleIDs: Set<String> = [], auditLocation: URL? = nil,
@@ -70,7 +73,7 @@ public struct LiveEnvironment: SessionEnvironment {
     public func makeComponents(for setup: ModelSetup) async throws -> SessionComponents {
         let cfg = configuration
         let factory = cfg.sessionFactory
-        try Self.checkKeys(setup, factory: factory)
+        try Self.checkKeys(setup, factory: factory, advice: cfg.missingKeyAdvice)
         let sessions = try Self.roleSessions(for: setup, factory: factory)
 
         let policy = cfg.safetyPolicy
@@ -139,7 +142,7 @@ public struct LiveEnvironment: SessionEnvironment {
 
     /// Fails early, before touching input or the screen, if a provider has no key, or if
     /// the OpenAI-compatible server is elsewhere and plain http (no key goes there).
-    public static func checkKeys(_ setup: ModelSetup, factory: ProviderSessionFactory) throws {
+    public static func checkKeys(_ setup: ModelSetup, factory: ProviderSessionFactory, advice: MissingKeyAdvice = .app) throws {
         var providers: [ProviderKind] = []
         for c in setup.distinctChoices where !providers.contains(c.provider) { providers.append(c.provider) }
         for p in providers {
@@ -150,8 +153,23 @@ public struct LiveEnvironment: SessionEnvironment {
             if p == .openAICompatible, factory.endpoints.openAICompatible?.requiresKey == false { continue }
             let key = try? factory.keys.apiKey(for: APIKeyReference(keychainAccount: p.keychainAccount))
             if (key ?? "").isEmpty {
-                throw RuntimeError("No API key for \(p.displayName). Add one in Settings, or set \(p.environmentVariable).")
+                throw RuntimeError(advice.missingKey(p))
             }
+        }
+    }
+}
+
+/// What a missing key's message says to do.
+public enum MissingKeyAdvice: Hashable, Sendable {
+    /// The app ignores the environment for keys it binds: Settings only.
+    case app
+    /// The CLI reads the environment too.
+    case cli
+
+    public func missingKey(_ p: ProviderKind) -> String {
+        switch self {
+        case .app: "No API key for \(p.displayName). Add one in Settings."
+        case .cli: "No API key for \(p.displayName). Add one in Settings, or set \(p.environmentVariable)."
         }
     }
 }

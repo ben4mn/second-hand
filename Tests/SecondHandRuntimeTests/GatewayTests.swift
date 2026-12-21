@@ -354,7 +354,8 @@ func theRealRunnerTrimsOutputAndStopsACommandThatHangs() throws {
     #expect(SecretRedaction.hide("session \(hex) invalid") == "session [hidden] invalid")
     #expect(SecretRedaction.hide("key: \(fakeKey)abcdefghij rejected") == "key: [hidden] rejected", "base64url run of 20 or more")
     #expect(SecretRedaction.hide("error: not signed in") == "error: not signed in", "plain words stay")
-    #expect(SecretRedaction.hide("short abc123def456") == "short abc123def456", "under 20 characters stays")
+    #expect(SecretRedaction.hide("short abc123def456") == "short [hidden]", "digits mixed with letters: hidden")
+    #expect(SecretRedaction.hide("build gw2 failed") == "build gw2 failed", "a short name stays")
 
     // Through the key extraction: the shown stderr never holds the token, even when cut at 200.
     let padding = String(repeating: "x ", count: 95)

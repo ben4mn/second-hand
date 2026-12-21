@@ -272,6 +272,39 @@ struct KeysPane: View {
     }
 }
 
+/// The one key an earlier version saved for every server, tied to none: the person picks
+/// its server (the same rules as any address) or removes it. Until then it is sent nowhere.
+private struct OldKeyRow: View {
+    let model: AppModel
+    @State private var address = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label(ServerKeyText.oldKeyRow, systemImage: "key")
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                TextField("Server address", text: $address, prompt: Text(verbatim: "https://gateway.example.com/v1"))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit(move)
+                HStack(spacing: 8) {
+                    Button("Remove", role: .destructive) { model.removeOldKey() }
+                    Button("Use for this server", action: move)
+                        .disabled(address.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                .fixedSize()
+            }
+            if let problem = model.oldKeyMoveProblem {
+                NoticeLabel(text: problem, symbol: "xmark.octagon.fill", tint: .failure)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func move() { model.moveOldKey(to: address) }
+}
+
 private struct KeyRow: View {
     let model: AppModel
     let provider: ProviderKind
@@ -349,26 +382,31 @@ private struct KeyRow: View {
                 }
                 .frame(width: 18)
             }
-            if let server, !stored, let note = CompatibleKeyField.noKeyNote(server) {
+            if let problem = model.keySaveProblem(for: provider) {
+                NoticeLabel(text: problem, symbol: "xmark.octagon.fill", tint: .failure)
+            } else if let server, !stored, let note = CompatibleKeyField.noKeyNote(server) {
                 Text(note).font(.caption).foregroundStyle(.secondary)
             }
             }
             if provider == .openAICompatible {
                 // Keys for other servers stay theirs: listed, never sent here.
-                ForEach(model.otherSavedServers, id: \.self) { other in
+                ForEach(model.otherSavedAccounts, id: \.self) { other in
                     HStack(alignment: .firstTextBaseline) {
-                        Text("Also saved: a key for \(other.isHTTPS ? other.displayHost : "http://\(other.displayHost)"). It is sent only to that server.")
+                        Text("Also saved: a key for \(other.label). It is sent only to that server.")
                             .font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 8)
                         // In the row's own slot, so Remove sits where it does above (left of Save).
                         HStack(spacing: 8) {
-                            Button("Remove", role: .destructive) { model.removeCompatibleKey(for: other) }
+                            Button("Remove", role: .destructive) { model.removeSavedAccount(other) }
                             Button("Save") {}.hidden().accessibilityHidden(true)
                         }
                         .frame(width: 150, alignment: .trailing)
                         Color.clear.frame(width: 18)
                     }
+                }
+                if model.oldKeyNeedsServer {
+                    OldKeyRow(model: model)
                 }
             }
         }

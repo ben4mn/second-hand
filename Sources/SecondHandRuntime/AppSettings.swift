@@ -126,15 +126,11 @@ public struct AppSettings: Codable, Hashable, Sendable {
         keyCommands = Self.boundKeyCommands((try? c.decodeIfPresent([String: String].self, forKey: .keyCommands)) ?? d.keyCommands)
     }
 
-    /// Commands saved by a host alone (before the scheme was part of the binding) were
-    /// only ever run over https: they keep that server. Anything else unreadable is dropped.
+    /// Only commands saved for a server (scheme, host and port) with this build's Save are
+    /// kept. One saved by a host alone (an earlier test build saved on every keystroke) is
+    /// dropped, so nothing runs that the person did not Save here.
     static func boundKeyCommands(_ saved: [String: String]) -> [String: String] {
-        var out: [String: String] = [:]
-        for (k, v) in saved {
-            guard let b = ServerBinding(string: k) ?? ServerBinding.legacy(hostKey: k) else { continue }
-            if out[b.description] == nil || ServerBinding(string: k) != nil { out[b.description] = v }
-        }
-        return out
+        saved.filter { ServerBinding(string: $0.key) != nil }
     }
 
     // MARK: Setup

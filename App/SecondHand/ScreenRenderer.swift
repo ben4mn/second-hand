@@ -198,6 +198,9 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
         add("settings-keys-other-server", "Settings", "API Keys, no key for this setup's server yet; another server has one (not used here)") {
             Self.settings(Fixtures.gatewayModel(keys: [], otherServers: [Fixtures.otherServer]), tab: .keys)
         }
+        add("settings-keys-old-key", "Settings", "API Keys, an earlier version's key tied to no server: pick its server or remove it") {
+            Self.settings(Fixtures.model(settings: Fixtures.settings(preset: "anthropic-fast"), keys: [], oldUnboundKey: true), tab: .keys)
+        }
         add("settings-setup-other-server", "Settings", "Setup, no key for this setup's server yet; another server has one (not used here)") {
             Self.settings(Fixtures.gatewayModel(keys: [], otherServers: [Fixtures.otherServer]), tab: .setup, height: 980)
         }
@@ -517,13 +520,13 @@ private enum Fixtures {
     }
 
     static func model(catalog: ModelCatalog = catalog(shown: 7), settings: AppSettings = settings(),
-                      keys: Set<ProviderKind> = [.anthropic], otherServers: Set<ServerBinding> = [],
+                      keys: Set<ProviderKind> = [.anthropic], otherServers: Set<ServerBinding> = [], oldUnboundKey: Bool = false,
                       voice: VoiceAvailability? = .ready, permissions: PermissionCenter? = nil) -> AppModel {
         let center = permissions
             ?? PermissionCenter(system: FixedPermissionSystem(usable: Set(AppPermission.allCases)), asked: NoAskedStore(), autoPoll: false)
         return AppModel(store: MemorySettingsStore(settings),
                         preview: AppModel.Preview(catalog: catalog, storedKeys: keys, otherSavedServers: otherServers,
-                                                  voiceAvailability: voice, permissions: center))
+                                                  oldUnboundKey: oldUnboundKey, voiceAvailability: voice, permissions: center))
     }
 
     static func commandBar(_ model: AppModel) -> CommandBarView {

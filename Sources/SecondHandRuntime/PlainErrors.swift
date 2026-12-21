@@ -139,9 +139,9 @@ public enum KeyRefusalSignal {
         /// The refused key was the OpenAI-compatible one from this command: the result
         /// names its tool.
         public var keyCommand: String?
-        /// The run is paused on that refusal: it ends instead. Its sessions still hold the
-        /// refused key, so Resume would fail again; Try again starts a new task, which
-        /// runs the command again.
+        /// The run is paused on a refused key, from a command or saved: it ends instead.
+        /// Its sessions still hold the refused key, so Resume would fail again; Try again
+        /// starts a new task, which reads the key (or runs the command) again.
         public var endRun: Bool
     }
 
@@ -161,7 +161,7 @@ public enum KeyRefusalSignal {
         guard ProviderProblem(message: message) == .keyRefused else { return nil }
         let fromCommand = keyCommand != nil && KeyRefusal.provider(message: message, setup: setup) == .openAICompatible
         if case .warning = event { return Action(clearCommandKey: true, keyCommand: nil, endRun: false) } // the run goes on
-        return Action(clearCommandKey: true, keyCommand: fromCommand ? keyCommand : nil, endRun: fromCommand && paused)
+        return Action(clearCommandKey: true, keyCommand: fromCommand ? keyCommand : nil, endRun: paused)
     }
 }
 

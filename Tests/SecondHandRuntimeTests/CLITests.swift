@@ -130,7 +130,7 @@ final class Lines: @unchecked Sendable {
 }
 
 private func runner(_ log: Lines, _ out: Lines, env: [String: String] = [:]) -> CLIRunner {
-    CLIRunner(catalog: TestCatalog.catalog, environment: env, savedKeys: StaticKeyResolver([:]), log: { log.add($0) }, print: { out.add($0) })
+    CLIRunner(catalog: TestCatalog.catalog, environment: env, store: MemorySecretStore(), log: { log.add($0) }, print: { out.add($0) })
 }
 
 @Test(.timeLimit(.minutes(3)))

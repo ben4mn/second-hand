@@ -153,6 +153,8 @@ final class AppModel {
         var storedKeys: Set<ProviderKind> = []
         /// Other servers with an OpenAI-compatible key saved.
         var otherSavedServers: Set<ServerBinding> = []
+        /// The one key an earlier version saved for every server is still there.
+        var oldUnboundKey = false
         var voiceAvailability: VoiceAvailability? = .ready
         var permissions: PermissionCenter
     }
@@ -193,7 +195,8 @@ final class AppModel {
             keyEnvironment = [:]
             var servers = preview.otherSavedServers
             if preview.storedKeys.contains(.openAICompatible), let b = snapshot.keyServer?.binding { servers.insert(b) }
-            keyIndex = SavedKeyIndex(providers: preview.storedKeys.subtracting([.openAICompatible]), servers: servers)
+            keyIndex = SavedKeyIndex(providers: preview.storedKeys.subtracting([.openAICompatible]), servers: servers,
+                                     hasOldCompatibleKey: preview.oldUnboundKey)
             voiceAvailability = preview.voiceAvailability
             updateStoredKeys()
         } else {
@@ -376,10 +379,43 @@ final class AppModel {
 
     func hasEnvironmentKey(_ p: ProviderKind) -> Bool { environmentKeys.contains(p) }
 
-    /// The server the one old OpenAI-compatible key belongs to: the address in Settings.
-    private var oldKeyServer: ServerBinding? {
-        guard case .success(let a) = ServerAddress.parse(settings.compatibleBaseURL, source: .settings) else { return nil }
-        return a.binding
+    /// The server the one old OpenAI-compatible key belongs to: the address in Settings,
+    /// when the person set one other than the built-in default (`CompatibleKeyMigration`).
+    private var oldKeyServer: ServerBinding? { CompatibleKeyMigration.target(settingsAddress: settings.compatibleBaseURL) }
+
+    /// The old key is tied to no server: the API Keys tab asks which one, or removes it.
+    var oldKeyNeedsServer: Bool { keyIndex.hasOldCompatibleKey && oldKeyServer == nil }
+    /// Why the server chosen for the old key cannot take it.
+    private(set) var oldKeyMoveProblem: String?
+
+    /// Moves the old key to the server the person chose (off the main thread: reading it
+    /// may make macOS ask, since an older build saved it).
+    func moveOldKey(to address: String) {
+        guard !isPreview else { return }
+        let store = keychain
+        Task { [weak self] in
+            let result = await Task.detached(priority: .userInitiated) { CompatibleKeyMigration.move(store: store, to: address) }.value
+            guard let self else { return }
+            switch result {
+            case .success: self.oldKeyMoveProblem = nil
+            case .failure(let e): self.oldKeyMoveProblem = e.message
+            }
+            self.refreshKeys()
+        }
+    }
+
+    /// Removes the old key without reading it.
+    func removeOldKey() {
+        guard !isPreview else { return }
+        oldKeyMoveProblem = nil
+        changeKeys { try $0.delete(account: CompatibleKeyMigration.oldAccount) }
+    }
+
+    /// Why a key cannot be saved for `p` here, nil when it can: an address whose host
+    /// cannot be stored and found again (`ServerBinding.roundTrips`).
+    func keySaveProblem(for p: ProviderKind) -> String? {
+        guard p == .openAICompatible, let b = keyServer?.binding, !b.roundTrips else { return nil }
+        return ServerKeyText.cannotHoldKey
     }
 
     /// The servers with an OpenAI-compatible key saved, the old key counted for its
@@ -438,7 +474,7 @@ final class AppModel {
     @discardableResult
     func saveKey(_ key: String, for p: ProviderKind) -> Bool {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isPreview, let account = account(for: p) else { return false }
+        guard !trimmed.isEmpty, !isPreview, keySaveProblem(for: p) == nil, let account = account(for: p) else { return false }
         let replacesOld = p == .openAICompatible && keyIndex.hasOldCompatibleKey && keyServer?.binding == oldKeyServer
         // Shown as saved at once; the names are read again after the write.
         if p == .openAICompatible, let b = keyServer?.binding { keyIndex.servers.insert(b) } else { keyIndex.providers.insert(p) }
@@ -459,20 +495,24 @@ final class AppModel {
         }
     }
 
-    /// Removes the OpenAI-compatible key saved for `server` (the API Keys tab's list of
-    /// other servers).
-    func removeCompatibleKey(for server: ServerBinding) {
+    /// Removes an OpenAI-compatible key saved for another server, by its raw account name
+    /// (the API Keys tab's list), so one whose name cannot be read is removable too.
+    func removeSavedAccount(_ a: SavedCompatibleAccount) {
         guard !isPreview else { return }
-        let removesOld = keyIndex.hasOldCompatibleKey && server == oldKeyServer
+        let removesOld = keyIndex.hasOldCompatibleKey && a.server != nil && a.server == oldKeyServer
         changeKeys { store in
-            try store.delete(account: server.keychainAccount)
+            try store.delete(account: a.account)
             if removesOld { try store.delete(account: CompatibleKeyMigration.oldAccount) }
         }
     }
 
-    /// Servers other than the current one with an OpenAI-compatible key saved.
-    var otherSavedServers: [ServerBinding] {
-        savedCompatibleServers.filter { $0 != keyServer?.binding }.sorted { $0.description < $1.description }
+    /// OpenAI-compatible keys saved for servers other than the current one, by raw name.
+    var otherSavedAccounts: [SavedCompatibleAccount] {
+        var list = keyIndex.compatibleAccounts.filter { $0.server == nil || $0.server != keyServer?.binding }
+        if let b = oldKeyServer, keyIndex.hasOldCompatibleKey, b != keyServer?.binding, !keyIndex.servers.contains(b) {
+            list.append(SavedCompatibleAccount(account: b.keychainAccount)) // the old key, shown at its server
+        }
+        return list.sorted { $0.name < $1.name }
     }
 
     // MARK: Running

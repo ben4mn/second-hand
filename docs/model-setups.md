@@ -313,13 +313,25 @@ server's key, and a preset in an override file (even one that replaces a bundled
 of the same id) gets no key unless one was saved for its own server. The API Keys tab
 lists keys saved for other servers ("Also saved: a key for ...") with Remove.
 
-Before this rule there was one saved key for every server. It belongs to the server in
-the global address setting, and shows as saved for that server. It moves there once, the
-first time a run or a check needs that server's key (reading it may make macOS ask once,
-since an older build saved it), and nothing is kept under the old account. Saving or
-removing that server's key in Settings replaces the old one without reading it. Nothing
-happens at launch. If the address is not valid, the old key stays where it is, unused
-(nothing reads the old account).
+Before this rule there was one saved key for every server. When the person set the global
+address to a server of their own, the key belongs to that server and shows as saved for
+it. It moves there once, the first time a run or a check needs that server's key (reading
+it may make macOS ask once, since an older build saved it), and nothing is kept under the
+old account. Saving or removing that server's key in Settings replaces the old one without
+reading it. Nothing happens at launch.
+
+When the global address is unset or the built-in default (`http://localhost:11434/v1`),
+or not valid, the old key is tied to no server: it stays where it is and is sent nowhere.
+The API Keys tab shows one row for it ("An earlier version saved an OpenAI-compatible key
+that is not tied to a server. Choose the server it belongs to, or remove it.") with an
+address field (the same checks as any address, and no key over http elsewhere than this
+Mac). The CLI never moves or reads it; when it is the only key there is, the CLI says so
+and names the two ways out.
+
+Keys are listed by their raw Keychain names, so nothing saved can become invisible or
+unremovable. An address whose host does not read back the same from its stored form (a
+host with `%7C`, say) cannot have a saved key: "This address cannot have a saved key: its
+host has characters Second Hand cannot store. Use the server's plain name."
 
 ### No key over plain http
 
@@ -360,20 +372,29 @@ OpenAI-compatible provider.
   environment. The agent cannot reach the field: it is ordinary app UI, the app drops the
   agent's own input before any of its windows sees it, the field refuses drag and drop
   (`DropRefusingTextField`), and it cannot change while a task runs.
-- **How it runs** (`CommandKeyResolver`, `ShellCommandRunner`): your login shell
-  (`$SHELL`, else `/bin/zsh`) with `-l -c <command>`, no input, at most 16 KB of output,
+- **How it runs** (`CommandKeyResolver`, `ShellCommandRunner`): your login shell with
+  `-l -c <command>` when `$SHELL` is in the sh family (sh, bash, zsh, dash, ksh) or fish,
+  else (tcsh, csh, any other) `/bin/zsh -l -c`; no input, at most 16 KB of output,
   stopped after 10 s, never on the main thread. The shell runs in its own process group,
-  and at the limit the whole group is stopped (a child that ignores SIGTERM included). It
-  first prints a marker line that is new for each run, and only what follows it counts,
-  so a login profile that prints something does not spoil the key. A child that keeps the
+  and at the limit the whole group is killed, as the last step even when the shell has
+  exited already (a child that ignores SIGTERM included). Known limit: a profile that turns
+  on job control (`setopt monitor`) puts background jobs in groups of their own, which
+  escape this. The shell first prints a newline and a marker line that is new for each
+  run, and only what follows it counts, so a login profile that prints something (with or
+  without a final newline) does not spoil the key. A child that keeps the
   output open after the shell exits holds nothing up. Reads that arrive while the command
   runs share that one run. The key is stdout with the whitespace around it removed.
 - **Refused output**: a non-zero exit status, nothing printed, or anything that is not
   printable ASCII without spaces (a line break, a control character such as ESC). The
   message may quote the first 200 characters of stderr (tools print "not signed in"
-  there), with anything that looks like a secret replaced by "[hidden]" first (a dotted
-  JWT-like token, or 20 or more characters from the base64, base64url or hex alphabets);
-  stdout is never shown, logged, audited or put in an error. The exit status goes only
+  there), with anything that looks like a secret replaced by "[hidden]" first
+  (`SecretRedaction`, after %XX is decoded): any copy of what the command printed on
+  stdout, the userinfo part of a URL, the value after `token=`, `key=`, `secret=`,
+  `password=`, `Bearer` or `Basic`, the password in `user:password`, and any run of 12 or
+  more characters that does not read as words (a JWT, `sk-1234567890abcdef`, a 32+
+  character hex string, base64 with `+`, `/` or `=`). Names, paths and words such as
+  `ExpiredTokenException` stay readable; an ambiguous case is hidden. Stdout is never
+  shown, logged, audited or put in an error. The exit status goes only
   into Copy details. A GUI app has a short PATH: when the shell cannot find the command,
   the message says "Use the full path to the command."
 - **A failed command keeps its own words.** A run whose command failed shows the
@@ -389,15 +410,24 @@ OpenAI-compatible provider.
 - **Precedence**: an active command for the setup's server wins over the saved key. Run's
   preflight and "Check this setup" use the same command and the same cache. In the app
   `SH_OPENAI_COMPAT_API_KEY` is not read: there the key belongs to one server.
+- Only commands saved with this build's Save are kept: a command an earlier test build
+  stored by host alone is dropped when the settings load.
 
 The CLI has no key commands: it takes the key from `SH_OPENAI_COMPAT_API_KEY` or the
-Keychain, and the Keychain key only for the server it was saved for. Before a run (or a
-measured check) that sends that key, it prints one line on stderr, also with `--quiet`:
-"Sending the OpenAI-compatible key to gateway.example.com." With a short-lived key, pass a
-fresh one for each run:
+Keychain, and the Keychain key only for the server it was saved for. The environment key
+belongs to the one server the same person named with `--base-url` or
+`SH_OPENAI_COMPAT_BASE_URL` (else the default address), never to a setup file's or a
+preset's own `baseURL`. When the setup sends elsewhere, the key is not sent and the run
+(or `check-setup --measure`) stops before any request, with exit 64: "This setup sends to
+https://gateway.example.com:443. The key in SH_OPENAI_COMPAT_API_KEY was not sent, because
+you did not name that server. Add --base-url https://gateway.example.com/v1 to confirm."
+Before a run (or a measured check) that sends that key, it prints one line on stderr, also
+with `--quiet`: "Sending the OpenAI-compatible key to gateway.example.com." With a
+short-lived key, pass a fresh one for each run, and name its server:
 
 ```sh
-SH_OPENAI_COMPAT_API_KEY="$(my-gateway-cli token)" secondhand run "open TextEdit and type hello" --setup my-gateway
+SH_OPENAI_COMPAT_API_KEY="$(my-gateway-cli token)" secondhand run "open TextEdit and type hello" \
+  --setup my-gateway --base-url https://gateway.example.com/v1
 ```
 
 ## Model ID sources

@@ -18,32 +18,78 @@ public struct CLIRunner: Sendable {
     public var interactive: Bool
     /// Asks the person at the terminal; returns their line (nil at end of input).
     public var readAnswer: @Sendable (String) async -> String?
-    /// Saved keys (the Keychain; tests use a fixed map). The OpenAI-compatible key is
-    /// only ever read under the account of the server in use (`ServerBoundKeys`).
-    public var savedKeys: any APIKeyResolver
+    /// Saved keys (the Keychain; tests use a fake). Read through `SavedKeyReader`: only a
+    /// key saved for the server in use, never the one old key no server is tied to.
+    public var store: any SecretStore
 
     public init(catalog: ModelCatalog, environment: [String: String] = ProcessInfo.processInfo.environment,
                 interactive: Bool = false, readAnswer: @escaping @Sendable (String) async -> String? = { _ in nil },
-                savedKeys: any APIKeyResolver = KeychainKeyResolver(),
+                store: any SecretStore = KeychainStore(),
                 log: @escaping @Sendable (String) -> Void, print: @escaping @Sendable (String) -> Void) {
         self.catalog = catalog
         self.environment = environment
         self.interactive = interactive
         self.readAnswer = readAnswer
-        self.savedKeys = savedKeys
+        self.store = store
         self.log = log
         self.print = print
     }
 
-    /// Keys from the environment, then the saved ones.
-    var keys: any APIKeyResolver { ChainedKeyResolver([EnvironmentKeyResolver(environment: environment), savedKeys]) }
+    /// The server `SH_OPENAI_COMPAT_API_KEY` belongs to: the one named with `--base-url`
+    /// or `SH_OPENAI_COMPAT_BASE_URL` by the same person who set the key, else the default
+    /// address. Never a setup file's or a preset's own address.
+    func environmentKeyServer(baseURL: String?) -> ServerBinding? {
+        guard case .success(let a) = ServerAddress.resolve(flag: baseURL, environment: environment["SH_OPENAI_COMPAT_BASE_URL"]) else { return nil }
+        return a.binding
+    }
+
+    /// Keys from the environment (the OpenAI-compatible one only for its own server), then
+    /// the saved ones. The CLI never moves or reads the old unbound key.
+    func keys(baseURL: String?) -> any APIKeyResolver {
+        ChainedKeyResolver([EnvironmentKeyResolver(environment: environment, compatibleServer: environmentKeyServer(baseURL: baseURL)),
+                            SavedKeyReader(store: store, index: SavedKeyIndex.load(store), settingsAddress: "")])
+    }
 
     /// The real components for `args` (keys from the environment, then the Keychain).
     /// `setup`: the `--setup` value, whose preset may carry its own server address.
     public func liveConfiguration(baseURL: String?, audit: String?, showOverlay: Bool, setup: String? = nil) -> LiveConfiguration {
-        LiveConfiguration(catalog: catalog, keys: keys,
-                          compatibleBaseURL: try? compatibleServer(flag: baseURL, setup: setup).get().url, auditLocation: audit.map(Self.fileURL),
-                          showOverlay: showOverlay)
+        var c = LiveConfiguration(catalog: catalog, keys: keys(baseURL: baseURL),
+                                  compatibleBaseURL: try? compatibleServer(flag: baseURL, setup: setup).get().url, auditLocation: audit.map(Self.fileURL),
+                                  showOverlay: showOverlay)
+        c.missingKeyAdvice = .cli
+        return c
+    }
+
+    /// The setup sends to a server the person did not name for the key in
+    /// `SH_OPENAI_COMPAT_API_KEY` (its own `baseURL`): the key is not sent and the run
+    /// stops first, with this message. Nil when there is no such key or it is that server.
+    public func environmentKeyRefusal(setup: ModelSetup, baseURL: String?, setupArgument: String?) -> String? {
+        let key = environment[ProviderKind.openAICompatible.environmentVariable]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !key.isEmpty, setup.distinctChoices.contains(where: { $0.provider == .openAICompatible }),
+              case .success(let address) = compatibleServer(flag: baseURL, setup: setupArgument), let server = address.binding,
+              server != environmentKeyServer(baseURL: baseURL) else { return nil }
+        return "This setup sends to \(server.description). The key in SH_OPENAI_COMPAT_API_KEY was not sent, because you did not name that server. Add --base-url \(address.url.absoluteString) to confirm."
+    }
+
+    /// The setup's server needs a key, none is saved or given for it, and the one old key
+    /// an earlier app saved for every server exists: what to do, in plain words.
+    public func unboundOldKeyMessage(setup: ModelSetup, baseURL: String?, setupArgument: String?) -> String? {
+        guard setup.distinctChoices.contains(where: { $0.provider == .openAICompatible }),
+              case .success(let address) = compatibleServer(flag: baseURL, setup: setupArgument), let server = address.binding,
+              address.keyUse == .required else { return nil }
+        let index = SavedKeyIndex.load(store)
+        let given = (try? EnvironmentKeyResolver(environment: environment, compatibleServer: environmentKeyServer(baseURL: baseURL))
+            .apiKey(for: server.keyReference)) ?? nil
+        guard index.hasOldCompatibleKey, !index.servers.contains(server), given == nil else { return nil }
+        return "No OpenAI-compatible key is saved for \(server.displayHost). An earlier version of the app saved one that is not tied to a server, and the command line does not use it. Open the app once and choose its server on the API Keys tab, or pass the key in SH_OPENAI_COMPAT_API_KEY with --base-url \(address.url.absoluteString)."
+    }
+
+    /// The checks before anything is built: the environment key's server, then the old
+    /// unbound key. The message and the exit code, nil to go on.
+    func keyPreflight(setup: ModelSetup, baseURL: String?, setupArgument: String?) -> (message: String, code: Int32)? {
+        if let m = environmentKeyRefusal(setup: setup, baseURL: baseURL, setupArgument: setupArgument) { return (m, CLIParser.usageExitCode) }
+        if let m = unboundOldKeyMessage(setup: setup, baseURL: baseURL, setupArgument: setupArgument) { return (m, 1) }
+        return nil
     }
 
     /// "Sending the OpenAI-compatible key to gateway.example.com.": the line printed on
@@ -55,7 +101,7 @@ public struct CLIRunner: Sendable {
               case .success(let address) = compatibleServer(flag: baseURL, setup: setupArgument),
               let server = address.binding else { return nil }
         let reference = APIKeyReference(keychainAccount: ProviderKind.openAICompatible.keychainAccount)
-        let key = (try? ServerBoundKeys(server: server, base: keys).apiKey(for: reference)) ?? nil
+        let key = (try? ServerBoundKeys(server: server, base: keys(baseURL: baseURL)).apiKey(for: reference)) ?? nil
         return (key ?? "").isEmpty ? nil : ServerKeyText.cliSending(server)
     }
 
@@ -101,6 +147,10 @@ public struct CLIRunner: Sendable {
            case .failure(let e) = compatibleServer(flag: args.baseURL, setup: args.setup) {
             log("secondhand: \(e.message)") // never another server in its place
             return CLIParser.usageExitCode
+        }
+        if let stop = keyPreflight(setup: resolved.setup, baseURL: args.baseURL, setupArgument: args.setup) {
+            log("secondhand: \(stop.message)") // before any request
+            return stop.code
         }
         if let notice = keyNotice(setup: resolved.setup, baseURL: args.baseURL, setupArgument: args.setup) { log(notice) }
         let session = Session(setup: resolved.setup, catalog: catalog, environment: env,
@@ -248,6 +298,10 @@ public struct CLIRunner: Sendable {
                case .failure(let e) = compatibleServer(flag: args.baseURL, setup: args.setup) {
                 log("secondhand: \(e.message)")
                 return CLIParser.usageExitCode
+            }
+            if let stop = keyPreflight(setup: resolved.setup, baseURL: args.baseURL, setupArgument: args.setup) {
+                log("secondhand: \(stop.message)")
+                return stop.code
             }
             if let notice = keyNotice(setup: resolved.setup, baseURL: args.baseURL, setupArgument: args.setup) { log(notice) }
             let cfg = liveConfiguration(baseURL: args.baseURL, audit: nil, showOverlay: false, setup: args.setup)

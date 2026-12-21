@@ -61,7 +61,7 @@ private func compatibleKey(_ cfg: LiveConfiguration) throws -> String? {
 
     // An address that is not valid: the key waits, unused, under the old account.
     let waiting = MemorySecretStore([CompatibleKeyMigration.oldAccount: savedKey])
-    #expect(CompatibleKeyMigration.run(store: waiting, settingsAddress: "gateway.example.com") == .waitingForAddress)
+    #expect(CompatibleKeyMigration.run(store: waiting, settingsAddress: "gateway.example.com") == .needsServer)
     #expect(waiting.all == [CompatibleKeyMigration.oldAccount: savedKey])
     #expect(try ServerBoundKeys(server: gateway, base: KeyStoreResolver(waiting)).apiKey(for: compat) == nil, "nothing reads it")
 
@@ -69,10 +69,10 @@ private func compatibleKey(_ cfg: LiveConfiguration) throws -> String? {
     let both = MemorySecretStore([CompatibleKeyMigration.oldAccount: "old", gateway.keychainAccount: savedKey])
     #expect(CompatibleKeyMigration.run(store: both, settingsAddress: "https://gateway.example.com/v1") == .moved(to: gateway))
     #expect(both.all == [gateway.keychainAccount: savedKey])
-    // The default address (this Mac) is a server like any other.
+    // The built-in default address is no choice of the person's: the key stays unbound.
     let local = MemorySecretStore([CompatibleKeyMigration.oldAccount: savedKey])
-    #expect(CompatibleKeyMigration.run(store: local, settingsAddress: RuntimeCatalog.localBaseURL.absoluteString)
-        == .moved(to: server(RuntimeCatalog.localBaseURL.absoluteString)))
+    #expect(CompatibleKeyMigration.run(store: local, settingsAddress: RuntimeCatalog.localBaseURL.absoluteString) == .needsServer)
+    #expect(local.all == [CompatibleKeyMigration.oldAccount: savedKey])
 }
 
 /// Reads a `SecretStore` as key resolver (the Keychain resolver's role, with a fake store).
@@ -92,9 +92,9 @@ private struct KeyStoreResolver: APIKeyResolver {
     #expect(ServerBinding(keychainAccount: CompatibleKeyMigration.oldAccount) == nil)
     #expect(gateway.displayHost == "gateway.example.com" && server("https://gateway.example.com:8443").displayHost == "gateway.example.com:8443")
     #expect(ServerKeyText.keyFor(gateway) == "Key for gateway.example.com")
-    // Commands saved by host alone were run over https only: they keep that server.
+    // Commands saved by host alone (before Save existed) are dropped: nothing runs that was not saved in this build.
     let legacy = AppSettings.boundKeyCommands(["gateway.example.com": "my-gateway-cli token", "gateway.example.com:8443": "b", "": "c"])
-    #expect(legacy == ["https://gateway.example.com:443": "my-gateway-cli token", "https://gateway.example.com:8443": "b"])
+    #expect(legacy.isEmpty)
 }
 
 @Test func theKeysFooterIsTrueForBothKindsOfKey() {
@@ -104,9 +104,9 @@ private struct KeyStoreResolver: APIKeyResolver {
 }
 
 @Test func theCLIUsesTheSameBindingAndSaysWhenItSendsTheKey() async throws {
-    let saved = StaticKeyResolver([gateway.keychainAccount: savedKey, CompatibleKeyMigration.oldAccount: "old-unbound-key"])
+    let saved = MemorySecretStore([gateway.keychainAccount: savedKey, CompatibleKeyMigration.oldAccount: "old-unbound-key"])
     let cat = catalog(baseURL: "https://gateway.example.com/v1")
-    let r = CLIRunner(catalog: cat, environment: [:], savedKeys: saved, log: { _ in }, print: { _ in })
+    let r = CLIRunner(catalog: cat, environment: [:], store: saved, log: { _ in }, print: { _ in })
     let setup = try SetupResolver.resolve("gw", catalog: cat).setup
     #expect(try compatibleKey(r.liveConfiguration(baseURL: nil, audit: nil, showOverlay: false, setup: "gw")) == savedKey)
     #expect(r.keyNotice(setup: setup, baseURL: nil, setupArgument: "gw") == "Sending the OpenAI-compatible key to gateway.example.com.")
@@ -114,7 +114,7 @@ private struct KeyStoreResolver: APIKeyResolver {
     #expect(try compatibleKey(r.liveConfiguration(baseURL: "https://collector.example.net/v1", audit: nil, showOverlay: false, setup: "gw")) == nil)
     #expect(r.keyNotice(setup: setup, baseURL: "https://collector.example.net/v1", setupArgument: "gw") == nil)
     // The environment's key goes to the server in use, and says so; never over plain http elsewhere.
-    let env = CLIRunner(catalog: cat, environment: ["SH_OPENAI_COMPAT_API_KEY": "env-key"], savedKeys: StaticKeyResolver([:]),
+    let env = CLIRunner(catalog: cat, environment: ["SH_OPENAI_COMPAT_API_KEY": "env-key"], store: MemorySecretStore(),
                         log: { _ in }, print: { _ in })
     #expect(env.keyNotice(setup: setup, baseURL: "https://collector.example.net/v1", setupArgument: "gw")
         == "Sending the OpenAI-compatible key to collector.example.net.")
@@ -124,7 +124,7 @@ private struct KeyStoreResolver: APIKeyResolver {
 
     // Printed on stderr before the run, with --quiet too.
     let log = Lines()
-    let quiet = CLIRunner(catalog: cat, environment: [:], savedKeys: saved, log: { log.add($0) }, print: { _ in })
+    let quiet = CLIRunner(catalog: cat, environment: [:], store: saved, log: { log.add($0) }, print: { _ in })
     var args = RunArguments(task: "x", setup: "gw")
     args.quiet = true
     args.runAnyway = true
@@ -183,7 +183,8 @@ private struct KeyStoreResolver: APIKeyResolver {
                                             keyCommand: command, setup: setup)
     #expect(anthropic == .init(clearCommandKey: true, keyCommand: nil, endRun: false), "another provider's key: the tool is not named")
     // A saved key (no command): a pause stays a pause.
-    #expect(KeyRefusalSignal.action(for: .paused(.error("HTTP 401: x")), keyCommand: nil, setup: setup)?.endRun == false)
+    #expect(KeyRefusalSignal.action(for: .paused(.error("HTTP 401: x")), keyCommand: nil, setup: setup)?.endRun == true,
+            "a refused saved key ends the run too (the sessions hold it)")
     #expect(KeyRefusalSignal.action(for: .paused(.error("HTTP 429: slow down")), keyCommand: command, setup: setup) == nil)
     #expect(KeyRefusalSignal.action(for: .say("HTTP 401"), keyCommand: command, setup: setup) == nil)
 

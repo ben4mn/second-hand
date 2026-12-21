@@ -132,15 +132,27 @@ public struct ShellCommandRunner: CommandRunner {
     public var shell: String
     /// `-l`: a login shell reads the user's profile, so a tool on their PATH is found.
     public var login: Bool
+    /// The command's environment; nil: this process's (tests give their own).
+    public var environment: [String: String]?
 
-    public init(shell: String = ShellCommandRunner.userShell(), login: Bool = true) {
+    public init(shell: String = ShellCommandRunner.userShell(), login: Bool = true, environment: [String: String]? = nil) {
         self.shell = shell
         self.login = login
+        self.environment = environment
     }
 
+    /// The person's `$SHELL` when it is an executable absolute path, as `loginShell` allows.
     public static func userShell(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> String {
         let s = environment["SHELL"]?.trimmingCharacters(in: .whitespaces) ?? ""
-        return s.hasPrefix("/") && FileManager.default.isExecutableFile(atPath: s) ? s : "/bin/zsh"
+        return s.hasPrefix("/") && FileManager.default.isExecutableFile(atPath: s) ? loginShell(forPath: s) : "/bin/zsh"
+    }
+
+    /// Shells that read `-l -c <command>` and the marker line as sh does: the sh family
+    /// and fish. Any other (tcsh, csh, unknown) runs as `/bin/zsh -l -c` instead.
+    static let shCompatible: Set<String> = ["sh", "bash", "zsh", "dash", "ksh", "mksh", "oksh", "yash", "fish"]
+
+    public static func loginShell(forPath path: String) -> String {
+        shCompatible.contains((path as NSString).lastPathComponent) ? path : "/bin/zsh"
     }
 
     /// How long reading goes on after the shell exited, for output still in the pipes.
@@ -148,8 +160,9 @@ public struct ShellCommandRunner: CommandRunner {
 
     public func run(_ command: String, timeout: TimeInterval, outputLimit: Int) throws(CommandKeyError) -> CommandOutput {
         let marker = "SECONDHAND-KEY-\(UUID().uuidString)"
-        // The marker comes first inside the same shell, after the profile has run.
-        let script = "printf '%s\\n' '\(marker)'\n\(command)"
+        // The marker comes first inside the same shell, after the profile has run, on a
+        // line of its own even when the profile's output has no final newline.
+        let script = "printf '\\n%s\\n' '\(marker)'\n\(command)"
         var outFDs: [Int32] = [-1, -1], errFDs: [Int32] = [-1, -1]
         guard pipe(&outFDs) == 0 else { throw .couldNotStart(shell: shell, reason: String(cString: strerror(errno))) }
         guard pipe(&errFDs) == 0 else {
@@ -159,7 +172,8 @@ public struct ShellCommandRunner: CommandRunner {
         }
         let pid: pid_t
         do {
-            pid = try Self.spawn(shell, arguments: (login ? ["-l"] : []) + ["-c", script], stdout: outFDs[1], stderr: errFDs[1])
+            pid = try Self.spawn(shell, arguments: (login ? ["-l"] : []) + ["-c", script], environment: environment,
+                                 stdout: outFDs[1], stderr: errFDs[1])
         } catch {
             (outFDs + errFDs).forEach { close($0) }
             throw .couldNotStart(shell: shell, reason: error.reason)
@@ -184,7 +198,8 @@ public struct ShellCommandRunner: CommandRunner {
 
     /// `posix_spawn` with stdin from /dev/null, the given stdout and stderr, every other
     /// descriptor closed, default signal handling, and a process group of its own.
-    private static func spawn(_ path: String, arguments: [String], stdout: Int32, stderr: Int32) throws(SpawnError) -> pid_t {
+    private static func spawn(_ path: String, arguments: [String], environment: [String: String]?,
+                              stdout: Int32, stderr: Int32) throws(SpawnError) -> pid_t {
         var actions: posix_spawn_file_actions_t?
         posix_spawn_file_actions_init(&actions)
         defer { posix_spawn_file_actions_destroy(&actions) }
@@ -205,8 +220,11 @@ public struct ShellCommandRunner: CommandRunner {
         posix_spawnattr_setsigdefault(&attributes, &allSignals)
         let argv: [UnsafeMutablePointer<CChar>?] = ([path] + arguments).map { strdup($0) } + [nil]
         defer { argv.forEach { free($0) } }
+        let envp: [UnsafeMutablePointer<CChar>?]? = environment.map { e in e.map { strdup("\($0.key)=\($0.value)") } + [nil] }
+        defer { envp?.forEach { free($0) } }
         var pid: pid_t = 0
-        let rc = posix_spawn(&pid, path, &actions, &attributes, argv, environ)
+        let rc = envp.map { e in posix_spawn(&pid, path, &actions, &attributes, argv, e) }
+            ?? posix_spawn(&pid, path, &actions, &attributes, argv, environ)
         guard rc == 0 else { throw SpawnError(reason: String(cString: strerror(rc))) }
         return pid
     }
@@ -262,10 +280,14 @@ public struct ShellCommandRunner: CommandRunner {
                 }
             }
         }
-        if timedOut, exitedAt == nil {
+        if timedOut {
+            // Always, last: the shell may be gone already while a child that ignored
+            // SIGTERM is still in its group.
             kill(-pid, SIGKILL)
-            var raw: Int32 = 0
-            _ = waitpid(pid, &raw, 0) // SIGKILL cannot be ignored: the shell is gone
+            if exitedAt == nil {
+                var raw: Int32 = 0
+                _ = waitpid(pid, &raw, 0) // SIGKILL cannot be ignored: the shell is gone
+            }
         }
         return Ended(status: status, timedOut: timedOut)
     }
@@ -378,22 +400,83 @@ public enum CommandKeyError: Error, Hashable, Sendable, CustomStringConvertible 
     }
 }
 
-/// Hides what looks like a secret in a tool's error output before it is shown or copied:
-/// a dotted token (JWT-like), or a run of 20 or more characters from the base64,
-/// base64url or hex alphabets, becomes "[hidden]". A tool may print its token on stderr.
+/// Hides what looks like a secret in a tool's error output before it is shown or copied.
+/// A tool may print its token on stderr. %XX sequences are decoded first. Hidden, each as
+/// "[hidden]": any exact copy of what the command printed on stdout; the userinfo part of
+/// a URL; the value after `token=`, `key=`, `secret=`, `password=` (and `:`), `Bearer` or
+/// `Basic`; the password in `user:password`; and any run of 12 or more characters from
+/// the base64, base64url and path alphabets that does not read as words: a segment with
+/// `+` or `=`, a hex string of 32 or more, digits mixed with letters (three digits or
+/// more, or 12 characters or more), 12 digits or more, or letters in no word's case
+/// pattern (a JWT, `sk-1234567890abcdef`, `AbCdEfGhIjKl`). Words stay readable: names,
+/// paths, `ExpiredTokenException`, `my-gateway-cli-token-helper`. Where a case is
+/// ambiguous, it is hidden.
 public enum SecretRedaction {
     public static let placeholder = "[hidden]"
-    private static let patterns: [NSRegularExpression] = [
-        "[A-Za-z0-9_-]{4,}\\.[A-Za-z0-9_-]{4,}\\.[A-Za-z0-9_-]{4,}", // header.payload.signature
-        "[A-Za-z0-9+/_=-]{20,}",
-    ].map { try! NSRegularExpression(pattern: $0) }
 
-    public static func hide(_ text: String) -> String {
-        var out = text
-        for p in patterns {
-            out = p.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: placeholder)
+    private static func regex(_ p: String) -> NSRegularExpression { try! NSRegularExpression(pattern: p) }
+    private static let percent = regex("%([0-9A-Fa-f]{2})")
+    private static let userinfo = regex("([A-Za-z][A-Za-z0-9+.-]*://)([^\\s/@]+)@")
+    private static let keyValue = regex("(?i)\\b([A-Za-z0-9_-]*(?:token|key|secret|password|passwd|pwd))(\\s*[=:]\\s*)([\"']?)([^\\s\"'&;,)\\]]+)")
+    private static let scheme = regex("(?i)\\b(Bearer|Basic)(\\s+)([^\\s,;'\"]+)")
+    private static let userPassword = regex("\\b([A-Za-z0-9._-]{1,64}):([^\\s@/:,;'\"()\\[\\]]{6,})")
+    private static let run = regex("[A-Za-z0-9+/=_.~-]{12,}")
+    private static let wordShapes = [regex("^[a-z]+$"), regex("^[A-Z]{1,8}$"), regex("^[A-Z]*[a-z]{2,}([A-Z][a-z]{2,})*$")]
+
+    public static func hide(_ text: String, printed: String? = nil) -> String {
+        var out = decodePercent(text)
+        if let printed {
+            let whole = printed.trimmingCharacters(in: .whitespacesAndNewlines)
+            let parts = whole.split(whereSeparator: \.isWhitespace).map(String.init).filter { $0.count >= 6 }
+            for copy in ([whole] + parts).filter({ $0.count >= 4 }).sorted(by: { $0.count > $1.count }) {
+                out = out.replacingOccurrences(of: copy, with: placeholder)
+            }
+        }
+        out = replace(userinfo, in: out, with: "$1\(placeholder)@")
+        out = replace(keyValue, in: out, with: "$1$2$3\(placeholder)")
+        out = replace(scheme, in: out, with: "$1$2\(placeholder)")
+        out = replace(userPassword, in: out, with: "$1:\(placeholder)")
+        return hideRandomRuns(out)
+    }
+
+    private static func replace(_ r: NSRegularExpression, in s: String, with template: String) -> String {
+        r.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: template)
+    }
+
+    /// `%2F` reads as `/` before anything is matched (printable ASCII only).
+    static func decodePercent(_ s: String) -> String {
+        var out = s
+        for m in percent.matches(in: s, range: NSRange(s.startIndex..., in: s)).reversed() {
+            guard let r = Range(m.range, in: out), let hexRange = Range(m.range(at: 1), in: s),
+                  let byte = UInt8(s[hexRange], radix: 16), (0x20...0x7E).contains(byte) else { continue }
+            out.replaceSubrange(r, with: String(UnicodeScalar(byte)))
         }
         return out
+    }
+
+    private static func hideRandomRuns(_ s: String) -> String {
+        var out = s
+        for m in run.matches(in: s, range: NSRange(s.startIndex..., in: s)).reversed() {
+            guard let r = Range(m.range, in: out) else { continue }
+            if looksSecret(String(out[r])) { out.replaceSubrange(r, with: placeholder) }
+        }
+        return out
+    }
+
+    /// One run: hidden when any of its segments (split at `/ . _ ~ -`) does not read as a word.
+    static func looksSecret(_ run: String) -> Bool {
+        let segments = run.split(whereSeparator: { "/._~-".contains($0) }).map(String.init)
+        return segments.contains { seg in
+            if seg.contains("+") || seg.contains("=") { return true }
+            if seg.count >= 32, seg.allSatisfy(\.isHexDigit) { return true }
+            let digits = seg.filter(\.isNumber).count
+            let letters = seg.filter(\.isLetter).count
+            if digits > 0, letters > 0 { return digits >= 3 || seg.count >= 12 }
+            if letters == 0 { return digits >= 12 }
+            guard seg.count >= 8 else { return false }
+            let range = NSRange(seg.startIndex..., in: seg)
+            return !wordShapes.contains { $0.firstMatch(in: seg, range: range) != nil }
+        }
     }
 }
 
@@ -411,7 +494,8 @@ public enum KeyCommandOutput {
             if output.status == 127 || stderr.lowercased().contains("command not found") { return .failure(.notFound) }
             // Secrets hidden before the cut, so half a token is never shown either.
             let oneLine = stderr.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
-            return .failure(.failed(status: output.status, stderr: String(SecretRedaction.hide(oneLine).prefix(stderrShown))))
+            let printed = String(decoding: output.stdout, as: UTF8.self)
+            return .failure(.failed(status: output.status, stderr: String(SecretRedaction.hide(oneLine, printed: printed).prefix(stderrShown))))
         }
         if output.stdoutTruncated { return .failure(.tooLong) }
         let key = String(decoding: output.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)

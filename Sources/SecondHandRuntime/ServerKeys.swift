@@ -96,6 +96,10 @@ public struct ServerBinding: Hashable, Sendable, CustomStringConvertible {
 
     public var kind: ServerKind { ServerKind.of(host: host) }
 
+    /// The binding reads back as itself from its own text: only such a server can have a
+    /// saved key (a host with characters like `|` cannot be stored and found again).
+    public var roundTrips: Bool { ServerBinding(string: description) == self }
+
     /// A key may go to this server: over https, or to this Mac (loopback never leaves it).
     public var mayCarryKey: Bool { isHTTPS || kind == .thisMac }
 
@@ -118,13 +122,6 @@ public struct ServerBinding: Hashable, Sendable, CustomStringConvertible {
     public init?(keychainAccount account: String) {
         guard account.hasPrefix(Self.accountPrefix) else { return nil }
         self.init(string: String(account.dropFirst(Self.accountPrefix.count)))
-    }
-
-    /// A key command saved before keys were bound to the scheme (a host and an optional
-    /// port): it was only ever run over https.
-    public static func legacy(hostKey: String) -> ServerBinding? {
-        ServerBinding(string: hostKey.contains("://") ? hostKey : "https://\(hostKey)")
-            ?? URL(string: "https://\(hostKey)").flatMap(ServerBinding.init)
     }
 }
 
@@ -173,6 +170,10 @@ public enum ServerKeyText {
     public static let httpBlocked = "This setup cannot run until the address is https. Second Hand does not send a key over http."
     /// A server on the local network over plain http: what will really happen.
     public static let networkWithoutKey = "This server is on your network. It will be used without a key, because Second Hand does not send a key over http."
+    /// An address whose host cannot be stored with a key (`ServerBinding.roundTrips`).
+    public static let cannotHoldKey = "This address cannot have a saved key: its host has characters Second Hand cannot store. Use the server's plain name."
+    /// The API Keys tab's row for the one key an earlier version saved for every server.
+    public static let oldKeyRow = "An earlier version saved an OpenAI-compatible key that is not tied to a server. Choose the server it belongs to, or remove it."
     /// A server on the local network with no key saved for it.
     public static let optionalNoKey = "No key saved for this server. Add one if it needs it."
     /// A server on this Mac with no key saved for it.
@@ -237,14 +238,19 @@ public protocol SecretStore: Sendable {
 }
 
 extension KeychainStore: SecretStore {
-    public func accounts(prefix: String) throws -> [String] {
-        // kSecReturnAttributes without kSecReturnData: names only, no secret, no prompt.
-        let query: [String: Any] = [
+    /// The query that lists accounts: kSecReturnAttributes without kSecReturnData, so
+    /// names only, no secret, and macOS never asks.
+    public static func listQuery(service: String) -> [String: Any] {
+        [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecReturnAttributes as String: true,
             kSecMatchLimit as String: kSecMatchLimitAll,
         ]
+    }
+
+    public func accounts(prefix: String) throws -> [String] {
+        let query = Self.listQuery(service: service)
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         if status == errSecItemNotFound { return [] }
@@ -275,11 +281,18 @@ public struct SavedKeyIndex: Hashable, Sendable {
     /// The one OpenAI-compatible key saved before keys were bound to a server, not moved
     /// yet (`CompatibleKeyMigration`).
     public var hasOldCompatibleKey: Bool
+    /// Every bound OpenAI-compatible account by its raw name, one whose name is not a
+    /// server Second Hand can read included, so nothing saved is invisible or unremovable.
+    public var compatibleAccounts: [SavedCompatibleAccount]
 
-    public init(providers: Set<ProviderKind> = [], servers: Set<ServerBinding> = [], hasOldCompatibleKey: Bool = false) {
+    public init(providers: Set<ProviderKind> = [], servers: Set<ServerBinding> = [], hasOldCompatibleKey: Bool = false,
+                compatibleAccounts: [SavedCompatibleAccount]? = nil) {
         self.providers = providers
         self.servers = servers
         self.hasOldCompatibleKey = hasOldCompatibleKey
+        self.compatibleAccounts = compatibleAccounts ?? servers.sorted { $0.description < $1.description }.map {
+            SavedCompatibleAccount(account: $0.keychainAccount)
+        }
     }
 
     public static let empty = SavedKeyIndex()
@@ -291,8 +304,9 @@ public struct SavedKeyIndex: Hashable, Sendable {
         for a in accounts {
             if a == CompatibleKeyMigration.oldAccount {
                 out.hasOldCompatibleKey = true
-            } else if let b = ServerBinding(keychainAccount: a) {
-                out.servers.insert(b)
+            } else if a.hasPrefix(ServerBinding.accountPrefix) {
+                out.compatibleAccounts.append(SavedCompatibleAccount(account: a))
+                if let b = ServerBinding(keychainAccount: a) { out.servers.insert(b) }
             } else if let p = ProviderKind.owning(account: a), p != .openAICompatible {
                 out.providers.insert(p)
             }
@@ -305,6 +319,21 @@ public struct SavedKeyIndex: Hashable, Sendable {
     public func servers(oldKeyServer: ServerBinding?) -> Set<ServerBinding> {
         guard hasOldCompatibleKey, let b = oldKeyServer else { return servers }
         return servers.union([b])
+    }
+}
+
+/// A saved OpenAI-compatible account, by its raw name.
+public struct SavedCompatibleAccount: Hashable, Sendable {
+    public var account: String
+    public init(account: String) { self.account = account }
+    /// The part after the provider: `https://gateway.example.com:443`, or whatever was saved.
+    public var name: String { String(account.dropFirst(ServerBinding.accountPrefix.count)) }
+    /// The server, when the name is one Second Hand can read.
+    public var server: ServerBinding? { ServerBinding(keychainAccount: account) }
+    /// What the list shows: the host (with "http://" for plain http), else the raw name.
+    public var label: String {
+        guard let b = server else { return name }
+        return b.isHTTPS ? b.displayHost : "http://\(b.displayHost)"
     }
 }
 
@@ -326,11 +355,8 @@ public final class SavedKeyReader: APIKeyResolver, Sendable {
         self.settingsAddress = settingsAddress
     }
 
-    /// The server the old key moves to.
-    public var oldKeyServer: ServerBinding? {
-        guard case .success(let a) = ServerAddress.parse(settingsAddress, source: .settings) else { return nil }
-        return a.binding
-    }
+    /// The server the old key moves to (none for the built-in default address).
+    public var oldKeyServer: ServerBinding? { CompatibleKeyMigration.target(settingsAddress: settingsAddress) }
 
     public func apiKey(for reference: APIKeyReference) throws -> String? {
         let account = reference.keychainAccount
@@ -367,32 +393,74 @@ public enum CompatibleKeyMigration {
     public enum Outcome: Hashable, Sendable {
         case nothingToMove
         case moved(to: ServerBinding)
-        /// The address in Settings is not valid: the key waits under the old account.
-        case waitingForAddress
+        /// The address in Settings is unset, the built-in default or not valid: the key is
+        /// tied to no server. It stays under the old account and is sent nowhere until the
+        /// person picks its server on the API Keys tab (`move(store:to:)`) or removes it.
+        case needsServer
         /// The Keychain refused a read or a write; nothing changed.
         case failed
     }
 
+    /// Why the person's choice of server cannot take the old key.
+    public struct MoveError: Error, Hashable, Sendable {
+        public var message: String
+        public init(_ message: String) { self.message = message }
+    }
+
     public static var oldAccount: String { ProviderKind.openAICompatible.keychainAccount }
 
+    /// The server the old key belongs to: the address in Settings, when the person set it
+    /// to something other than the built-in default. Nil when it is unset, the default
+    /// (that is no choice of the person's) or not valid.
+    public static func target(settingsAddress: String) -> ServerBinding? {
+        guard case .success(let a) = ServerAddress.parse(settingsAddress, source: .settings), let b = a.binding,
+              b != ServerBinding(RuntimeCatalog.localBaseURL) else { return nil }
+        return b
+    }
+
     public static func run(store: any SecretStore, settingsAddress: String) -> Outcome {
-        let old: String?
-        do { old = try store.get(account: oldAccount) } catch { return .failed }
-        guard let key = old, !key.isEmpty else {
-            if old != nil { try? store.delete(account: oldAccount) }
-            return .nothingToMove
+        guard let binding = target(settingsAddress: settingsAddress) else {
+            return ((try? store.accounts(prefix: oldAccount)) ?? []).contains(oldAccount) ? .needsServer : .nothingToMove
         }
-        guard case .success(let server) = ServerAddress.parse(settingsAddress, source: .settings), let binding = server.binding else {
-            return .waitingForAddress
+        switch moveOld(store: store, to: binding) {
+        case .success(true): return .moved(to: binding)
+        case .success(false): return .nothingToMove
+        case .failure: return .failed
         }
+    }
+
+    /// The person picked the server the old key belongs to (the API Keys tab): the same
+    /// rules as for any key (a valid address, no key over http elsewhere than this Mac,
+    /// an address that can be stored). The old account is emptied.
+    public static func move(store: any SecretStore, to address: String) -> Result<ServerBinding, MoveError> {
+        let server: ServerAddress
+        switch ServerAddress.parse(address, source: .settings) {
+        case .success(let s): server = s
+        case .failure(let e): return .failure(MoveError(e.message))
+        }
+        guard let b = server.binding, b.roundTrips else { return .failure(MoveError(ServerKeyText.cannotHoldKey)) }
+        guard b.mayCarryKey else { return .failure(MoveError(ServerKeyText.httpRefusal)) }
+        switch moveOld(store: store, to: b) {
+        case .success: return .success(b)
+        case .failure: return .failure(MoveError("The Keychain did not allow the move."))
+        }
+    }
+
+    /// Moves the old key to `binding` (a key already saved there stays). True when there
+    /// was one to move.
+    private static func moveOld(store: any SecretStore, to binding: ServerBinding) -> Result<Bool, MoveError> {
         do {
+            guard let key = try store.get(account: oldAccount), !key.isEmpty else {
+                try? store.delete(account: oldAccount)
+                return .success(false)
+            }
             if ((try store.get(account: binding.keychainAccount)) ?? "").isEmpty {
                 try store.set(key, account: binding.keychainAccount)
             }
             try store.delete(account: oldAccount)
+            return .success(true)
         } catch {
-            return .failed
+            return .failure(MoveError(String(describing: error)))
         }
-        return .moved(to: binding)
     }
 }

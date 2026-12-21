@@ -45,6 +45,9 @@ targets:
         NSScreenCaptureUsageDescription: Second Hand watches the screen so the agent can see what it is doing.
         NSSpeechRecognitionUsageDescription: Second Hand turns your speech into text on this Mac so you can talk to the agent.
         NSHumanReadableCopyright: Copyright 2026 Ben Foreman. Apache-2.0.
+        # Plain http to this Mac and the local network (local models); nothing wider.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
     entitlements:
       path: App/SecondHand/SecondHand.entitlements
       properties:

@@ -393,7 +393,11 @@ struct CommandTextField: NSViewRepresentable {
         context.coordinator.text = $text
         if f.stringValue != text { f.stringValue = text }
         if f.placeholderString != placeholder { f.placeholderString = placeholder }
-        if f.isEnabled != isEnabled { f.isEnabled = isEnabled }
+        if f.isEnabled != isEnabled {
+            // A task started mid-edit: end the edit first, so the field editor lets go.
+            if !isEnabled, f.currentEditor() != nil { f.window?.makeFirstResponder(nil) }
+            f.isEnabled = isEnabled
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
@@ -439,9 +443,11 @@ struct CompatibleKeyField: View {
                         .labelsHidden()
                         .textFieldStyle(.roundedBorder)
                         .onSubmit(save)
-                    Button("Save", action: save).disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
+                    Button("Save", action: save).disabled(text.trimmingCharacters(in: .whitespaces).isEmpty || !server.roundTrips)
                 }
-                if !saved, let note = Self.noKeyNote(server) {
+                if !server.roundTrips {
+                    NoticeLabel(text: ServerKeyText.cannotHoldKey, symbol: "xmark.octagon.fill", tint: .failure)
+                } else if !saved, let note = Self.noKeyNote(server) {
                     Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }

@@ -122,8 +122,8 @@ final class FakeEnvironment: SessionEnvironment, @unchecked Sendable {
     /// Replaces the scripted session of a role.
     var overrides: [ModelRole: any ModelSession] = [:]
     var makeDelay: Duration = .zero
-    /// How long `startCapture` takes.
-    var captureStartDelay: Duration = .zero
+    /// Runs at the start of `startCapture`.
+    var beforeCaptureStart: (@Sendable () async -> Void)?
     var actorStartError: (any Error)?
     private let lock = NSLock()
     private var _makeCount = 0
@@ -168,8 +168,8 @@ final class FakeEnvironment: SessionEnvironment, @unchecked Sendable {
         return SessionComponents(
             frames: frames, executor: executor, overlay: overlay, context: nil, safety: policy, audit: audit, sessions: sessions,
             lifecycle: ComponentLifecycle(
-                startCapture: { [delay = captureStartDelay, start = hook("startCapture")] in
-                    if delay > .zero { try? await Task.sleep(for: delay) }
+                startCapture: { [before = beforeCaptureStart, start = hook("startCapture")] in
+                    await before?()
                     try await start()
                 },
                 releaseInput: {
@@ -206,18 +206,52 @@ final class FailingSession: ModelSession, @unchecked Sendable {
     func close() async { closed = true; cont.finish() }
 }
 
-/// A session whose `start` takes `delay` (a slow Keychain read or handshake).
-final class SlowStartSession: ModelSession, @unchecked Sendable {
+/// Lets `expected` callers through only once all of them have arrived (or after a long
+/// backstop, for a test that is going to fail). `together` says whether they did.
+actor StartBarrier {
+    let expected: Int
+    private var arrived = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var gaveUp = false
+    private(set) var together = false
+
+    init(expected: Int) { self.expected = expected }
+
+    func arrive() async {
+        arrived += 1
+        if arrived == expected {
+            together = !gaveUp // one after another, the earlier ones gave up waiting
+            for w in waiters { w.resume() }
+            waiters = []
+            return
+        }
+        let backstop = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            await self?.giveUp()
+        }
+        await withCheckedContinuation { waiters.append($0) }
+        backstop.cancel()
+    }
+
+    private func giveUp() {
+        gaveUp = true
+        for w in waiters { w.resume() }
+        waiters = []
+    }
+}
+
+/// A session whose `start` first waits at `gate` (to prove starts run together).
+final class GatedStartSession: ModelSession, @unchecked Sendable {
     let inner: any ModelSession
-    let delay: Duration
-    init(_ inner: any ModelSession, delay: Duration) {
+    let gate: @Sendable () async -> Void
+    init(_ inner: any ModelSession, gate: @escaping @Sendable () async -> Void) {
         self.inner = inner
-        self.delay = delay
+        self.gate = gate
     }
     var capabilities: ProviderCapabilities { inner.capabilities }
     var events: AsyncStream<ModelEvent> { inner.events }
     func start(_ config: SessionConfig) async throws {
-        try? await Task.sleep(for: delay)
+        await gate()
         try await inner.start(config)
     }
     func send(_ input: TurnInput) async throws { try await inner.send(input) }

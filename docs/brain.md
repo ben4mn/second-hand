@@ -67,9 +67,10 @@ error).
   connection.
 - **Keys.** Read from the Keychain by account (`KeychainKeyResolver`) at `start`,
   kept in memory only for the session. The runtime's factory for a task wraps its
-  resolver in `OnceKeyResolver`, so the key check and every role's `start` cost one
-  Keychain read per provider, and the role sessions, which start together, never read
-  the Keychain at the same time. Keys are never logged; every error message
+  resolver in `OnceKeyResolver`, which keeps a key after its first read. The key check
+  reads each provider's key once, one after another, before the role sessions start
+  together, so those starts find it there and read no Keychain. (Two first reads in
+  flight at the same time are not merged.) Keys are never logged; every error message
   passes through `Redactor` (the key itself plus `sk-…`, `AIza…`, bearer tokens and
   key headers become `[redacted]`).
 - **Coordinates.** `ProviderSessionFactory` sets each session's coordinate space and

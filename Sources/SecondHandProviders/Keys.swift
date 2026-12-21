@@ -24,10 +24,12 @@ public struct StaticKeyResolver: APIKeyResolver {
     public func apiKey(for reference: APIKeyReference) throws -> String? { keys[reference.keychainAccount] }
 }
 
-/// Reads each account's key once and keeps it for this resolver's life (one task), so the
-/// key check and every role session's `start` cost one Keychain read per provider, and
-/// sessions that start together never ask the Keychain at the same time. A missing key is
-/// looked up again. The key stays in memory no longer than the sessions that use it.
+/// Keeps each account's key after its first successful read, for this resolver's life
+/// (one task), so later reads cost no Keychain access. It does not merge reads that are
+/// in flight at the same time: two first reads of one account both go to the Keychain.
+/// The runtime's key check reads every provider's key once, one after another, before
+/// the role sessions start together, so those starts find the key here. A missing key
+/// is looked up again. The key stays in memory no longer than the sessions that use it.
 public final class OnceKeyResolver: APIKeyResolver {
     private let base: any APIKeyResolver
     private let found = Mutex<[String: String]>([:])

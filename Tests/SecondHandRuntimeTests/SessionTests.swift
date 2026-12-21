@@ -484,20 +484,22 @@ func aModelStartFailureIsReportedBeforeACaptureFailure() async {
     #expect(await session.run(task: "x") == .failed("Could not start the actor model (fast-actor): HTTP 401: invalid key [redacted]"))
 }
 
+/// Every model session's start and the capture start wait until all five have begun: that
+/// only finishes at once if they run together (one after another, each would wait for
+/// the others in vain). No clock involved.
 @Test(.timeLimit(.minutes(3)))
 func modelSessionsAndCaptureStartTogether() async throws {
     let env = FakeEnvironment(turns: [[.action("done \"ok\"\n")]])
-    let step = Duration.milliseconds(300)
-    env.captureStartDelay = step
-    env.overrides[.actor] = SlowStartSession(env.actor, delay: step)
-    for role in [ModelRole.planner, .watcher, .safety] { env.overrides[role] = SlowStartSession(ScriptedModelSession(turns: []), delay: step) }
+    let barrier = StartBarrier(expected: 5)
+    env.beforeCaptureStart = { await barrier.arrive() }
+    env.overrides[.actor] = GatedStartSession(env.actor) { await barrier.arrive() }
+    for role in [ModelRole.planner, .watcher, .safety] {
+        env.overrides[role] = GatedStartSession(ScriptedModelSession(turns: [])) { await barrier.arrive() }
+    }
     let session = makeSession(env)
     let rec = EventRecorder(session)
-    let start = ContinuousClock.now
     #expect(await session.warmUp())
-    let took = ContinuousClock.now - start
-    // One after another this is 5 x 300 ms.
-    #expect(took < .milliseconds(1000), "startup took \(took)")
+    #expect(await barrier.together, "the four model sessions and capture were starting at the same time")
     #expect(await session.run(task: "x") == .done(summary: "ok", verified: nil))
     #expect(await rec.waitUntilFinished())
     let tags = await rec.tags

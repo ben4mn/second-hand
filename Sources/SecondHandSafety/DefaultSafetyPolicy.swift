@@ -38,6 +38,10 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
     public var webMessagingWords: [String]
     /// Terminal apps (bundle id: name). Return there runs a command.
     public var terminalApps: [String: String]
+    /// Document editors (bundle id: name): the only apps where typing may go on after Return
+    /// in a multi-line text area. Deliberately short; no apps with a built-in terminal or
+    /// console (no code editors that run things).
+    public var documentEditors: [String: String]
 
     public init(blockedBundleIDs: Set<String> = DefaultSafetyPolicy.defaultBlockedBundleIDs,
                 settingsBundleIDs: Set<String> = ["com.apple.systempreferences", "com.apple.Settings", "com.apple.settings.PrivacySecurity.extension"],
@@ -46,7 +50,8 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
                 messagingApps: [String: String] = DefaultSafetyPolicy.defaultMessagingApps,
                 webMessagingApps: [String: String] = DefaultSafetyPolicy.defaultWebMessagingApps,
                 webMessagingWords: [String] = DefaultSafetyPolicy.defaultWebMessagingWords,
-                terminalApps: [String: String] = DefaultSafetyPolicy.defaultTerminalApps) {
+                terminalApps: [String: String] = DefaultSafetyPolicy.defaultTerminalApps,
+                documentEditors: [String: String] = DefaultSafetyPolicy.defaultDocumentEditors) {
         self.blockedBundleIDs = blockedBundleIDs
         self.settingsBundleIDs = settingsBundleIDs
         self.protectedSettingsWords = protectedSettingsWords
@@ -55,6 +60,21 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
         self.webMessagingApps = webMessagingApps
         self.webMessagingWords = webMessagingWords
         self.terminalApps = terminalApps
+        self.documentEditors = documentEditors
+    }
+
+    /// Document editors (bundle id: name).
+    public static let defaultDocumentEditors: [String: String] = [
+        "com.apple.TextEdit": "TextEdit", "com.apple.Notes": "Notes", "com.apple.Stickies": "Stickies",
+        "com.apple.iWork.Pages": "Pages", "com.microsoft.Word": "Microsoft Word", "com.barebones.bbedit": "BBEdit",
+        "com.sublimetext": "Sublime Text", "com.coteditor.CotEditor": "CotEditor", "md.obsidian": "Obsidian",
+        "net.shinyfrog.bear": "Bear", "pro.writer.mac": "iA Writer", "com.ulyssesapp.mac": "Ulysses", "com.soulmen.ulysses3": "Ulysses",
+    ]
+
+    /// True if `bundleID` is a document editor (or of one's family): there Return in a
+    /// multi-line text area is a line break, not a commit.
+    public func isDocumentEditor(_ bundleID: String) -> Bool {
+        AppFamily.lookup(bundleID, in: documentEditors) != nil && !isMessagingOrTerminal(bundleID)
     }
 
     /// Terminals (bundle id: name).
@@ -85,7 +105,13 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
         "com.anthropic.claudefordesktop": "Claude",
         "com.openai.chat": "ChatGPT",
         "com.facebook.archon": "Messenger",
-        "com.readdle.smartemail-Mac": "Spark", "com.superhuman.electron": "Superhuman",
+        "com.readdle.smartemail-Mac": "Spark", "com.readdle.SparkDesktop": "Spark", "com.superhuman.electron": "Superhuman",
+        "im.riot.app": "Element", "org.mozilla.thunderbird": "Thunderbird", "Mattermost.Desktop": "Mattermost",
+        "com.tencent.xinWeChat": "WeChat", "Cisco-Systems.Spark": "Webex", "com.webex.meetingmanager": "Webex",
+        "com.skype.skype": "Skype", "com.viber.osx": "Viber", "jp.naver.line.mac": "LINE", "it.bloop.airmail2": "Airmail",
+        "io.canarymail.mac": "Canary Mail", "com.mimestream.Mimestream": "Mimestream", "ch.protonmail.desktop": "Proton Mail",
+        "chat.rocket": "Rocket.Chat", "org.zulip.zulip-electron": "Zulip", "com.automattic.beeper.desktop": "Beeper",
+        "com.microsoft.Outlook.Mac": "Outlook", "com.tdesktop.Telegram": "Telegram",
     ]
 
     /// Browsers (bundle id: name).
@@ -220,7 +246,14 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
         let texts = [focus?.title ?? context.targetAXTitle, focus?.description ?? context.targetAXDescription,
                      focus?.placeholder, focus?.windowTitle].compactMap { $0 }
         let words = webMessagingWords + Array(Set(messagingApps.values))
-        return texts.contains { t in words.contains { t.localizedCaseInsensitiveContains($0) } } ? browser : nil
+        return texts.contains { t in words.contains { Self.hasWord($0, in: t) } } ? browser : nil
+    }
+
+    /// True if `word` (or a phrase) is in `text` as whole words, ignoring case and a plural
+    /// "s" or "es" ("say" is not in "Essay"; "message" is in "Messages").
+    static func hasWord(_ word: String, in text: String) -> Bool {
+        let pattern = "(?<![\\p{L}\\p{N}])" + NSRegularExpression.escapedPattern(for: word) + "(?:e?s)?(?![\\p{L}\\p{N}])"
+        return text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     func isSecureField(_ context: ActionContext) -> Bool {

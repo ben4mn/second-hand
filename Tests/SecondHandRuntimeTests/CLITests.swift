@@ -204,7 +204,11 @@ func cliAsksAtATerminalAndRecordsPromptsAndUsage() async throws {
     let asked = Lines()
     var r = runner(Lines(), Lines())
     r.interactive = true
-    r.readAnswer = { q in asked.add(q); return "y" }
+    r.readAnswer = { q in
+        asked.add(q)
+        try? await Task.sleep(for: .milliseconds(600)) // a person reads the prompt first
+        return "y"
+    }
     var args = RunArguments(task: "x", setup: "fast")
     args.latencyJSON = dir.appending(path: "lat.json").path
     #expect(await r.run(args, environment: env) == 0)
@@ -367,4 +371,20 @@ func meteredSessionCountsUsageAndPassesEventsThrough() async throws {
     #expect(t.calls == 2 && t.inputTokens == 200 && t.outputTokens == 14 && t.cachedInputTokens == 100 && t.cacheWriteInputTokens == 6)
     await s.close()
     #expect(await it.next() == nil, "the wrapper's stream ends with the inner one")
+}
+
+
+/// Review 5, item 4: an answer typed ahead (before the prompt could be read) is asked again.
+@Test(.timeLimit(.minutes(3)))
+func cliAsksAgainWhenTheAnswerWasTypedAhead() async throws {
+    let safety = ScriptedModelSession(turns: [[.action("CONFIRM\nsend")]])
+    let env = FakeEnvironment(turns: [[.action("click 5,5\n")], [.action("done \"sent\"\n")]],
+                              policy: ConfirmClicksPolicy(), roles: [.safety: safety])
+    let asked = Lines()
+    var r = runner(Lines(), Lines())
+    r.interactive = true
+    r.readAnswer = { q in asked.add(q); return "y" } // at once: typed ahead
+    #expect(await r.run(RunArguments(task: "x", setup: "fast"), environment: env) == 0)
+    #expect(asked.all.count == 2, "asked again after the answer that came too soon")
+    #expect(await env.recording?.records.count == 1)
 }

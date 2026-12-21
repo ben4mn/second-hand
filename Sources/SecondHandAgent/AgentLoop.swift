@@ -214,6 +214,13 @@ public protocol InterruptLatch: Sendable {
     /// One locked step for a command the loop runs itself (`open-app`): in the window,
     /// refuse if the person acted, else close it; then watch, so any input is a takeover.
     func beginCommand() async -> Bool
+    /// An answer at `at` is refused (it came too soon after the prompt appeared): after Hands
+    /// caught up with the tap, the press that gave it is excused, so it never counts against
+    /// a later answer. The prompt stays open.
+    func refuseAnswer(at: MonotonicInstant) async
+    /// The next keyboard command Hands runs is checked with `guard` after Hands' own lookup and
+    /// before each chunk it posts; false stops it (`failed: Focus moved, so I looked again.`).
+    func armFocusGuard(_ guard: @escaping @Sendable () async -> Bool) async
 }
 
 /// How the user gave an answer. Only the first kind excuses mouse and keyboard input.
@@ -334,6 +341,10 @@ public struct AgentSettings: Hashable, Sendable {
     public var keyFocusWaitMs: Int = 150
     /// `open-app`: the longest wait for the app to be in front with a window on screen.
     public var openAppWaitMs: Int = 5000
+    /// An answer given with the pointer or keyboard (in the app or at a terminal) that arrives
+    /// sooner than this after the prompt appeared is refused (`AnswerResult.tooSoon`): nobody
+    /// reads a prompt that fast. Spoken and programmatic answers are exempt.
+    public var promptMinVisibleMs: Int = 500
     /// Identifies this run in the audit log.
     public var sessionID: String = UUID().uuidString
 
@@ -442,6 +453,8 @@ public actor AgentLoop {
     private var answering = false
     /// After an answer in the app: nothing new begins before this (`answerHoldMs`).
     private var answerHoldUntil: MonotonicInstant?
+    /// When the prompt waiting for an answer appeared.
+    private var promptShownAt: MonotonicInstant?
     /// When the last re-plan opened its window: input stamped before it was judged already.
     private var windowOpenedAt: MonotonicInstant?
     /// A question's record, for the next turn's first keyboard commands when the screen did
@@ -951,7 +964,8 @@ public actor AgentLoop {
                 let held = await releaseHeldForWait()
                 let record = await takeRecord(points: [], reviewed: nil)
                 if stopRequested { return finishStopped() }
-                if let latch = dependencies.latch, await !latch.promptShown(at: clock.now()) { // before anyone can see it
+                promptShownAt = clock.now()
+                if let latch = dependencies.latch, await !latch.promptShown(at: promptShownAt!) { // before anyone can see it
                     await replan(.afterAnswer)
                     handle(.turnDrained(done: false))
                     continue
@@ -1111,7 +1125,7 @@ public actor AgentLoop {
         // Send (unless stop arrived while encoding or waiting for the session)
         let channel = channel(for: dependencies.model)
         let claim = Race<Void>()
-        let claimed = await untilStopped {
+        let claimed: Void? = await untilStopped {
             await channel.acquire()
             // Stopped while waiting: nobody will use or release this claim.
             if !claim.finish(()) { await channel.release() }
@@ -1643,14 +1657,16 @@ public actor AgentLoop {
         switch chord.key {
         case .character(let ch):
             if m.isEmpty || m == .shift { return .inPlace }
-            if m == .cmd, "acxvzbiu".contains(ch) { return .inPlace }
-            if m == [.cmd, .shift], ch == "z" { return .inPlace }
+            if m == .cmd, "acxvzbiu".contains(ch) { return .inPlaceInText }
+            if m == [.cmd, .shift], ch == "z" { return .inPlaceInText }
             return .other
         case .named(let n):
             switch n {
-            case .space: return m.isEmpty ? .inPlace : .other
-            case .left, .right, .up, .down: return m.subtracting([.shift, .opt, .cmd]).isEmpty ? .inPlace : .other
-            case .delete, .forwardDelete, .home, .end, .pageUp, .pageDown: return m.isEmpty ? .inPlace : .other
+            case .space: return m.isEmpty ? .inPlaceInText : .other
+            case .left, .right, .up, .down:
+                if m.subtracting(.shift).isEmpty { return .inPlace }
+                return m.subtracting([.shift, .opt, .cmd]).isEmpty ? .inPlaceInText : .other
+            case .delete, .forwardDelete, .home, .end, .pageUp, .pageDown: return m.isEmpty ? .inPlaceInText : .other
             case .tab: return m.isEmpty || m == .shift ? .tab : .other
             case .return: return m.isEmpty ? .returnKey(shift: false) : m == .shift ? .returnKey(shift: true) : .other
             default: return .other
@@ -1750,10 +1766,19 @@ public actor AgentLoop {
                 if t.abort == nil, !stopRequested { await abortTurn(.unseen(Self.lookedAgain)) }
                 return Receipt(seq: c.seq, outcome: .failed(reason: Self.focusMoved), startedAt: start, finishedAt: clock.now())
             }
+            // Hands compares again after its own lookup and before each chunk it posts, so at most
+            // one chunk can go out after the focus moved.
+            if case .reading(let expected) = t.expectedFocus, let targets = dependencies.targets, let latch = dependencies.latch {
+                await latch.armFocusGuard { expected.isSameFocus(as: await targets.identity(at: nil)) }
+            }
             let r = await execute(ParsedCommand(seq: c.seq, frame: c.frame, sourceLine: c.sourceLine, command: step.command), mapper: mapper)
             finished = r.finishedAt
             guard r.outcome == .ok else {
                 if step.kind != .inPlace { t.expectedFocus = .none } // it may have been posted
+                if r.outcome == .failed(reason: Self.focusMoved) {
+                    t.expectedFocus = .none
+                    if t.abort == nil, !stopRequested { await abortTurn(.unseen(Self.lookedAgain)) }
+                }
                 return Receipt(seq: c.seq, outcome: r.outcome, startedAt: start, finishedAt: r.finishedAt)
             }
             await afterKeyboard(step.kind, turn: t)
@@ -1766,6 +1791,13 @@ public actor AgentLoop {
         switch kind {
         case .inPlace:
             return
+        case .inPlaceInText:
+            // In a text box these edit; elsewhere they act (go back, open, press a button).
+            switch t.expectedFocus {
+            case .reading(let e) where e.takesText == true: return
+            case .unchecked: return
+            default: t.expectedFocus = .none
+            }
         case .tab:
             guard case .reading(let before) = t.expectedFocus, let targets = dependencies.targets else {
                 if case .unchecked = t.expectedFocus { return }
@@ -1779,10 +1811,11 @@ public actor AgentLoop {
                 t.expectedFocus = .none
             }
         case .returnKey:
-            // Return commits, except as a line break in a document's text area that keeps focus.
+            // Return commits, except as a line break in a known document editor's text area that
+            // keeps focus (`DefaultSafetyPolicy.documentEditors`; never a browser or a chat app).
             let lists = (dependencies.safety as? DefaultSafetyPolicy) ?? DefaultSafetyPolicy()
             if case .reading(let before) = t.expectedFocus, let targets = dependencies.targets, before.role == "AXTextArea",
-               let bundle = before.bundleID, !lists.isMessagingOrTerminal(bundle), let element = before.element {
+               let bundle = before.bundleID, lists.isDocumentEditor(bundle), let element = before.element {
                 await pause(ms: settings.keyFocusWaitMs)
                 let now = await untilStopped { await targets.identity(at: nil) } ?? nil
                 if let now, now.element == element, now.pid == before.pid, now.window == before.window {
@@ -2169,7 +2202,8 @@ public actor AgentLoop {
         if let given { record = given } else { record = await takeRecord(points: [], reviewed: nil) }
         if t.abort != nil || stopRequested { return .ended }
         t.promptRecord = record
-        if let latch = dependencies.latch, await !latch.promptShown(at: clock.now()) { // before anyone can see it
+        promptShownAt = clock.now()
+        if let latch = dependencies.latch, await !latch.promptShown(at: promptShownAt!) { // before anyone can see it
             await replan(.afterAnswer) // the person acted in the last answer's window just now
             return .ended
         }
@@ -2634,6 +2668,12 @@ public actor AgentLoop {
     /// around it means (docs/agent-loop.md, "Answers and the user's input").
     private func judgeAnswer(_ source: AnswerSource, at: MonotonicInstant, question: Bool) async -> AnswerOutcome {
         let latch = dependencies.latch
+        if source == .userInterface || source == .terminal, let shown = promptShownAt,
+           at.nanoseconds < shown.nanoseconds &+ UInt64(max(0, settings.promptMinVisibleMs)) * 1_000_000 {
+            // Nobody reads a prompt that fast: a press meant for something else, or typed ahead.
+            if source == .userInterface { await latch?.refuseAnswer(at: at) }
+            return .tooSoon
+        }
         let outcome: AnswerOutcome
         switch (source, question) {
         case (.userInterface, _):

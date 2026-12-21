@@ -88,14 +88,20 @@ public struct CLIRunner: Sendable {
                     switch request.prompt {
                     case .confirm(let reason):
                         var approved = onConfirm == .approve
-                        if onConfirm == .ask {
-                            let reply = await readAnswer("Allow? \(reason) [y/N] ")
-                            approved = ["y", "yes"].contains(reply?.trimmingCharacters(in: .whitespaces).lowercased() ?? "")
+                        while true {
+                            if onConfirm == .ask {
+                                let reply = await readAnswer("Allow? \(reason) [y/N] ")
+                                approved = ["y", "yes"].contains(reply?.trimmingCharacters(in: .whitespaces).lowercased() ?? "")
+                            }
+                            // Typed at the terminal: that is the answering act. A flag: nothing gave it.
+                            let result = await session.confirm(id: request.id, approved: approved, source: onConfirm == .ask ? .terminal : .programmatic)
+                            // Typed ahead, before the prompt could be read: ask again.
+                            guard result == .tooSoon, onConfirm == .ask else { break }
+                            log("confirm: answered too soon after the prompt appeared; asking again")
+                            try? await Task.sleep(for: .milliseconds(500))
                         }
                         log("confirm: \(reason) -> \(approved ? "approved" : "denied")\(onConfirm == .ask ? "" : " (\(onConfirm.rawValue))")")
                         prompts.add(kind: "confirm", text: reason, answer: approved ? "approved" : "denied")
-                        // Typed at the terminal: that is the answering act. A flag: nothing gave it.
-                        await session.confirm(id: request.id, approved: approved, source: onConfirm == .ask ? .terminal : .programmatic)
                     case .question(let q):
                         log("question: \(q) -> no answer (non-interactive)")
                         prompts.add(kind: "question", text: q, answer: nil)

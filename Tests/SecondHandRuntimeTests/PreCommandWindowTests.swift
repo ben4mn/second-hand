@@ -124,14 +124,23 @@ private struct WindowRig {
          context: (any ActionContextProvider)? = nil,
          targets: (any TargetIdentifying)? = nil, slowLookupMs: Int? = nil, lateEventsMs: Int? = nil,
          settling: Bool = false, watcher watcherTurns: [[VirtualModel.Step]]? = nil,
-         respond: Responder? = nil, launcher: (any AppLauncher)? = nil, configure: (inout AgentSettings) -> Void = { _ in }) {
+         respond: Responder? = nil, launcher: (any AppLauncher)? = nil, handsLookupMs: Int? = nil,
+         configure: (inout AgentSettings) -> Void = { _ in }) {
         self.clock = clock
         sink = RecordingEventSink(clock: clock)
         tap = VirtualTap(arbiter: arbiter, clock: clock)
         tap.watch(sink)
         var c = InputExecutor.Configuration()
         c.defaultSpeed = .instant
-        executor = InputExecutor(sink: sink, arbiter: arbiter, clock: clock, pointer: FixedPointerLocator(CGPoint(x: 10, y: 10)), configuration: c)
+        // With `handsLookupMs`, Hands' own gate looks up the context first, taking that long.
+        var handsGate: InputGate?
+        var handsContext: (any ActionContextProvider)?
+        if let ms = handsLookupMs {
+            handsGate = { _, _ in InputGateVerdict.allow }
+            handsContext = SlowContext(clock: clock, ms: ms)
+        }
+        executor = InputExecutor(sink: sink, arbiter: arbiter, clock: clock, pointer: FixedPointerLocator(CGPoint(x: 10, y: 10)),
+                                 gate: handsGate, contextProvider: handsContext, configuration: c)
         actor = VirtualModel(clock: clock, turns: turns, capabilities: ProviderCapabilities(preferredCoordinates: .pixels, maxImageLongSide: 1440),
                              respond: respond?.pick)
         let safety = VirtualModel(clock: clock, turns: Array(repeating: VM.reply("CONFIRM\nsends it"), count: 8))
@@ -1090,7 +1099,9 @@ private final class Desktop: TargetIdentifying, @unchecked Sendable {
 private func focus(_ name: String, pid: Int32, bundle: String, window: String = "main", element: String?, role: String = "AXTextField",
                    says: String = "text field", title: String? = nil) -> TargetIdentity {
     TargetIdentity(pid: pid, frontmostPID: pid, element: element.map { TargetToken("\(pid)-\($0)") }, window: TargetToken("\(pid)-\(window)"),
-                   appName: name, roleDescription: element == nil ? nil : says, title: title, bundleID: bundle, role: element == nil ? nil : role)
+                   appName: name, roleDescription: element == nil ? nil : says, title: title, bundleID: bundle, role: element == nil ? nil : role,
+                   windowTitle: window, parent: element.map { _ in TargetToken("\(pid)-\(window)-content") },
+                   takesText: element == nil ? nil : ["AXTextArea", "AXTextField", "AXSearchField", "AXComboBox"].contains(role))
 }
 
 private let chatPrompt = focus("Claude", pid: 10, bundle: "com.anthropic.claudefordesktop", element: "prompt", role: "AXTextArea", says: "text area", title: "Prompt")
@@ -1435,7 +1446,8 @@ func aFocusMoveToAnotherFieldOfTheSameWindowStops() async throws {
 func aRebuiltElementWithTheSameRoleAndFrameCounts() async throws {
     func field(_ token: String) -> TargetIdentity {
         TargetIdentity(pid: 46, frontmostPID: 46, element: TargetToken(token), window: TargetToken("46-main"), appName: "Forms",
-                       roleDescription: "text field", bundleID: "com.example.forms", role: "AXTextField", frame: CGRect(x: 100, y: 100, width: 200, height: 24))
+                       roleDescription: "text field", bundleID: "com.example.forms", role: "AXTextField", frame: CGRect(x: 100, y: 100, width: 200, height: 24),
+                       windowTitle: "Sign up", parent: TargetToken("46-form"), takesText: true)
     }
     var moved = field("name-2")
     moved.frame = CGRect(x: 101, y: 100, width: 200, height: 25) // within 2 points
@@ -1723,4 +1735,151 @@ func openAppRunsInClassicMode() async throws {
     let finished = try #require(await rig.actor.finishedAt.first)
     let r = try #require(await rig.actor.sent[1].receipts.first)
     #expect(r.startedAt >= finished, "classic runs it after the whole reply")
+}
+
+
+// MARK: - Review 5: the Return exception, element equality, keys outside text, prompt timing, the read-to-post gap
+
+private let chromeBox = focus("Chrome", pid: 80, bundle: "com.google.Chrome", element: "box", role: "AXTextArea", says: "text area")
+private let unlistedChat = focus("Chirp", pid: 81, bundle: "com.example.chirp", element: "composer", role: "AXTextArea", says: "text area")
+
+/// Item 1: typing goes on after a Return only in a known document editor.
+@Test(.timeLimit(.minutes(1)), arguments: ["Chrome", "Chirp"])
+func noTypingAfterReturnOutsideADocumentEditor(app: String) async throws {
+    let box = app == "Chrome" ? chromeBox : unlistedChat
+    let clock = VirtualClock()
+    let desktop = Desktop(clock: clock, focus: box)
+    let rig = WindowRig(turns: [VM.turn(["type \"hello\\nmore\"", "type \"x\""]), VM.turn(["done \"ok\""])], clock: clock,
+                        policy: AllowAllPolicy(), targets: desktop)
+    desktop.watch(rig.sink)
+    #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
+    #expect(desktop.typed(in: app) == "hello", "nothing typed after the Return in \(app)")
+    #expect(desktop.returns == [app], "one Return, one message at most")
+    #expect(await rig.actor.sent.count == 2)
+}
+
+/// Item 2: a rebuilt element passes only with the same parent and window title.
+@Test(.timeLimit(.minutes(1)), arguments: ["new page", "other tab"])
+func aLookalikeElementIsNotTheSeenOne(change: String) async throws {
+    let frame = CGRect(x: 100, y: 300, width: 600, height: 40)
+    let seen = TargetIdentity(pid: 82, frontmostPID: 82, element: TargetToken("field-1"), window: TargetToken("82-w"), appName: "Safari",
+                              roleDescription: "text field", bundleID: "com.apple.Safari", role: "AXTextField", frame: frame,
+                              windowTitle: "Search - Page 1", parent: TargetToken("web-area-1"), takesText: true)
+    var lookalike = seen
+    lookalike.element = TargetToken("field-2")
+    if change == "new page" { lookalike.parent = TargetToken("web-area-2") } else { lookalike.windowTitle = "Other tab" }
+    let moved = lookalike
+    let clock = VirtualClock()
+    let desktop = Desktop(clock: clock, focus: seen)
+    let once = Mutex(false)
+    desktop.react = { d, _, _ in if once.withLock({ let o = $0; $0 = true; return !o }) { d.later(50) { $0.setFocus(moved) } } }
+    let rig = WindowRig(turns: [VM.turn(["type \"a\"", "wait 200", "type \"e\""]), VM.turn(["done \"ok\""])], clock: clock,
+                        policy: AllowAllPolicy(), targets: desktop)
+    desktop.watch(rig.sink)
+    #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
+    #expect(desktop.typed(in: "Safari") == "a", "e did not go into the \(change)")
+}
+
+/// Item 3: keys that act outside text end the keyboard part there.
+@Test(.timeLimit(.minutes(1)), arguments: ["key space", "key cmd+left", "key delete"])
+func keysOutsideTextEndTheKeyboardPart(key: String) async throws {
+    let button = focus("Settings", pid: 83, bundle: "com.example.settings", element: "ok", role: "AXButton", says: "button", title: "OK")
+    let clock = VirtualClock()
+    let desktop = Desktop(clock: clock, focus: button)
+    let rig = WindowRig(turns: [VM.turn([key, "type \"x\""]), VM.turn(["done \"ok\""])], clock: clock, policy: AllowAllPolicy(), targets: desktop)
+    desktop.watch(rig.sink)
+    #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
+    #expect(desktop.typed.isEmpty, "after \(key) on a button the typing waits for a new frame")
+    #expect(await rig.actor.sent.count == 2)
+}
+
+@Test(.timeLimit(.minutes(1)))
+func keysInTextStayInPlace() async throws {
+    let clock = VirtualClock()
+    let desktop = Desktop(clock: clock, focus: document)
+    let rig = WindowRig(turns: [VM.turn(["key cmd+left", "key opt+right", "key delete", "key space", "key cmd+a", "type \"x\"", "done \"ok\""])],
+                        clock: clock, policy: AllowAllPolicy(), targets: desktop)
+    desktop.watch(rig.sink)
+    #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: true))
+    #expect(desktop.typed(in: "TextEdit").hasSuffix("x"))
+    #expect(await rig.actor.sent.count == 1, "one turn")
+}
+
+/// Item 4: an answer by pointer, keyboard or terminal sooner than `promptMinVisibleMs` after the
+/// prompt appeared is refused; the press is excused, so a deliberate answer later is clean.
+@Test(.timeLimit(.minutes(1)))
+func aClickRightAfterThePromptAppearsIsRefused() async throws {
+    let rig = WindowRig(turns: [approveTurn]) { $0.promptMinVisibleMs = 500 }
+    async let outcome = rig.loop.run(task: "send it")
+    #expect(await rig.waitFor(isConfirmation))
+    await rig.sleep(150)
+    rig.clickAllow()
+    #expect(await rig.loop.confirmPending(true, source: .userInterface) == .tooSoon)
+    #expect(await rig.loop.pendingPromptID != nil, "the prompt stays up")
+    await rig.sleep(1500)
+    rig.clickAllow()
+    #expect(await rig.loop.confirmPending(true, source: .userInterface) == .accepted)
+    #expect(await outcome == .done(summary: "sent", verified: true), "the early press does not count against the deliberate one")
+    #expect(rig.agentClicks.count == 1)
+}
+
+@Test(.timeLimit(.minutes(1)))
+func anAnswerTypedAheadAtATerminalIsRefused() async throws {
+    let rig = WindowRig(turns: [approveTurn]) { $0.promptMinVisibleMs = 500 }
+    async let outcome = rig.loop.run(task: "send it")
+    #expect(await rig.waitFor(isConfirmation))
+    rig.type(16)
+    #expect(await rig.loop.confirmPending(true, source: .terminal) == .tooSoon, "typed ahead at the terminal")
+    await rig.sleep(600)
+    rig.type(16)
+    #expect(await rig.loop.confirmPending(true, source: .terminal) == .accepted)
+    #expect(await outcome == .done(summary: "sent", verified: true))
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [AnswerSource.programmatic, .voice])
+func spokenAndProgrammaticAnswersMayComeAtOnce(source: AnswerSource) async throws {
+    let rig = WindowRig(turns: [VM.turn(["key a", "ask \"Which file?\""]), VM.turn(["done \"ok\""])], policy: AllowAllPolicy()) {
+        $0.promptMinVisibleMs = 500
+    }
+    async let outcome = rig.loop.run(task: "x")
+    #expect(await rig.waitFor(isQuestion))
+    #expect(await rig.loop.answerPending("notes", source: source) == .accepted)
+    #expect(await outcome == .done(summary: "ok", verified: nil))
+}
+
+/// Item 5: a 1,000-character run with a 250 ms lookup in Hands. The focus moves while the text
+/// goes out, and (second piece) during Hands' lookup: at most one 20-character chunk lands in the
+/// new place.
+@Test(.timeLimit(.minutes(1)))
+func aLongRunStopsWithinAChunkWhenTheFocusMoves() async throws {
+    let other = focus("Chirp", pid: 84, bundle: "com.example.chirp", element: "composer", role: "AXTextArea", says: "text area")
+    let text = String(repeating: "abcdefghij", count: 100)
+    for moveAfterMs in [60, 200] { // during the first piece's posts; during the second piece's lookup in Hands
+        let clock = VirtualClock()
+        let desktop = Desktop(clock: clock, focus: document)
+        let once = Mutex(false)
+        desktop.react = { d, _, _ in if once.withLock({ let o = $0; $0 = true; return !o }) { d.later(moveAfterMs) { $0.setFocus(other) } } }
+        let rig = WindowRig(turns: [VM.turn(msPerLine: 400, ["say \"typing\"", "type \"\(text)\""]), VM.turn(["done \"ok\""])], clock: clock,
+                            policy: AllowAllPolicy(), targets: desktop, handsLookupMs: 250)
+        desktop.watch(rig.sink)
+        #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
+        let intoOther = desktop.typed(in: "Chirp").count
+        #expect(intoOther <= 20, "at most one chunk after the move (\(intoOther) characters, move at \(moveAfterMs) ms)")
+        if moveAfterMs == 200 { #expect(intoOther == 0, "a move during Hands' lookup is caught after it, before any post") }
+        #expect(desktop.typed(in: "TextEdit").count < text.count)
+    }
+}
+
+/// The cost in a browser: three lines take three turns (one per line), since typing stops at
+/// each Return there.
+@Test(.timeLimit(.minutes(1)))
+func threeLinesInABrowserTakeThreeTurns() async throws {
+    let clock = VirtualClock()
+    let desktop = Desktop(clock: clock, focus: chromeBox)
+    let rig = WindowRig(turns: [VM.turn(["type \"one\\ntwo\\nthree\""]), VM.turn(["type \"two\\nthree\""]), VM.turn(["type \"three\"", "done \"written\""])],
+                        clock: clock, policy: AllowAllPolicy(), targets: desktop)
+    desktop.watch(rig.sink)
+    #expect(await rig.loop.run(task: "write three lines") == .done(summary: "written", verified: true))
+    #expect(desktop.typed(in: "Chrome") == "onetwothree")
+    #expect(await rig.actor.sent.count == 3)
 }

@@ -219,6 +219,8 @@ public struct InputExecutorLatch: InterruptLatch {
     public func isHolding() async -> Bool { await executor.isHolding }
     public func isLatched() async -> Bool { executor.arbiter.isLatched }
     public func beginCommand() async -> Bool { executor.arbiter.beginCommand() }
+    public func refuseAnswer(at: MonotonicInstant) async { await executor.refuseAnswer(at: at) }
+    public func armFocusGuard(_ guard: @escaping @Sendable () async -> Bool) async { await executor.armFocusGuard(`guard`) }
 }
 
 /// The agent's context provider in the live app: its lookups (shared with Hands' gate
@@ -264,7 +266,8 @@ public struct LiveContext: ActionContextProvider, TargetIdentifying, AppLauncher
         return TargetIdentity(pid: t.pid, frontmostPID: t.frontmostPID, element: t.element.map(TargetToken.init),
                               window: window, isOwnProcess: t.isOwnProcess, appName: t.appName,
                               roleDescription: t.roleDescription, title: t.title, bundleID: t.bundleID, role: t.role, frame: t.frame,
-                              placeholder: t.placeholder, windowTitle: t.windowTitle)
+                              placeholder: t.placeholder, windowTitle: t.windowTitle, parent: t.parent.map(TargetToken.init),
+                              takesText: t.takesText)
     }
 
     public func related(_ a: TargetToken, _ b: TargetToken) async -> Bool? {

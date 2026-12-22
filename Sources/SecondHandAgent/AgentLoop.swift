@@ -2018,10 +2018,12 @@ public actor AgentLoop {
             await finish(.failed(reason: "open-app is not available here"))
             return
         }
-        let found = await untilStopped { await launcher.apps(named: name) } ?? []
+        let candidates = await untilStopped { await launcher.apps(named: name) } ?? []
         if t.abort != nil || stopRequested { return }
+        let found = candidates.filter { $0.refusal == nil }
         guard let app = found.first else {
-            await finish(.failed(reason: Self.noSuchApp(name)))
+            // Only copies it may not start: say why.
+            await finish(.failed(reason: candidates.first?.refusal.map { Self.refusedApp(candidates[0].name, $0) } ?? Self.noSuchApp(name)))
             return
         }
         let context = ActionContext(frontmostBundleID: app.bundleID)
@@ -2032,6 +2034,13 @@ public actor AgentLoop {
             return
         }
         var verdict = dependencies.safety.review(c, context: context)
+        // A helper inside a protected app's bundle is protected too.
+        for id in app.enclosingBundleIDs {
+            if case .block = verdict { break }
+            if case .block = dependencies.safety.review(c, context: ActionContext(frontmostBundleID: id)) {
+                verdict = dependencies.safety.review(c, context: ActionContext(frontmostBundleID: id))
+            }
+        }
         if case .confirm(let reason) = verdict {
             switch await askUserToConfirm(reason, turn: t, record: nil) {
             case .approved: verdict = .allow
@@ -2121,6 +2130,14 @@ public actor AgentLoop {
 
     /// The receipt reason when no installed app has the name.
     static func noSuchApp(_ name: String) -> String { "No app named \(name) is installed." }
+
+    /// The receipt reason when every app with the name is one `open-app` may not start.
+    static func refusedApp(_ name: String, _ why: LaunchRefusal) -> String {
+        switch why {
+        case .notInApplicationsFolder: "\(name) is not in an Applications folder, so it was not opened."
+        case .quarantined: "\(name) was downloaded and has not been opened by the person yet, so it was not opened."
+        }
+    }
 
     private func runTiming(_ c: ParsedCommand, turn t: TurnState) async {
         let start = clock.now()

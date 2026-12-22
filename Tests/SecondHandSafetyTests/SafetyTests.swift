@@ -108,7 +108,12 @@ func harmlessTitlesPass(_ title: String) {
 @Test func customPolicyLists() {
     let p = DefaultSafetyPolicy(blockedBundleIDs: ["com.example.vault"], protectedSettingsWords: [])
     #expect(isBlock(p.review(click, context: ActionContext(frontmostBundleID: "com.example.vault"))))
-    #expect(p.review(click, context: ActionContext(frontmostBundleID: "com.apple.Terminal")) == .allow)
+    #expect(p.review(click, context: ActionContext(frontmostBundleID: "com.apple.keychainaccess")) == .allow, "the custom list replaces the defaults")
+    // Terminals come from `terminalApps` (one list), so they stay protected with a custom blocked list.
+    #expect(isBlock(p.review(click, context: ActionContext(frontmostBundleID: "com.apple.Terminal"))))
+    var noTerminals = p
+    noTerminals.terminalApps = [:]
+    #expect(noTerminals.review(click, context: ActionContext(frontmostBundleID: "com.apple.Terminal")) == .allow)
 }
 
 // MARK: - Credentials
@@ -339,4 +344,33 @@ private func typing(_ t: String) -> ParsedCommand { ParsedCommand(seq: 1, frame:
     let messages = FocusFacts(bundleID: "com.google.Chrome", role: "AXTextArea", placeholder: "Messages")
     #expect(policy.review(ret, context: ActionContext(frontmostBundleID: "com.google.Chrome"), focus: messages) == .confirm(reason: "This would send what is typed in Chrome."))
     #expect(DefaultSafetyPolicy.hasWord("say", in: "What do you say?") && !DefaultSafetyPolicy.hasWord("say", in: "essay"))
+}
+
+
+// MARK: - Review 6: protected apps
+
+@Test func protectedAppsMatchAsFamiliesIgnoringCase() {
+    let policy = DefaultSafetyPolicy()
+    let table: [(String, Bool)] = [
+        ("com.apple.Terminal", true), ("COM.APPLE.TERMINAL", true), ("com.googlecode.iterm2.nightly", true), ("org.alacritty", true),
+        ("co.zeit.hyper", true), ("org.tabby", true), ("com.apple.ScriptEditor2", true), ("com.apple.Automator", true),
+        ("com.apple.installer", true), ("com.apple.loginwindow", true), ("com.1password.1password.beta", true),
+        ("com.apple.calculator", false), ("com.apple.TerminalHelperX", false), ("com.example.automator", false),
+    ]
+    for (bundle, protected) in table { #expect(policy.isProtected(bundle) == protected, "\(bundle)") }
+    let open = ParsedCommand(seq: 1, frame: nil, sourceLine: "", command: .openApp("x"))
+    #expect(policy.review(open, context: ActionContext(frontmostBundleID: "com.googlecode.iterm2.nightly"))
+            == .block(reason: "com.googlecode.iterm2.nightly is protected; Second Hand does not operate it"))
+    let click = ParsedCommand(seq: 1, frame: nil, sourceLine: "", command: .click(at: nil, button: .left, count: 1))
+    #expect(policy.review(click, context: ActionContext(frontmostBundleID: "org.alacritty")) == .block(reason: "org.alacritty is protected; Second Hand does not operate it"),
+            "for every input, not only open-app")
+}
+
+@Test func everyTerminalIsProtectedFromOneList() {
+    for bundle in DefaultSafetyPolicy.defaultTerminalApps.keys {
+        #expect(DefaultSafetyPolicy.defaultBlockedBundleIDs.contains(bundle), "\(bundle)")
+    }
+    var policy = DefaultSafetyPolicy(blockedBundleIDs: [])
+    policy.terminalApps["com.example.term"] = "Term"
+    #expect(policy.isProtected("com.example.term"), "a terminal added to the list is protected at once")
 }

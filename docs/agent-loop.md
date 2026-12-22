@@ -382,6 +382,12 @@ workspace: `AppOpener`).
   with the name, a running one comes first, then the folders' order; the note says which
   one was opened. No match: it does not run, receipt `failed: No app named X is
   installed.`, so the model can find another way.
+- **Where it may start apps from.** A running app may be brought to the front wherever it
+  lives (the person started it). One that does not run is started only from an Applications
+  folder, and never while it was downloaded and not yet opened by the person (a quarantine
+  attribute without the user-approved flag). When only such copies match: `failed: X is not
+  in an Applications folder, so it was not opened.` or `failed: X was downloaded and has not
+  been opened by the person yet, so it was not opened.`
 - **Safety.** Protected apps (`blockedBundleIDs`, the person's own additions included) and
   Second Hand itself are refused like other protected targets: `blocked: <bundle id> is
   protected; Second Hand does not operate it`. Nothing else needs a confirmation; it is not

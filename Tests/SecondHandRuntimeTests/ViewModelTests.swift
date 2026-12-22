@@ -304,7 +304,9 @@ func setupCheckerGradesFromMeasurements() async throws {
         turns.append([.action("click \(Int(b.rect.midX)),\(Int(b.rect.midY))\n")])
     }
     let model = ScriptedModelSession(turns: turns, capabilities: ProviderCapabilities(preferredCoordinates: .pixels, maxImageLongSide: 1280))
-    let checker = SetupChecker(catalog: TestCatalog.catalog, factory: LiveConfiguration(catalog: TestCatalog.catalog).sessionFactory)
+    // The default 1280 x 800 screen (no display), as the scripted model learned the targets.
+    let checker = SetupChecker(catalog: TestCatalog.catalog, factory: LiveConfiguration(catalog: TestCatalog.catalog).sessionFactory,
+                               display: { (.zero, 1) })
     let config = SessionConfig(systemPrompt: "actor", modelID: "fast-actor", apiKey: APIKeyReference(keychainAccount: "x"))
     let report = try await checker.run(TestCatalog.fastSetup, actor: model, config: config)
     #expect(report.result.groundingTargets == 10)

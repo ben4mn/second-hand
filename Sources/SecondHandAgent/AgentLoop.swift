@@ -791,7 +791,7 @@ public actor AgentLoop {
     }
 
     private func speculate(_ text: String, generation: Int) async -> String? {
-        guard let frame = await encodeLatest(maxLongSide: caps(.planner).maxImageLongSide), generation == speculationGeneration else { return nil }
+        guard let frame = await encodeLatest(for: caps(.planner)), generation == speculationGeneration else { return nil }
         speculativeCall = generation
         let reply = await callRole(.planner, TurnInput(userText: Self.planQuestion(task: text, reason: nil, receipts: []), frames: [frame.frame]),
                                    stoppable: false)
@@ -1153,7 +1153,7 @@ public actor AgentLoop {
         if !again { updateContinuation.yield(.turnStarted(number)) }
 
         // Frame
-        guard let sent = await encodeLatest(maxLongSide: actorCaps.maxImageLongSide) else {
+        guard let sent = await encodeLatest(for: actorCaps) else {
             return TurnResult(end: .failed("No screen frame is available (is Screen Recording allowed?)"))
         }
         let startFrame = sent.info.id
@@ -2608,7 +2608,7 @@ public actor AgentLoop {
             latency.record(LatencySample(stage: .doneCheck, from: start, to: clock.now()))
             updateContinuation.yield(.activity(nil))
         }
-        guard let frame = await encodeLatest(maxLongSide: caps(.watcher).maxImageLongSide) else { return unchecked }
+        guard let frame = await encodeLatest(for: caps(.watcher)) else { return unchecked }
         let q = """
         Task: \(task)
         The assistant says the task is done: \(summary.isEmpty ? "(no summary)" : summary)
@@ -2656,7 +2656,7 @@ public actor AgentLoop {
     private func classifyStall() async {
         var reply: RoleReply?
         await during(.recovering) {
-            guard let frame = await encodeLatest(maxLongSide: caps(.watcher).maxImageLongSide) else { return }
+            guard let frame = await encodeLatest(for: caps(.watcher)) else { return }
             let q = """
             Task: \(task)
             The screen has not changed for \(settings.stallTurns) turns. Recent receipts: \(pendingReceipts.map(\.description).joined(separator: ", "))
@@ -2686,7 +2686,7 @@ public actor AgentLoop {
     }
 
     private func plan(reason: String?) async {
-        guard let frame = await encodeLatest(maxLongSide: caps(.planner).maxImageLongSide) else { return }
+        guard let frame = await encodeLatest(for: caps(.planner)) else { return }
         let q = Self.planQuestion(task: task, reason: reason, receipts: pendingReceipts)
         guard let text = await callRole(.planner, TurnInput(userText: q, frames: [frame.frame])), !text.isEmpty else { return }
         usePlan(text.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -3011,8 +3011,12 @@ public actor AgentLoop {
         return c
     }
 
-    private func encodeLatest(maxLongSide: Int) async -> (frame: SentFrame, info: FrameInfo)? {
+    /// The newest frame, encoded for a role: its `maxImageLongSide`, within its
+    /// `maxImagePixels` for this picture's shape.
+    private func encodeLatest(for caps: ProviderCapabilities) async -> (frame: SentFrame, info: FrameInfo)? {
         guard let info = dependencies.frames.latest() else { return nil }
+        let p = info.pictureSize
+        let maxLongSide = caps.pictureLongSide(aspect: max(p.width, p.height) / max(1, min(p.width, p.height)))
         do {
             let enc = try await dependencies.frames.encode(info.id, as: settings.encoding, maxLongSide: maxLongSide)
             await record(.captureToEncoded, from: info.capturedAt, to: enc.encodedAt, turn: turnNumber)

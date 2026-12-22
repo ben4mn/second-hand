@@ -22,6 +22,9 @@ public struct ProviderCapabilities: Hashable, Sendable {
     public var preferredCoordinates: CoordinateSpace
     /// Largest image side worth sending; frames are downscaled to fit.
     public var maxImageLongSide: Int
+    /// Most pixels a picture may have; nil: no limit known. A server that shrinks a larger
+    /// picture would make the model's coordinates refer to a picture the loop never sent.
+    public var maxImagePixels: Int?
     /// Provider supports prompt caching (keep the system prompt byte-stable).
     public var supportsPromptCaching: Bool
     /// Set when the model answers in pixels of a picture its server resized
@@ -35,7 +38,9 @@ public struct ProviderCapabilities: Hashable, Sendable {
 
     public init(liveVideo: LiveVideo? = nil, liveAudioIn: Bool = false, audioOut: Bool = false,
                 preferredCoordinates: CoordinateSpace = .pixels, maxImageLongSide: Int = 1568,
-                supportsPromptCaching: Bool = false, modelImageResize: ImageResizeRule? = nil, isLocal: Bool = false) {
+                supportsPromptCaching: Bool = false, modelImageResize: ImageResizeRule? = nil, isLocal: Bool = false,
+                maxImagePixels: Int? = nil) {
+        self.maxImagePixels = maxImagePixels
         self.liveVideo = liveVideo
         self.liveAudioIn = liveAudioIn
         self.audioOut = audioOut
@@ -44,6 +49,13 @@ public struct ProviderCapabilities: Hashable, Sendable {
         self.supportsPromptCaching = supportsPromptCaching
         self.modelImageResize = modelImageResize
         self.isLocal = isLocal
+    }
+
+    /// The long side to send a picture of `aspect` (long side over short side) at:
+    /// `maxImageLongSide`, and small enough to stay within `maxImagePixels`.
+    public func pictureLongSide(aspect: Double) -> Int {
+        guard let px = maxImagePixels, px > 0, aspect >= 1 else { return maxImageLongSide }
+        return max(2, min(maxImageLongSide, Int((Double(px) * aspect).squareRoot().rounded(.down))))
     }
 
     /// The picture size the model's coordinates refer to, for a picture sent at `sent`.

@@ -80,6 +80,18 @@ error).
   resized size and the agent maps clicks against it. Catalog `extraParams` are merged
   into every request.
   `liveOnly` models (Gemini Live) are refused until a live session exists.
+- **Picture size.** Up to a cap of 1280 the capture stream is sized by the tile budget
+  (768 tiles of 32 px, about 0.79 MP) and the role's cap applies, as always: 1280 x 536 on a
+  3440 x 1440 display. When a role in use has a larger cap, the stream follows the largest
+  one (`CaptureConfiguration.sized(for:)`): its long side is that cap, never more pixels
+  than the display has points (`atMostOnePixelPerPoint`: a 1512 x 982-point laptop gets
+  1512 x 982 at any cap above), and within that role's `maxImagePixels`. Each role's picture
+  is then its own cap, within its own pixel limit (`ProviderCapabilities.pictureLongSide`).
+  Anthropic's limit is 1.15 MP (its API shrinks larger pictures, which would make the
+  model's coordinates refer to a picture that was not sent). A cap of 2560 sends 2560 x 1072
+  on a 3440 x 1440 display. The readiness check draws its probes for the main display at
+  the size the loop sends there (`SetupChecker.probeSource`). Everything else works in
+  screen points (click mapping, the stale check, the owner checks) and does not change.
 
 ## Agent loop (`SecondHandAgent`)
 

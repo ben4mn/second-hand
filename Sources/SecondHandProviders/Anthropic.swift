@@ -46,7 +46,11 @@ public final class AnthropicSession: ModelSession {
                            environment: environment, options: sessionOptions, connections: connections)
     }
 
-    public static let defaultCapabilities = ProviderCapabilities(preferredCoordinates: .pixels, maxImageLongSide: 1568, supportsPromptCaching: true)
+    /// The API shrinks a picture above 1568 pixels on the long side or about 1.15 megapixels
+    /// (about 1,600 tokens): pictures stay within both, so the model's coordinates refer to
+    /// the picture that was sent.
+    public static let defaultCapabilities = ProviderCapabilities(preferredCoordinates: .pixels, maxImageLongSide: 1568, supportsPromptCaching: true,
+                                                                 maxImagePixels: 1_150_000)
 
     public var events: AsyncStream<ModelEvent> { core.events }
     public func start(_ config: SessionConfig) async throws { try await core.start(config) }

@@ -39,8 +39,8 @@ final class ScreenCaptureKitProducer: NSObject, FrameProducer, SCStreamOutput, S
         let bounds = CGDisplayBounds(display.displayID)
         let scale = CGFloat(filter.pointPixelScale)
         let geometry = DisplayGeometry(displayID: display.displayID, frame: bounds, scale: scale)
-        let source = PixelSize(width: Int((bounds.width * scale).rounded()), height: Int((bounds.height * scale).rounded()))
-        let output = TileBudgetSizer.outputSize(for: source, budget: configuration.tileBudget)
+        let output = TileBudgetSizer.outputSize(points: bounds.size, scale: scale, budget: configuration.tileBudget,
+                                                atMostOnePixelPerPoint: configuration.atMostOnePixelPerPoint)
 
         let config = SCStreamConfiguration()
         config.width = output.width

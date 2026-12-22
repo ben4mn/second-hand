@@ -90,6 +90,19 @@ public enum TileBudgetSizer {
         return make(short: 2)
     }
 
+    /// The stream's size for a display of `points` at `scale` pixels per point. With
+    /// `atMostOnePixelPerPoint` the long side is also at most the display's long side in points:
+    /// one pixel per point is as legible as any 1x display, and more only costs tokens.
+    public static func outputSize(points: CGSize, scale: CGFloat, budget: TileBudget, atMostOnePixelPerPoint: Bool) -> PixelSize {
+        let source = PixelSize(width: Int((points.width * scale).rounded()), height: Int((points.height * scale).rounded()))
+        var b = budget
+        if atMostOnePixelPerPoint {
+            let p = max(2, Int(max(points.width, points.height).rounded(.down)))
+            b.maxLongSide = min(b.maxLongSide ?? p, p)
+        }
+        return outputSize(for: source, budget: b)
+    }
+
     static func evenFloor(_ v: Double) -> Int { max(2, (Int(v.rounded(.down)) / 2) * 2) }
     static func evenRound(_ v: Double) -> Int { max(2, Int((v / 2).rounded()) * 2) }
 }

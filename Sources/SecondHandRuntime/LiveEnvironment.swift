@@ -67,6 +67,43 @@ public struct LiveConfiguration: Sendable {
     }
 }
 
+extension CaptureConfiguration {
+    /// Up to this cap the stream is sized as it always was, by the tile budget.
+    public static let tileBudgetCap = 1280
+
+    /// Sized for the pictures the roles in use ask for. When no role's cap is above
+    /// `tileBudgetCap`, unchanged: the tile budget sizes the stream as before. Above it, the
+    /// stream's long side is the largest cap, never more pixels than the display has points
+    /// (`atMostOnePixelPerPoint`), and within that role's `maxImagePixels`.
+    public func sized(for roles: [ProviderCapabilities]) -> CaptureConfiguration {
+        guard let largest = roles.map(\.maxImageLongSide).max(), largest > Self.tileBudgetCap else { return self }
+        var c = self
+        let area = roles.filter { $0.maxImageLongSide == largest }.compactMap(\.maxImagePixels).min()
+        let tile = c.tileBudget.tileSize
+        c.tileBudget = TileBudget(tileSize: tile, maxTiles: area.map { max(1, $0 / (tile * tile)) } ?? Int(Int32.max), maxLongSide: largest)
+        c.atMostOnePixelPerPoint = true
+        return c
+    }
+}
+
+/// The picture the loop sends a role on a display: the stream's size, then the role's cap.
+public enum LivePicture {
+    public static func size(points: CGSize, scale: CGFloat, capture: CaptureConfiguration, role: ProviderCapabilities) -> PixelSize {
+        let stream = TileBudgetSizer.outputSize(points: points, scale: scale, budget: capture.tileBudget,
+                                                atMostOnePixelPerPoint: capture.atMostOnePixelPerPoint)
+        let aspect = Double(stream.longSide) / Double(max(1, min(stream.width, stream.height)))
+        return FrameEncoder.targetSize(for: stream, maxLongSide: role.pictureLongSide(aspect: aspect))
+    }
+
+    /// The main display's size in points and its pixels per point. Reads display facts only.
+    public static func mainDisplay() -> (points: CGSize, scale: CGFloat) {
+        let id = CGMainDisplayID()
+        let bounds = CGDisplayBounds(id)
+        let scale = CGDisplayCopyDisplayMode(id).map { CGFloat($0.pixelWidth) / max(1, CGFloat($0.width)) } ?? 1
+        return (bounds.size, scale)
+    }
+}
+
 /// The real thing: ScreenCaptureKit frames, CGEvent input with the user-wins event
 /// tap, the click-through overlay, Accessibility context, provider clients and the
 /// audit log.
@@ -107,7 +144,9 @@ public struct LiveEnvironment: SessionEnvironment {
         }
         let overlay = await overlayMade
 
-        let capture = CaptureFrameSource(configuration: cfg.capture)
+        // The stream delivers the largest picture a role in use asks for (`sized(for:)`).
+        let roleCaps = ModelRole.allCases.filter { $0 != .planner || setup.planner != nil }.map { factory.capabilities(for: setup.choice(for: $0)) }
+        let capture = CaptureFrameSource(configuration: cfg.capture.sized(for: roleCaps))
         let audit: any AuditSink & Closable = Self.auditSink(cfg.auditLocation)
 
         var components = SessionComponents(

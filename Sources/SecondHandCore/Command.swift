@@ -91,6 +91,10 @@ public enum Command: Hashable, Sendable {
     case move(to: ActionPoint, speed: MoveSpeed?)
     /// `click [x,y] [left|right|middle] [xN]`. `at == nil` clicks where the pointer is.
     case click(at: ActionPoint?, button: MouseButton, count: Int)
+    /// `click eN [left|right|middle] [xN]`: clicks the center of element `eN` of the element
+    /// list sent with the turn. The agent loop finds the element again at click time
+    /// (`ElementSource.locate`) and runs it as a `click` at that point (`resolved(at:)`).
+    case clickElement(ElementID, button: MouseButton, count: Int)
     /// `drag x,y -> x,y` with the left button.
     case drag(from: ActionPoint, to: ActionPoint)
     /// `scroll dy[,dx] [at x,y]`, in wheel notches. Positive `dy` reveals content
@@ -147,7 +151,7 @@ public enum Command: Hashable, Sendable {
         switch self {
         case .frame: "frame"
         case .move: "move"
-        case .click: "click"
+        case .click, .clickElement: "click"
         case .drag: "drag"
         case .scroll: "scroll"
         case .type, .typeDelta: "type"
@@ -174,7 +178,7 @@ public enum Command: Hashable, Sendable {
     public var category: CommandCategory {
         switch self {
         case .frame: .binding
-        case .move, .click, .drag, .scroll: .pointer
+        case .move, .click, .clickElement, .drag, .scroll: .pointer
         case .type, .typeDelta, .key: .keyboard
         case .hold(let t): if case .mouse = t { .pointer } else { .keyboard }
         case .release(let t): if case .key = t { .keyboard } else { .pointer }
@@ -188,8 +192,23 @@ public enum Command: Hashable, Sendable {
     /// True for commands that send synthetic input to the Mac.
     public var isInput: Bool { category == .pointer || category == .keyboard }
 
+    /// The element this command targets (`click e7`), if any. Resolve it to a point with
+    /// `resolved(at:)` before review and execution.
+    public var element: ElementID? {
+        if case .clickElement(let id, _, _) = self { return id }
+        return nil
+    }
+
+    /// This command with its element target replaced by `point`: `click e7 right` becomes
+    /// `click 412,88 right`. Any other command comes back unchanged.
+    public func resolved(at point: ActionPoint) -> Command {
+        if case .clickElement(_, let button, let count) = self { return .click(at: point, button: button, count: count) }
+        return self
+    }
+
     /// The point where this command acts, if any. Used for the stale-frame check,
-    /// accessibility lookups (safety context) and intent previews.
+    /// accessibility lookups (safety context) and intent previews. Nil for `clickElement`:
+    /// its point is known only once the element is found again (`resolved(at:)`).
     public var anchor: ActionPoint? {
         switch self {
         case .move(let p, _): p

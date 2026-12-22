@@ -264,7 +264,7 @@ func randomKey(_ rng: inout SplitMix64) -> Key {
 }
 
 func randomCommand(_ rng: inout SplitMix64) -> Command {
-    switch Int.random(in: 0..<23, using: &rng) {
+    switch Int.random(in: 0..<24, using: &rng) {
     case 0: return .frame(FrameID(UInt64.random(in: 0...1_000_000, using: &rng)))
     case 1: return .move(to: randomPoint(&rng), speed: [nil, .instant, .fast, .smooth].randomElement(using: &rng)!)
     case 2: return .click(at: Bool.random(using: &rng) ? randomPoint(&rng) : nil, button: MouseButton.allCases.randomElement(using: &rng)!, count: Int.random(in: 1...3, using: &rng))
@@ -290,6 +290,8 @@ func randomCommand(_ rng: inout SplitMix64) -> Command {
     case 19: return .label(randomPoint(&rng), text: randomString(&rng))
     case 20: return .clear
     case 21: return .openApp("App " + randomString(&rng))
+    case 22: return .clickElement(ElementID(Int.random(in: 1...500, using: &rng)), button: MouseButton.allCases.randomElement(using: &rng)!,
+                                  count: Int.random(in: 1...3, using: &rng))
     default: return .type(String(repeating: "long text ", count: Int.random(in: 1...30, using: &rng)))
     }
 }

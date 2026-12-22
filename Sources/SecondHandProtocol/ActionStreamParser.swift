@@ -133,11 +133,16 @@ public struct ActionStreamParser: Sendable {
         let outcome = LineParser.parse(line)
 
         if case .typeStreaming(let ts) = previous {
-            // The line opened with `type "`, so the parser always yields `.type`.
-            guard case .command(.type(let full), let notes) = outcome else {
+            // The line opened with `type "` (after a `frame <id>` prefix, whose `.frame` went
+            // out when streaming began), so the parser always yields `.type`.
+            var typed = outcome
+            if case .framed(_, _, let rest) = outcome { typed = rest }
+            guard case .command(.type(let full), let notes) = typed else {
                 addIssue(.invalidArguments, "streamed type line did not parse", line: line, seq: ts.seq)
                 return
             }
+            var source = text
+            if case .framed(_, let split, _) = outcome { source = String(decoding: line[split.restStart...], as: UTF8.self) }
             let fullScalars = Array(full.unicodeScalars)
             let emittedScalars = Array(ts.emitted.unicodeScalars)
             if fullScalars.count >= emittedScalars.count, fullScalars[..<emittedScalars.count].elementsEqual(emittedScalars) {
@@ -150,12 +155,22 @@ public struct ActionStreamParser: Sendable {
                 addIssue(.repaired, "streamed text diverged from final text", line: line, seq: ts.seq)
             }
             for n in notes { addIssue(.repaired, n, line: line, seq: ts.seq) }
-            out.append(ParsedCommand(seq: ts.seq, frame: ts.frame, sourceLine: text, command: .type(full), textAlreadyStreamed: true))
+            out.append(ParsedCommand(seq: ts.seq, frame: ts.frame, sourceLine: source, command: .type(full), textAlreadyStreamed: true))
             return
         }
 
+        if case .framed(let id, let split, let rest) = outcome {
+            // `frame 3 click 5,5`: the same commands as the lines `frame 3` and `click 5,5`.
+            emit(.command(.frame(id), notes: []), sourceLine: String(decoding: line[..<split.prefixEnd], as: UTF8.self), line: line, into: &out)
+            emit(rest, sourceLine: String(decoding: line[split.restStart...], as: UTF8.self), line: line, into: &out)
+            return
+        }
+        emit(outcome, sourceLine: text, line: line, into: &out)
+    }
+
+    private mutating func emit(_ outcome: LineOutcome, sourceLine: String, line: [UInt8], into out: inout [ParsedCommand]) {
         switch outcome {
-        case .ignorable:
+        case .ignorable, .framed:
             return
         case .issue(let kind, let message):
             addIssue(kind, message, line: line)
@@ -164,7 +179,7 @@ public struct ActionStreamParser: Sendable {
             nextSeq += 1
             if case .frame(let id) = cmd { currentFrame = id }
             for n in notes { addIssue(.repaired, n, line: line, seq: seq) }
-            out.append(ParsedCommand(seq: seq, frame: currentFrame, sourceLine: text, command: cmd))
+            out.append(ParsedCommand(seq: seq, frame: currentFrame, sourceLine: sourceLine, command: cmd))
         }
     }
 
@@ -192,7 +207,15 @@ public struct ActionStreamParser: Sendable {
             switch LinePrefix.typeOpen(buffer, end: buffer.count) {
             case .maybe: return
             case .no: state = .notType; return
-            case .body(let start):
+            case .body(let start, let prefix):
+                if let prefix {
+                    // `frame 3 type "...`: the binding goes out first, as its own line would.
+                    let seq = nextSeq
+                    nextSeq += 1
+                    currentFrame = prefix.id
+                    out.append(ParsedCommand(seq: seq, frame: prefix.id, sourceLine: String(decoding: buffer[..<prefix.end], as: UTF8.self),
+                                             command: .frame(prefix.id)))
+                }
                 state = .typeStreaming(TypeStream(seq: nextSeq, frame: currentFrame, decodePos: start, emitted: "", closed: false))
                 nextSeq += 1
             }

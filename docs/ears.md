@@ -121,6 +121,22 @@ implements):
 Voice events (not audio) also go into the running session's events as
 `SessionEvent.voice`, which `HUDState.voice` (`VoiceCaption`) folds for the HUD.
 
+A session that stays open after `done` (`AgentSettings.staysOpenAfterDone`, docs/agent-loop.md,
+"A session that stays open") reports `VoiceMode.conversation(state)` instead of
+`running(state)`. It is routed as `running` except in two states:
+
+| Voice event | Waiting for the next request | Paused after the user took over (mouse or keyboard) |
+|---|---|---|
+| `speechStarted` | to the agent: the idle limit holds (`listenForRequest`; not a barge-in) | - |
+| `stableDraft` | - | - |
+| `utteranceEnded`, text | to the agent: the next request | resume, with the words as the user's new instruction (`resumeWith`) |
+| `utteranceEnded`, noise | to the agent: the idle limit starts again | - |
+| `utteranceEnded`, stop or "that's all", "that is all", "all done" | end the conversation, as done (`endConversation`) | stop |
+
+Waiting for the next request, transcripts drive it for a live audio session too: no turn is
+open to hear the audio. Without the option, an utterance while paused does nothing, as
+before. Voice never approves a confirmation in any mode.
+
 ## Barge-in
 
 The user talks over the agent: `AgentLoop.userStartedSpeaking()` stops input at once,
@@ -137,7 +153,8 @@ utterance ends:
 
 A question is answered by voice; a confirmation is never given by voice. Speech that
 starts before the first turn goes out keeps the task text, and speech during the check
-of `done` continues the task.
+of `done` continues the task. The transcript becomes part of the task the watcher, planner
+and safety model read (`The user added: ...`).
 
 ## Speculative planning
 

@@ -17,6 +17,7 @@ it never imports Capture or Input. The app wires concrete types into
 | `acting` | Commands are executing. The model may still be streaming this turn. |
 | `waitingForUser(question\|confirmation)` | Blocked on `ask`, `confirm`, or a policy confirmation. |
 | `waitingForUser(speech)` | The user talked over the agent (voice). Input has stopped; the task continues when the utterance ends. |
+| `waitingForUser(nextRequest)` | A session that stays open after `done` (`staysOpenAfterDone`) waits for the user's next request. Not active: nothing is sent and the user's mouse and keyboard do nothing to the session (see "A session that stays open"). |
 | `paused(userInterrupt\|error\|targetChanged)` | Stopped; resumes only when the user asks. `targetChanged(text)`: the last-moment check refused the same command twice; the text tells the user what to do. |
 
 ## Transitions (`AgentState.next(on:)`)
@@ -29,6 +30,7 @@ it never imports Capture or Input. The app wires concrete types into
 | `thinking`, `acting`, `waitingForUser` | `userMessage` | `thinking` (current turn is interrupted) |
 | `thinking` | `firstCommand` | `acting` |
 | `thinking`, `acting` | `turnDrained(done: true)` | `idle` |
+| `thinking`, `acting` | `requestDone` | `waitingForUser(nextRequest)` (a `done` taken with `staysOpenAfterDone`) |
 | `thinking`, `acting` | `turnDrained(done: false)` | `thinking` (next turn: fresh frame + receipts) |
 | `thinking`, `acting` | `needsUser(w)` | `waitingForUser(w)` |
 | `waitingForUser(question)` | `userAnswered` | `thinking` |
@@ -38,8 +40,10 @@ it never imports Capture or Input. The app wires concrete types into
 | `waitingForUser(confirmation)` | `safetyReviewed(false)` | `thinking` (the safety model's BLOCK: blocked, queue dropped) |
 | `thinking`, `acting` | `userInterrupted(k)` | `paused(userInterrupt(k))` |
 | `waitingForUser` | `userInterrupted(doubleEscape)` | `paused` (other keys answer the prompt) |
+| `waitingForUser(nextRequest)` | `userInterrupted(k)` | nothing (the loop ends the session itself on a double Escape) |
 | `thinking`, `acting` | `userSpeaking` | `waitingForUser(speech)` (queued input dropped, turn interrupted) |
 | `waitingForUser(speech)` | `userMessage` | `thinking` (the transcript is the next turn's user text) |
+| `waitingForUser(nextRequest)` | `userMessage` | `thinking` (the next request) |
 | `waitingForUser(speech)` | `resume` | `thinking` (only noise was heard) |
 | `thinking`, `acting`, `waitingForUser` | `failed(m)` | `paused(error(m))` |
 | `thinking`, `acting`, `waitingForUser` | `targetChanged(m)` | `paused(targetChanged(m))` |
@@ -759,9 +763,60 @@ The loop tracks what the agent holds (`hold` that ran, not yet released).
   already.
 - A stalled turn ends after `stopGraceMs` even if the model never ends it.
 
+## A session that stays open
+
+`AgentSettings.staysOpenAfterDone` (off by default) makes one run one conversation of one
+or more requests. Off, every behaviour, every prompt byte and every timing line is as it was.
+
+- **When `done` is taken** (every rule for taking it holds, "`done` waits for the picture
+  after the last input" too), the loop reports the request once, in order
+  (`AgentUpdate.requestFinished(summary:verified:)`, as `RunOutcome.done` would give them),
+  does what the end of a run does to input (no prompt or window, `executor.abortAll(reason:
+  "request done")`, which lets go of held input and disarms user input wins), and keeps the
+  model sessions with their history, capture and Hands. It does not return from `run`: it
+  moves to `waitingForUser(nextRequest)` and sends `.waitingForNextRequest`.
+- **Waiting.** The user's mouse and keyboard do nothing to the session (no interrupt, no
+  pause, no end); a double Escape ends it. Speech is not a barge-in: `userStartedSpeaking()`
+  holds the idle limit until the utterance ends (at most `maxSpeechWaitMs`, as `takeSpeech`
+  waits), and `userFinishedSpeaking(_:)` takes text as the next request, a stop command
+  ("stop", "cancel") or the whole utterance "that's all", "that is all" or "all done" (any
+  case, any punctuation; `AgentLoop.endsConversation`) as the end, and nothing as nothing said
+  (the idle limit starts again). "Stop the video" is a request.
+- **The next request.** Typed or programmatic text comes through `submitRequest(_:source:)`;
+  given while a request runs (or before `run`), it waits, in order, and starts right after
+  the `done` before it (spoken text during a run stays talk-over). The next request is the
+  next turn's user text, with the note `TurnNote.nextRequest` ("Your earlier request is
+  finished. The User line above is the user's next request."), no receipts from the finished
+  request, and a picture captured after the request arrived, never the frame the actor saw
+  last: a settle wait from the newest frame makes live capture take a still frame, and the
+  first frame that qualifies is used, at most `turnSettleTimeoutMs` later. `.requestStarted(
+  number:text:source:)` says so. Per-request counters start again: the turn cap (turns count
+  from 1 in each request), failed and stalled turns, turns without a command, the watcher's
+  rejections and STUCK verdicts, and the planning before the first turn. User input wins is
+  armed again by the request's first command, as in any run.
+- **The end.** `endConversation()` while waiting, `stop()` while waiting, a double Escape,
+  the end words, or the idle limit (`nextRequestIdleMs`, 120 s, from when the wait started;
+  `restartIdleClock()` starts it again from zero, for the app while the pointer rests on the
+  result or the command bar is open) make `run` return `.done` with the last request's
+  summary and verdict, not `.stopped`. `endConversation()` while a request runs (or before
+  `run`) takes no request after those already given: `run` returns after the last of them,
+  with no wait (the CLI's `--then`). A request that pauses, fails or is stopped ends the run as
+  it always did; a resumed run goes on with the conversation.
+- **Resumed by voice.** `resume(note:userText:)` resumes a paused run with the user's words
+  as the next turn's user text. The runtime calls it when the user speaks after taking over
+  in a session that stays open (docs/ears.md).
+- **What the roles read.** The watcher's, planner's and safety model's questions name the
+  current request on their `Task:` (`The user's task:`) line, and before it the requests the
+  session finished, newest five, one line each: `Earlier request (finished): open Notes`. Words
+  the user added by talking over the agent, or by resuming by voice, are part of the current
+  request there: `Task: open Notes` then `The user added: the blue one`. With one request
+  and no talk-over the questions are byte for byte as before.
+- **The timing log** numbers each turn's request (`request`, below).
+
 ## Voice (docs/ears.md)
 
-- **Barge-in.** `userStartedSpeaking()` works only while thinking or acting; a question
+- **Barge-in.** `userStartedSpeaking()` barges in only while thinking or acting (waiting for
+  the next request it holds the idle limit instead, "A session that stays open"); a question
   is answered with `answer` (the runtime passes the utterance there) and a confirmation
   is never given by voice (see Prompts). Speech that starts before the first turn is sent keeps the
   task: the next turn's user text is the task, a newline, then the transcript. Speech
@@ -866,7 +921,8 @@ empty reply, a retryable error) has a line for each try.
 |---|---|
 | `run` | when the run started (Unix time, ms): the lines of one run share it |
 | `at` | when the turn ended (Unix time, ms) |
-| `turn`, `retries` | the turn's number; how often it was sent before |
+| `turn`, `retries` | the turn's number (from 1 in each request); how often it was sent before |
+| `request` | with `staysOpenAfterDone`: the number of the request the turn belongs to, from 1; absent without it |
 | `settleMs` | the waits for the screen to settle before this request (after the last turn's input, an answer or a re-plan); absent if none |
 | `lastInputToFrameMs` | from the last input the turn before posted to the capture of this turn's picture; negative when no frame came after that input (nothing new on screen); absent when no input ran since the last picture |
 | `sendToFirstTokenMs`, `firstTokenToFirstCommandMs` | as the latency stages; absent when there was none |
@@ -921,7 +977,9 @@ without element identities (tests, the script runner) every drop re-plans as bef
 
 `wait-change` timeout 3000 ms, settle quiet period 120 ms, max `wait` 10 s, stale
 radius 48 pt, JPEG quality 0.7, longest wait for a barged-in utterance to end
-(`maxSpeechWaitMs`) 30 s. No planner call before the first turn (`planFirst` false;
+(`maxSpeechWaitMs`) 30 s. A `done` ends the run (`staysOpenAfterDone` false; `secondhand run
+--then` turns it on); with it on, the wait for the next request lasts `nextRequestIdleMs`
+(120 s). No planner call before the first turn (`planFirst` false;
 `secondhand run --plan-first` turns it on; the app's "Plan before acting" is off by default).
 `done` is taken with no watcher call (`verifyDone` false; `--verify-done never`), once the model
 has seen a picture after the last input that ran: one in the same reply as input waits for the

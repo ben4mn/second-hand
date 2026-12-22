@@ -292,6 +292,29 @@ visible. The turn text also sums it up in one line, for example: `#1 ran; #2 and
 #3 were not run because open-app ended this turn. Send them again if they still
 apply.`
 
+## After `done`, in a session that stays open
+
+By default `done` ends the run. With `AgentSettings.staysOpenAfterDone` (docs/agent-loop.md,
+"A session that stays open") the session stays open for the user's next request, and the
+actor's prompt says so: the template's `{{AFTER_DONE}}` placeholder, at the end of its last
+line, becomes a short section "After done" (`ActionLanguagePrompt.render(...,
+staysOpen: true)`). Without the option it renders to nothing, so the prompt is byte for byte
+the one it was before the option existed, and with it only the end changes, so the cached
+prefix stays the same. The section says:
+
+- the session stays open after `done`, and the user may give another request, which arrives
+  as a new `User:` line with a new picture;
+- earlier requests are finished unless the user says otherwise, and what was learned doing
+  them still holds;
+- requests are often spoken, and the microphone can also hear other people or a video: if
+  the newest text asks for nothing that can be done on this Mac, the model writes
+  `done "Nothing to do."` and nothing else;
+- the `done` summary is one short sentence.
+
+The next request's turn carries the note `TurnNote.nextRequest` ("Your earlier request is
+finished. The User line above is the user's next request."), not the talk-over note, and no
+receipts from the finished request.
+
 ## Decisions (and why)
 
 1. **AST in Core, parser in Protocol.** AGENTS.md lets Input depend only on Core, and

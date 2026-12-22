@@ -472,7 +472,8 @@ secondhand run "<task>" --setup <preset|path.json> [--max-turns N] [--timeout s]
                [--classic] [--plan-first] [--verify-done always|unseen|never]
                [--latency-json out.json] [--audit out.jsonl] [--base-url URL]
                [--run-anyway] [--no-overlay] [--on-confirm deny|approve|ask]
-               [--auto-deny-confirms] [--no-elements] [--quiet]
+               [--auto-deny-confirms] [--no-elements] [--done-unseen] [--quiet]
+               [--then "<next request>" ...]
 secondhand check-setup <preset|path.json> [--measure] [--base-url URL]
 secondhand transcribe <audio-file> [--locale en-US]
 secondhand elements [--budget-ms N] [--max N] [--list]
@@ -515,6 +516,18 @@ secondhand permissions
 - `--done-unseen`: a `done` is taken at once after keys and clicks on listed elements, and
   the actor's prompt says so (`AgentSettings.doneUnseen`, `LiveConfiguration.doneUnseen`).
   Faster by one model call, but a wrong result can be reported as done. For measurement.
+- `--then "<next request>"`, as often as needed: one session runs the task and then each
+  next request in order, with the same model session and its history
+  (`AgentSettings.staysOpenAfterDone`, and the actor's prompt says the session stays open:
+  `LiveConfiguration.staysOpenAfterDone`). Each next request starts right after the `done`
+  before it, as a new `User:` line with a new picture; the session ends after the last one's
+  `done`, with no wait for another (docs/agent-loop.md, "A session that stays open").
+  `--max-turns` and `--timeout` apply to each request. A request that fails, times out or is
+  stopped ends the run with its own exit code, and the requests after it do not run; exit 0
+  only when every request ended in `done`. The trace has `request 2: <text>` when a next
+  request starts and `result: Done: <summary>` when each request ends in `done`; stdout has
+  the one outcome line, as without `--then`. `--latency-json` (with `then` in its metadata)
+  and `--audit` cover the whole session. Without `--then`, `run` is one task, as before.
 - `--no-elements`: the actor's turns carry no element list and `click "Label"` and
   `click eN` are not run (`AgentSettings.elementList` off). By default every turn has one (docs/agent-loop.md, "The
   element list in a turn").

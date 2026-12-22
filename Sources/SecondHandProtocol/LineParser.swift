@@ -275,6 +275,17 @@ indirect enum LineOutcome {
     case framed(FrameID, split: FrameSplit, rest: LineOutcome)
 }
 
+extension LineOutcome {
+    /// A command line that did not parse: an `invalidArguments` issue, also after a frame prefix.
+    var failedToParse: Bool {
+        switch self {
+        case .issue(.invalidArguments, _): true
+        case .framed(_, _, let rest): rest.failedToParse
+        default: false
+        }
+    }
+}
+
 /// Where a `frame <id> <command>` line splits: the frame part ends at `prefixEnd` (right
 /// after the id), the command starts at `restStart`. Byte offsets into the line.
 struct FrameSplit: Equatable {
@@ -305,13 +316,21 @@ enum LineParser {
 
     /// The command whose keyword starts at `s`. A `frame` line may carry one more command
     /// (never another `frame`) after its id.
+    ///
+    /// Commands are written in lower case. A line whose keyword is not all lower case
+    /// (`Click`, `Wait`, `FRAME`) and does not parse is prose (`notACommand`), not a command
+    /// that failed: `Click "=" to see the total.` must not stop the turn. One that parses in
+    /// full is a command, as before (`Click e12`).
     private static func command(_ b: [UInt8], at s: Int, end: Int, framePrefixAllowed: Bool) -> LineOutcome {
         var j = s
         while j < end, !isSpace(b[j]) { j += 1 }
         let keyword = String(decoding: b[s..<j].map(lower), as: UTF8.self)
+        let lowerCase = !b[s..<j].contains { (0x41...0x5A).contains($0) }
         var sc = ArgScanner(b: b, i: j, end: end)
         if keyword == "frame" {
-            return framePrefixAllowed ? frame(&sc) : .issue(.notACommand, "not a command")
+            guard framePrefixAllowed else { return .issue(.notACommand, "not a command") }
+            let outcome = frame(&sc)
+            return !lowerCase && outcome.failedToParse ? .issue(.notACommand, "not a command") : outcome
         }
         do {
             guard let cmd = try parseArgs(keyword, &sc) else {
@@ -319,9 +338,9 @@ enum LineParser {
             }
             return .command(cmd, notes: sc.notes)
         } catch let e as ArgError {
-            return .issue(.invalidArguments, "\(keyword): \(e.message)")
+            return lowerCase ? .issue(.invalidArguments, "\(keyword): \(e.message)") : .issue(.notACommand, "not a command")
         } catch {
-            return .issue(.invalidArguments, "\(keyword): \(error)")
+            return lowerCase ? .issue(.invalidArguments, "\(keyword): \(error)") : .issue(.notACommand, "not a command")
         }
     }
 

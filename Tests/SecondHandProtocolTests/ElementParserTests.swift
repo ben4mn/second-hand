@@ -316,3 +316,40 @@ private func items(_ chunks: [String], instantTyping: Bool) -> [String] {
         }
     }
 }
+
+// MARK: - Capitalised prose
+
+/// Review 22 Dec: prose that starts with a command word (`Click "=" to see the total.`) parsed
+/// as a command with bad arguments and stopped the turn. Commands are written in lower case:
+/// a line whose keyword is not all lower case and does not parse is prose.
+@Test(arguments: [
+    "Click \"=\" to see the total.", "Wait for the page to load.", "Type the URL first.", "Frame the picture.", "Double-click the file.",
+    "- Click the button", "1. Wait a moment", "CLICK HERE", "Done with the first step.", "Frame 3 Click the button", "Scroll down to see more.",
+])
+func capitalisedProseIsNotACommand(_ line: String) {
+    let r = ActionLanguage.parse(line, initialFrame: FrameID(1))
+    #expect(r.commands.isEmpty, "\(line)")
+    #expect(r.issues.map(\.kind) == [.notACommand], "\(line)")
+    #expect(!r.issues.contains { $0.kind.dropsALine }, "it does not stop a turn: \(line)")
+}
+
+/// A lower-case keyword with bad arguments is still a command line that did not parse.
+@Test(arguments: ["click \"=\" to see the total.", "wait for the page to load.", "type the URL first.", "frame the picture.",
+                  "frame 3 Click the button"])
+func aLowerCaseKeywordWithBadArgumentsStillStopsATurn(_ line: String) {
+    let r = ActionLanguage.parse(line, initialFrame: FrameID(1))
+    #expect(r.commands.allSatisfy { if case .frame = $0.command { true } else { false } }, "\(line)")
+    #expect(r.issues.map(\.kind) == [.invalidArguments], "\(line)")
+}
+
+/// A capitalised line that parses in full is a command, as before (keywords ignore case).
+@Test(arguments: [
+    ("Click e12", Command.clickElement(.id(ElementID(12)), button: .left, count: 1)), ("Wait 300", .wait(ms: 300)),
+    ("Type \"hi\"", .type("hi")), ("Key return", .key([KeyChord([], .named(.return))])), ("Click \"Save\"", .clickElement(.label("Save"), button: .left, count: 1)),
+    ("Done \"ok\"", .done("ok")),
+])
+func aCapitalisedCommandThatParsesStillRuns(_ line: String, _ expected: Command) {
+    let r = ActionLanguage.parse(line)
+    #expect(r.commands.map(\.command) == [expected], "\(line)")
+    #expect(r.issues.isEmpty, "\(line)")
+}

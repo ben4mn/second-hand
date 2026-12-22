@@ -69,3 +69,15 @@ private func protected(_ bundle: String) -> SafetyVerdict { .block(reason: "\(bu
     #expect(AuditRecord(session: "s", command: click, verdict: .allow, context: ActionContext(frontmostBundleID: "com.apple.calculator"), receipt: nil).bundleID
         == "com.apple.calculator", "owner not known: the app in front, as before")
 }
+
+/// T2: the audit says a held-back command was not run, as the model's receipt does, not "failed".
+@Test func theAuditRecordsAHeldBackCommandAsNotRun() {
+    let t = MonotonicInstant(nanoseconds: 1)
+    let typed = ParsedCommand(seq: 3, frame: FrameID(681), sourceLine: "", command: .type("46*19="))
+    let held = Receipt(seq: 3, outcome: .failed(reason: "not run: open-app ended this turn; you now see the screen after it. Send this again if it still applies."),
+                       startedAt: t, finishedAt: t)
+    #expect(AuditRecord(session: "s", command: typed, verdict: .allow, context: nil, receipt: held).outcome
+        == "not run: open-app ended this turn; you now see the screen after it. Send this again if it still applies.")
+    let failed = Receipt(seq: 3, outcome: .failed(reason: "no change within 3000 ms"), startedAt: t, finishedAt: t)
+    #expect(AuditRecord(session: "s", command: typed, verdict: nil, context: nil, receipt: failed).outcome == "failed: no change within 3000 ms")
+}

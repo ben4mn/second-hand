@@ -107,12 +107,16 @@ extension Receipt {
         if case .failed(let r) = outcome { r.hasPrefix("not run") } else { false }
     }
 
+    /// The outcome in words: `ok`, `stale`, `failed: reason`, and for a held-back command
+    /// `not run: ...` (no "failed"). The model's receipt and the audit log both use it.
+    public var outcomeText: String {
+        if isHeldBack, case .failed(let r) = outcome { return r }
+        return outcome.summary
+    }
+
     /// The model-facing one-liner: `#4 ok`, `#5 stale`, `#6 failed: reason`, and for a
     /// held-back command `#7 not run: ...` (no "failed").
-    public var modelText: String {
-        if isHeldBack, case .failed(let r) = outcome { return "#\(seq) \(r)" }
-        return description
-    }
+    public var modelText: String { "#\(seq) \(outcomeText)" }
 }
 
 /// Out-of-band facts the agent tells the model at the start of a turn.

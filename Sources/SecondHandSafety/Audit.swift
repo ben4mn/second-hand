@@ -51,7 +51,7 @@ public struct AuditRecord: Codable, Hashable, Sendable {
         self.init(time: time, session: session, seq: command.seq, frame: command.frame?.rawValue,
                   command: Self.redactedLine(command.command), category: command.command.category.rawValue,
                   verdict: v, reason: r, bundleID: Self.owner(of: command.command, context), targetTitle: context?.targetAXTitle,
-                  targetRole: context?.targetAXRole, outcome: receipt?.outcome.summary,
+                  targetRole: context?.targetAXRole, outcome: receipt?.outcomeText,
                   durationMs: receipt.map { Double($0.finishedAt.nanoseconds &- $0.startedAt.nanoseconds) / 1_000_000 })
     }
 

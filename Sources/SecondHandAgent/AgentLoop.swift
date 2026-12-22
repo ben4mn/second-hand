@@ -2991,7 +2991,8 @@ public actor AgentLoop {
     /// failure in any fragment wins over later `ok`s.
     private func addReceipt(_ r: Receipt, _ t: TurnState) {
         if let i = t.receipts.firstIndex(where: { $0.seq == r.seq }) {
-            if t.receipts[i].outcome == .ok { t.receipts[i] = r }
+            guard t.receipts[i].outcome == .ok else { return } // the first problem stays, and is reported once
+            t.receipts[i] = r
         } else {
             t.receipts.append(r)
         }

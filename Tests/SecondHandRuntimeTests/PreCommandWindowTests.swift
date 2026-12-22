@@ -1339,7 +1339,8 @@ func aSheetThatOpensBeforeTypeDropsIt() async throws {
                                 VM.turn(["type \"report\"", "done \"named\""])], clock: clock, policy: AllowAllPolicy(), targets: desktop)
     desktop.watch(rig.sink)
     let opened = Mutex(false)
-    desktop.react = { d, _, _ in if opened.withLock({ let o = $0; $0 = true; return !o }) { d.later(100) { $0.setFocus(sheet) } } } // a sheet appears by itself
+    // A sheet appears by itself, after "draft" (five keys, 28 ms apart) and before "report".
+    desktop.react = { d, _, _ in if opened.withLock({ let o = $0; $0 = true; return !o }) { d.later(200) { $0.setFocus(sheet) } } }
     #expect(await rig.loop.run(task: "save it as report") == .done(summary: "named", verified: true))
     #expect(desktop.typed == [.init(app: "TextEdit", text: "draftreport")], "report typed once, after the sheet was seen")
     #expect(desktop.returns.isEmpty)
@@ -1445,7 +1446,8 @@ func aFocusMoveToAnotherFieldOfTheSameWindowStops() async throws {
                         policy: AllowAllPolicy(), targets: desktop)
     desktop.watch(rig.sink)
     let moved = Mutex(false)
-    desktop.react = { d, _, _ in if moved.withLock({ let o = $0; $0 = true; return !o }) { d.later(50) { $0.setFocus(code) } } }
+    // After "Ada" (three keys, 28 ms apart), before "Lovelace".
+    desktop.react = { d, _, _ in if moved.withLock({ let o = $0; $0 = true; return !o }) { d.later(120) { $0.setFocus(code) } } }
     #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
     #expect(desktop.typed(in: "Forms") == "Ada")
 }
@@ -1946,11 +1948,13 @@ func noTypingAfterReturnOutsideADocumentEditor(app: String) async throws {
     #expect(desktop.returns == [app], "one Return, one message at most")
     let sent = await rig.actor.sent
     try #require(sent.count == 2)
-    // L2: the command ran in part, and did not fail; the model was stopped there.
+    // L2: the first command ran in part, the second not at all (it arrived while the first
+    // was typed key by key); neither failed.
     #expect(sent[1].receipts.map(\.modelText) == [
         "#1 not run in full: the Return in your text ended this turn; you now see the screen after it. Send the rest again if it still applies.",
+        "#2 not run: the Return in your text ended this turn; you now see the screen after it. Send this again if it still applies.",
     ])
-    #expect(notes(sent[1]) == ["#1 ran in part; the rest of #1 was not run because the Return in your text ended this turn. Send it again if it still applies."])
+    #expect(notes(sent[1]) == ["#1 ran in part; the rest of #1 and #2 were not run because the Return in your text ended this turn. Send them again if they still apply."])
 }
 
 /// Item 2: a rebuilt element passes only with the same parent and window title.

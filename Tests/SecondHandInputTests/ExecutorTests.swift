@@ -214,12 +214,20 @@ import SecondHandCore
 }
 
 @Suite struct KeyboardTests {
-    @Test func typeSendsUnicodeChunks() async {
-        let rig = Rig()
+    @Test func typeSendsUnicodeChunksWithoutATypingLayout() async {
+        let rig = Rig(layouts: TestLayouts(chords: USKeyboardLayout(), typing: TableKeyboardLayout([:]), capsLock: false))
         let r = await rig.run(.type("hello"))
         #expect(r.outcome == .ok)
         #expect(rig.types() == [.keyDown, .keyUp])
         #expect(rig.events.map(\.unicode) == ["hello", "hello"])
+        #expect(rig.events.allSatisfy { $0.isTagged })
+    }
+
+    @Test func typePressesTheLayoutsKeys() async {
+        let rig = Rig()
+        #expect(await rig.run(.type("hello")).outcome == .ok)
+        #expect(rig.types() == Array(repeating: [CGEventType.keyDown, .keyUp], count: 5).flatMap { $0 })
+        #expect(rig.events.filter { $0.type == .keyDown }.map(\.keyCode) == [4, 14, 37, 37, 31])
         #expect(rig.events.allSatisfy { $0.isTagged })
     }
 
@@ -241,9 +249,9 @@ import SecondHandCore
         let r = await rig.run(.type(text))
         #expect(r.outcome == .ok)
         let downs = rig.events.filter { $0.type == .keyDown }
-        #expect(downs.count == 500)
+        #expect(downs.count == 10_000, "one key each")
         #expect(downs.map(\.unicode).joined() == text)
-        #expect(rig.events.count == 1000)
+        #expect(rig.events.count == 20_000)
         #expect(rig.events.allSatisfy { $0.isTagged })
     }
 
@@ -261,7 +269,7 @@ import SecondHandCore
         await rig.run(.typeDelta("ab"))
         let r = await rig.executor.execute(parsed(.type("ab"), streamed: true), mapper: plainMapper)
         #expect(r.outcome == .ok)
-        #expect(rig.events.map(\.unicode) == ["ab", "ab"])
+        #expect(rig.events.map(\.unicode) == ["a", "a", "b", "b"], "the delta typed once, as keys; the streamed line not again")
     }
 
     @Test func chordCmdShiftT() async {

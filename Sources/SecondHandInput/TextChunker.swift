@@ -64,3 +64,30 @@ public enum TextChunker {
         return out
     }
 }
+
+/// How one chunk of typed text is posted: as a person types it. Each character the layout
+/// makes with one key press is that key (`stroke`, with its Shift or Option); the rest go as
+/// Unicode-only events (`unicode`, consecutive ones joined).
+public enum TypingPlanner {
+    public enum Step: Hashable, Sendable {
+        case stroke(Character, KeyStroke)
+        case unicode(String)
+    }
+
+    /// `capsLock`: letters are typed as Unicode, so their case is as written whatever the
+    /// app does with the Caps Lock state.
+    public static func steps(_ text: String, layout: any KeyboardLayout, capsLock: Bool) -> [Step] {
+        var out: [Step] = []
+        var run = ""
+        for c in text {
+            if let stroke = layout.stroke(for: c), !(capsLock && c.isCased) {
+                if !run.isEmpty { out.append(.unicode(run)); run = "" }
+                out.append(.stroke(c, stroke))
+            } else {
+                run.append(c)
+            }
+        }
+        if !run.isEmpty { out.append(.unicode(run)) }
+        return out
+    }
+}

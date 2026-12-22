@@ -85,6 +85,18 @@ final class EventFactory {
         return stamped(e)
     }
 
+    /// A typed character's key (`TypingPlanner`): its real key code and modifier flags, and
+    /// its character as the event's text, so apps that read key codes and apps that read text
+    /// both see it. Keypad keys carry the numeric-pad flag, as real hardware sets it.
+    func typed(_ code: CGKeyCode, text: String, down: Bool, flags: CGEventFlags) -> CGEvent? {
+        guard let e = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down) else { return nil }
+        let units = Array(text.utf16)
+        e.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+        let pad: CGEventFlags = SystemKeyboardLayout.isKeypad(code) ? .maskNumericPad : []
+        e.flags = CGEventFlags(rawValue: flags.rawValue | pad.rawValue | CGEventFlags.maskNonCoalesced.rawValue)
+        return stamped(e)
+    }
+
     /// A key event carrying `text` (at most `TextChunker.maxUnitsPerEvent` UTF-16 units).
     func unicode(_ text: String, down: Bool) -> CGEvent? {
         guard let e = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down) else { return nil }

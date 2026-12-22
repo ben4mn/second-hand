@@ -30,6 +30,11 @@ public actor InputExecutor: ActionExecutor {
         public var maxScrollNotches = 200
         /// Between typed chunks.
         public var typingInterval: Double = 0.004
+        /// Between one typed key's up and the next key's down (each held `pressDuration`). With
+        /// 12 ms down and 16 ms between, a key every 28 ms (about 36 a second): every press is a
+        /// separate down and up at least one 60 Hz frame apart, so an app that reads keys once
+        /// per frame or per run-loop pass still sees each one.
+        public var typingKeyInterval: Double = 0.016
         /// Between chords of one `key` command.
         public var chordInterval: Double = 0.02
         /// Longest wait for the user's quiet period before giving up with `.interrupted`.
@@ -591,13 +596,22 @@ public actor InputExecutor: ActionExecutor {
 
     // MARK: Keyboard
 
+    /// Types as a person does (`TypingPlanner`): the characters the current layout makes with
+    /// one key press as those keys, the rest as Unicode-only events. While Hands itself holds a
+    /// modifier (`hold shift`), everything goes as Unicode, as before: keys would come out
+    /// shifted or as shortcuts.
     private func typeText(_ text: String, _ t: Token, focusCheck: (@Sendable () async -> Bool)? = nil) async throws {
+        let asKeys = held.modifierSet.isEmpty
+        let layout: (any KeyboardLayout)? = asKeys ? await layouts.typingLayout() : nil
+        let capsLock = asKeys ? await layouts.capsLockIsOn() : false
         for (i, piece) in TextChunker.pieces(text).enumerated() {
             if i > 0 {
                 try await pause(configuration.typingInterval, t)
                 if let focusCheck, await !focusCheck() { throw FocusMoved() } // right before each chunk
             }
             switch piece {
+            case .text(let s) where layout != nil:
+                try await typeKeys(TypingPlanner.steps(s, layout: layout!, capsLock: capsLock), t, focusCheck: focusCheck)
             case .text(let s):
                 // The pair is posted back to back with no checkpoint between, so an
                 // interrupt can never leave a Unicode key down.
@@ -613,6 +627,61 @@ public actor InputExecutor: ActionExecutor {
                 try post(factory.key(code, down: false, flags: held.flags), t)
                 held.release(key: code)
             }
+        }
+    }
+
+    /// One chunk's keys. Shift and Option go down (`flagsChanged`) before the first key that
+    /// needs them and up before the first that does not, and all are up at the end. Every key
+    /// and modifier is in `held`, so an interrupt (`releaseAll`) leaves nothing down. A chunk
+    /// of keys takes about half a second, so the focus is checked before every key, not only
+    /// before the chunk: at most the key in flight goes to a new place.
+    private func typeKeys(_ steps: [TypingPlanner.Step], _ t: Token, focusCheck: (@Sendable () async -> Bool)?) async throws {
+        var mods: KeyModifiers = []
+        for (i, step) in steps.enumerated() {
+            if i > 0 {
+                try await pause(configuration.typingKeyInterval, t)
+                if let focusCheck, await !focusCheck() {
+                    try setTypingModifiers([], &mods, t)
+                    throw FocusMoved()
+                }
+            }
+            switch step {
+            case .unicode(let s):
+                try setTypingModifiers([], &mods, t)
+                try checkpoint(t)
+                guard let down = factory.unicode(s, down: true), let up = factory.unicode(s, down: false) else {
+                    throw HandsError.eventCreationFailed
+                }
+                guard send(down) else { throw HandsError.postFailed }
+                guard send(up) else { throw HandsError.postFailed }
+            case .stroke(let c, let stroke):
+                try setTypingModifiers(stroke.modifiers, &mods, t)
+                let flags = KeyCodes.flags(for: mods), text = String(c)
+                if held.isHolding(key: stroke.keyCode) {
+                    try post(factory.typed(stroke.keyCode, text: text, down: false, flags: flags), t)
+                    held.release(key: stroke.keyCode)
+                }
+                try post(factory.typed(stroke.keyCode, text: text, down: true, flags: flags), t)
+                held.press(key: stroke.keyCode)
+                try await pause(configuration.pressDuration, t)
+                try post(factory.typed(stroke.keyCode, text: text, down: false, flags: flags), t)
+                held.release(key: stroke.keyCode)
+            }
+        }
+        try setTypingModifiers([], &mods, t)
+    }
+
+    /// Moves the modifiers typing holds from `have` to `want`: ups first, then downs.
+    private func setTypingModifiers(_ want: KeyModifiers, _ have: inout KeyModifiers, _ t: Token) throws {
+        for (flag, name) in KeyCodes.modifierKeys.reversed() where have.contains(flag) && !want.contains(flag) {
+            have.remove(flag)
+            try post(factory.modifier(name, flags: KeyCodes.flags(for: have)), t)
+            held.release(modifier: name)
+        }
+        for (flag, name) in KeyCodes.modifierKeys where want.contains(flag) && !have.contains(flag) {
+            have.insert(flag)
+            try post(factory.modifier(name, flags: KeyCodes.flags(for: have)), t)
+            held.press(modifier: name)
         }
     }
 

@@ -495,7 +495,7 @@ struct Rig {
          safety: any SafetyPolicy = DefaultSafetyPolicy(), context: ActionContext = ActionContext(frontmostBundleID: "com.apple.TextEdit"),
          contextAt: @escaping @Sendable (CGPoint?) -> ActionContext? = { _ in nil },
          actorCapabilities: ProviderCapabilities = ProviderCapabilities(maxImageLongSide: 1440), defaultWatcher: Bool = true,
-         targets: (any TargetIdentifying)? = nil, elements: (any ElementSource)? = nil,
+         targets: (any TargetIdentifying)? = nil, elements: (any ElementSource)? = nil, launcher: (any AppLauncher)? = nil,
          configure: (VirtualClock, VirtualScreen) -> Void = { _, _ in }) {
         clock = VirtualClock()
         screen = VirtualScreen(clock: clock)
@@ -510,7 +510,8 @@ struct Rig {
         }
         loop = AgentLoop(dependencies: AgentDependencies(frames: screen, executor: hands, overlay: overlay, model: actor, safety: safety,
                                                          context: FixedContext(byDefault: context, at: contextAt), clock: clock,
-                                                         roles: roleSessions, audit: audit, targets: targets, elements: elements),
+                                                         roles: roleSessions, audit: audit, targets: targets, launcher: launcher,
+                                                         elements: elements),
                          settings: settings)
         clock.startAutoAdvance()
         // Watchdog: a run that is still going after 50 s of real time is stopped, so a

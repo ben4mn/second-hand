@@ -13,11 +13,11 @@ public enum CLICommand: Hashable, Sendable {
 
 /// When the watcher checks a `done` against the screen (`--verify-done`).
 public enum VerifyDone: String, Hashable, Sendable {
-    /// Every `done` (the default).
+    /// Every `done`.
     case always
     /// Only after a turn that ran input or saw the screen change (`verifyDoneOnlyWhenUnseen`).
     case unseen
-    /// Never: `done` is taken as given.
+    /// Never: `done` is taken as given (the default, `AgentSettings.verifyDone` off).
     case never
 }
 
@@ -117,8 +117,9 @@ public enum CLIParser {
     --auto-deny-confirms (same as --on-confirm deny) denies them without asking.
 
     The actor starts at once; --plan-first asks the setup's planner for a plan first and
-    waits for it. The watcher checks every done against the screen; --verify-done unseen
-    skips the check when the last turn ran no input and the screen did not change.
+    waits for it. By default done is taken at once (--verify-done never); --verify-done
+    always has the watcher check every done against the screen, and --verify-done unseen
+    skips that check when the last turn ran no input and the screen did not change.
 
     Exit codes (run): 0 done, 1 failed, 2 timeout, 3 stopped by user, 4 setup grade F.
 

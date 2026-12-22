@@ -65,6 +65,8 @@ import Testing
     #expect(try !settings("never").verifyDone)
     #expect(throws: CLIUsageError.self) { try CLIParser.parse(["run", "x", "--setup", "s", "--verify-done", "sometimes"]) }
     #expect(CLIParser.usage.contains("--verify-done always|unseen|never"))
+    #expect(CLIParser.usage.contains("By default done is taken at once"), "the help names the default, never")
+    #expect(!CLIParser.usage.contains("The watcher checks every done"), "not the old default")
 }
 
 @Test func autoDenyConfirmsOverridesATerminal() throws {

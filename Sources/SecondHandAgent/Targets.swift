@@ -311,6 +311,19 @@ struct HeldBack: Hashable, Sendable {
                         advice: "Aim inside the window, or use open-app to switch apps.")
     }
 
+    /// A click by id whose element was not found again (`ElementMiss`): `e7 is gone`. Ids mean
+    /// something only in their own list, so the model picks again from the new one.
+    static func elementMissed(_ id: ElementID, _ miss: ElementMiss) -> HeldBack {
+        HeldBack(why: "\(id) \(miss.words)", then: "you now see the newest screen. Pick it from the new list.",
+                 advice: "Pick it from the new list.")
+    }
+
+    /// The rest of a turn after a click by id that did not find its element (`#3`).
+    static func afterMissed(_ seq: Int) -> HeldBack {
+        HeldBack(why: "#\(seq) did not find its element, so the rest of the turn did not run",
+                 then: "you now see the newest screen. Send this again if it still applies.")
+    }
+
     /// The receipt of a keyboard command that ran in part (its steps before the cause).
     var partly: ReceiptOutcome {
         .failed(reason: "not run in full: \(why); \(then.replacingOccurrences(of: "Send this again", with: "Send the rest again"))")

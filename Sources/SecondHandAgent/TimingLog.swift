@@ -68,10 +68,22 @@ public struct TurnTiming: Hashable, Sendable, Codable {
     /// than 1 when the first copy was slow to answer). Nil: the model's turn did not end, so
     /// no count came.
     public var requestsSent: Int?
+    /// The element list's read, from its start to the list being in (or given up on). Absent
+    /// when the turn asked for no list (`AgentSettings.elementList` off, no element source).
+    public var elementsMs: Double?
+    /// Elements in the list sent with the picture (0: none came in time, or none lay on the
+    /// picture). Absent when no list was asked for.
+    public var elementsCount: Int?
+    /// The read stopped at its budget or its cap. Absent when no snapshot came.
+    public var elementsTruncated: Bool?
+    /// Clicks by id that found their element and ran, and clicks by coordinates (or where the
+    /// pointer is) that ran. Absent in lines written before they existed.
+    public var elementClicks: Int?
+    public var pointClicks: Int?
 
     public init(run: Double, at: Double, turn: Int, retries: Int, settleMs: Double?, sendToFirstTokenMs: Double?,
                 firstTokenToFirstCommandMs: Double?, turnTotalMs: Double, commands: Int, end: TurnEnd, pictureLongSide: Int?,
-                requestsSent: Int? = nil) {
+                requestsSent: Int? = nil, elements: TurnElementNumbers? = nil) {
         self.run = run
         self.at = at
         self.turn = turn
@@ -84,6 +96,11 @@ public struct TurnTiming: Hashable, Sendable, Codable {
         self.end = end
         self.pictureLongSide = pictureLongSide
         self.requestsSent = requestsSent
+        elementsMs = elements?.elementsMs
+        elementsCount = elements?.elementsCount
+        elementsTruncated = elements?.elementsTruncated
+        elementClicks = elements?.elementClicks
+        pointClicks = elements?.pointClicks
     }
 
     /// Nanoseconds as milliseconds, to 0.1 ms.

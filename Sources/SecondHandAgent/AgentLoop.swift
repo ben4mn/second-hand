@@ -161,12 +161,16 @@ public struct AgentDependencies: Sendable {
     public var targets: (any TargetIdentifying)?
     /// Starts apps for `open-app` (the runtime wires the workspace). Nil: `open-app` fails.
     public var launcher: (any AppLauncher)?
+    /// The element list of the front window, for every actor turn, and where its elements are
+    /// at click time (`click eN`). The runtime wires Accessibility. Nil: no list, and a click by
+    /// id is not run.
+    public var elements: (any ElementSource)?
 
     public init(frames: any FrameSource, executor: any ActionExecutor, overlay: any OverlayRenderer,
                 model: any ModelSession, safety: any SafetyPolicy,
                 context: (any ActionContextProvider)? = nil, clock: any TimeSource = SystemTimeSource(),
                 roles: [ModelRole: any ModelSession] = [:], audit: (any AuditSink)? = nil, latch: (any InterruptLatch)? = nil,
-                targets: (any TargetIdentifying)? = nil, launcher: (any AppLauncher)? = nil) {
+                targets: (any TargetIdentifying)? = nil, launcher: (any AppLauncher)? = nil, elements: (any ElementSource)? = nil) {
         self.frames = frames
         self.executor = executor
         self.overlay = overlay
@@ -179,6 +183,7 @@ public struct AgentDependencies: Sendable {
         self.latch = latch
         self.targets = targets
         self.launcher = launcher
+        self.elements = elements
     }
 
     /// The session for `role`: its own, or the actor's.
@@ -365,8 +370,21 @@ public struct AgentSettings: Hashable, Sendable {
     public var shortcutTypeWaitMs: Int = 1000
     /// A click is held back when the element under it belongs to another regular app and the
     /// point lies outside the working app's focused window, by no more than this many points
-    /// (a near miss that would bring the other app to the front). Farther away it runs.
+    /// (a near miss that would bring the other app to the front). Farther away it runs. Only
+    /// clicks by coordinates: a click by id is located first.
     public var nearMissPoints: Double = 40
+    /// Every actor turn carries the element list of the front window (`TurnInput.elements`),
+    /// read beside the picture's encode, and `click eN` clicks by id (docs/agent-loop.md, "The
+    /// element list in a turn"). Off, or without an element source, a turn has no list and a
+    /// click by id is not run.
+    public var elementList: Bool = true
+    /// The element list's time budget and element cap (`ElementSource.snapshot`).
+    public var elementListBudgetMs: Int = ElementSnapshotDefaults.budgetMs
+    public var elementListMaxElements: Int = ElementSnapshotDefaults.maxElements
+    /// One Accessibility call at the live source's messaging timeout (0.15 s). The request
+    /// waits for the list at most `elementListBudgetMs` plus this, from when the read started;
+    /// then it goes without one.
+    public var elementListCallMs: Int = 150
     /// `open-app`: the longest wait for the app to be in front with a window on screen.
     public var openAppWaitMs: Int = 5000
     /// `open-app`: if the app is not in front this long after the workspace was asked, the
@@ -523,6 +541,12 @@ public actor AgentLoop {
     private var channels: [ObjectIdentifier: SessionChannel] = [:]
     /// Encoded size and geometry of every frame sent, for mapping commands bound to it.
     private var sentFrames: [FrameID: SentFrame] = [:]
+    /// The element list sent with each of the newest frames (only the elements it listed), for
+    /// `click eN` bound to that frame; oldest first in `heldListOrder`.
+    private var heldLists: [FrameID: ElementSnapshot] = [:]
+    private var heldListOrder: [FrameID] = []
+    /// Element lists kept for clicks by id: as many as the live source can still find again.
+    static let keptLists = 4
     /// A safety verdict that arrived while the user's answer to the same prompt was being
     /// judged: it closes the prompt if that answer is refused (`.tooSoon`).
     private var heldSafetyVerdict: (id: PromptID, verdict: SafetyVerdict)?
@@ -1235,7 +1259,7 @@ public actor AgentLoop {
                           sendToFirstTokenMs: ms(m.sentAt, m.firstTokenAt),
                           firstTokenToFirstCommandMs: m.firstCommandAt.flatMap { ms(m.firstTokenAt ?? $0, $0) },
                           turnTotalMs: ms(start, end) ?? 0, commands: m.commands, end: Self.endWord(r), pictureLongSide: m.pictureLongSide,
-                          requestsSent: m.requestsSent)
+                          requestsSent: m.requestsSent, elements: m.elementNumbers)
     }
 
     /// How a turn ended, in the timing log's one word.
@@ -1251,7 +1275,7 @@ public actor AgentLoop {
         case .stalled?: return .stalled
         case .replan?: return .replan
         case .cannotProceed?: return .paused
-        case .unseen?, .holdReleased?: return .heldBack
+        case .unseen?, .holdReleased?, .missed?: return .heldBack
         case .stale?: return .stale
         case .blocked?: return .blocked
         case .declined?: return .declined
@@ -1281,8 +1305,10 @@ public actor AgentLoop {
         let turnStart = clock.now()
         if !again { updateContinuation.yield(.turnStarted(number)) }
 
-        // Frame
+        // Frame, and beside its encode the element list of the front window.
+        let listRead = startElementRead()
         guard let sent = await encodeLatest(for: actorCaps) else {
+            listRead?.timer.cancel()
             return TurnResult(end: .failed("No screen frame is available (is Screen Recording allowed?)"))
         }
         let startFrame = sent.info.id
@@ -1300,7 +1326,9 @@ public actor AgentLoop {
             expected = focus.map { $0.isUsableFocus ? .reading($0, .seen) : .none } ?? .none
             working = focus?.frontmostPID
         }
-        let input = TurnInput(userText: pendingUserText, frames: [sent.frame], receipts: pendingReceipts, notes: pendingNotes, focus: focusLine)
+        let elements = await finishElementRead(listRead, for: sent.frame, marks: &marks)
+        let input = TurnInput(userText: pendingUserText, frames: [sent.frame], receipts: pendingReceipts, notes: pendingNotes, focus: focusLine,
+                              elements: elements)
 
         // Send (unless stop arrived while encoding or waiting for the session)
         let channel = channel(for: dependencies.model)
@@ -1428,10 +1456,17 @@ public actor AgentLoop {
         if state.abort == .stale, let seq = state.staleSeq, let line = HeldBack.note(state.receipts, .afterStale(seq)) {
             pendingNotes.append(.text(line))
         }
+        // The click that missed its element has its own receipt; the line is about the rest.
+        if state.abort == .missed, let seq = state.missedSeq,
+           let line = HeldBack.note(state.receipts.filter { $0.seq != seq }, .afterMissed(seq)) {
+            pendingNotes.append(.text(line))
+        }
         // A discarded approval is not carried over: the model is not told it was given.
         if state.approvedConfirmations > 0, !state.declined, state.abort != .replan { pendingNotes.append(.confirmation(approved: true)) }
 
         marks.commands = commandSeqs.count
+        marks.elementClicks = state.elementClicks
+        marks.pointClicks = state.pointClicks
         var result = TurnResult(end: .continue, error: state.error, inputExecuted: state.inputExecuted, inputOK: state.inputOK,
                                 startFrame: startFrame, abort: state.abort, noReply: state.stalledWithoutReply, marks: marks)
         // A finished reply without a command: empty (a passing server fault: its input is kept
@@ -1480,8 +1515,82 @@ public actor AgentLoop {
                                                    !state.settledAfterLastInput || state.abort?.isUnseen == true {
             await settleAfterTurn(state, turn: number)
         }
-        await record(.turnTotal, from: turnStart, to: clock.now(), turn: number, requestsSent: marks.requestsSent)
+        latency.record(LatencySample(stage: .turnTotal, from: turnStart, to: clock.now(), turn: number, requestsSent: marks.requestsSent,
+                                     elements: marks.elementNumbers))
         return result
+    }
+
+    // MARK: - The element list
+
+    /// An element list being read for one turn: the read, and the timer that gives up on it.
+    private struct ElementRead {
+        let startedAt: MonotonicInstant
+        /// The read's snapshot (nil: none) and when it came, or nil once the timer gave up first.
+        let race: Race<(snapshot: ElementSnapshot?, at: MonotonicInstant)>
+        let timer: Task<Void, Never>
+    }
+
+    /// Starts reading the element list for an actor turn, beside the picture's encode. Nil when
+    /// the list is off or there is no element source.
+    private func startElementRead() -> ElementRead? {
+        guard settings.elementList, let source = dependencies.elements else { return nil }
+        let budget = max(0, settings.elementListBudgetMs), cap = max(0, settings.elementListMaxElements)
+        let race = Race<(snapshot: ElementSnapshot?, at: MonotonicInstant)>()
+        let start = clock.now()
+        Task.detached { [clock = dependencies.clock] in
+            let snapshot = await source.snapshot(budgetMs: budget, maxElements: cap)
+            race.finish((snapshot, clock.now()))
+        }
+        // The request never waits longer than the budget plus one Accessibility call for it.
+        let wait = UInt64(budget + max(0, settings.elementListCallMs)) * 1_000_000
+        let timer = Task.detached { [clock = dependencies.clock] in
+            try? await clock.agentSleep(nanoseconds: wait)
+            race.finish(nil)
+        }
+        return ElementRead(startedAt: start, race: race, timer: timer)
+    }
+
+    /// The turn's element list as the model reads it (`ElementListText`), in `sent`'s picture
+    /// coordinates; it is kept with `sent`'s frame for the clicks by id bound to it. Nil, with
+    /// no list kept for that frame, when none was read, it came too late, or no element lies on
+    /// the picture: the turn runs as it would without a list.
+    private func finishElementRead(_ read: ElementRead?, for sent: SentFrame, marks: inout TurnMarks) async -> String? {
+        let frame = sent.encoded.frameID
+        guard let read else {
+            dropList(frame)
+            return nil
+        }
+        let result = await read.race.value()
+        read.timer.cancel()
+        // The read's own time, or (too late) how long the request waited for it.
+        let end = result?.at ?? clock.now()
+        marks.elementsMs = TurnTiming.milliseconds(end.nanoseconds >= read.startedAt.nanoseconds ? end.nanoseconds - read.startedAt.nanoseconds : 0)
+        marks.elementsCount = 0
+        guard let snapshot = result?.snapshot else {
+            dropList(frame)
+            return nil
+        }
+        marks.elementsTruncated = snapshot.truncated
+        let mapper = mapper(for: sent)
+        guard let text = ElementListText.render(snapshot, mapper: mapper) else {
+            dropList(frame)
+            return nil
+        }
+        // Only what the model was shown: an element whose center is off the picture has no line.
+        var listed = snapshot
+        listed.elements = snapshot.elements.filter { ElementListText.pictureCoordinates($0.center, mapper) != nil }
+        marks.elementsCount = listed.elements.count
+        heldLists[frame] = listed
+        heldListOrder.removeAll { $0 == frame }
+        heldListOrder.append(frame)
+        while heldListOrder.count > Self.keptLists { heldLists[heldListOrder.removeFirst()] = nil }
+        return text
+    }
+
+    /// No list was sent with `frame` this time: an id bound to it means nothing.
+    private func dropList(_ frame: FrameID) {
+        heldLists[frame] = nil
+        heldListOrder.removeAll { $0 == frame }
     }
 
     /// Watches the actor's stream for one turn: no first event within
@@ -1589,6 +1698,9 @@ public actor AgentLoop {
             if acts, t.abort == .stale {
                 addReceipt(Receipt(seq: c.seq, outcome: HeldBack.afterStale(t.staleSeq ?? 0).receipt, startedAt: clock.now(), finishedAt: clock.now()), t)
             }
+            if acts, t.abort == .missed {
+                addReceipt(Receipt(seq: c.seq, outcome: HeldBack.afterMissed(t.missedSeq ?? 0).receipt, startedAt: clock.now(), finishedAt: clock.now()), t)
+            }
             if acts, t.abort == .replan { addReceipt(Receipt(seq: c.seq, outcome: (replanPending ?? .afterAnswer).receipt, startedAt: clock.now(), finishedAt: clock.now()), t) }
             if acts, case .unseen(let h)? = t.abort {
                 addReceipt(Receipt(seq: c.seq, outcome: h.receipt, startedAt: clock.now(), finishedAt: clock.now()), t)
@@ -1618,7 +1730,8 @@ public actor AgentLoop {
         }
     }
 
-    private func runInput(_ c: ParsedCommand, parsedAt: MonotonicInstant, turn t: TurnState) async {
+    /// `located`: a click by id, resolved to the center of the element `locate` just found.
+    private func runInput(_ c: ParsedCommand, parsedAt: MonotonicInstant, turn t: TurnState, located: Bool = false) async {
         let sentID = t.sentFrame.encoded.frameID
         let frameID = c.frame ?? sentID
         guard let mapper = mapper(for: frameID) else {
@@ -1630,12 +1743,22 @@ public actor AgentLoop {
             return
         }
 
+        if let id = c.command.element {
+            // A click by id: the element is found again now, before the review and before
+            // anything is posted, and its center is clicked like any click below.
+            guard let at = await locateElement(id, frame: frameID, mapper: mapper, command: c, turn: t) else { return }
+            let resolved = ParsedCommand(seq: c.seq, frame: c.frame, sourceLine: c.sourceLine, command: c.command.resolved(at: at))
+            await runInput(resolved, parsedAt: parsedAt, turn: t, located: true)
+            return
+        }
+
         // Stale check: the screen changed near the target since the command's frame.
         // Once this turn's own input has run, only changes before that input count:
-        // typing into one field must not make the click on the next field stale.
+        // typing into one field must not make the click on the next field stale. A click by
+        // id skips it: `locate` has just found its element there and on top.
         let point = c.command.anchor.map { mapper.screenPoint($0) }
-        if let point, dependencies.frames.hasChanged(since: frameID, until: t.frameBeforeFirstInput, near: point,
-                                                     radius: CGFloat(settings.staleRadiusPoints)) {
+        if !located, let point, dependencies.frames.hasChanged(since: frameID, until: t.frameBeforeFirstInput, near: point,
+                                                               radius: CGFloat(settings.staleRadiusPoints)) {
             // The same drop twice in a row (no input between): the pixels near the target keep
             // changing (a caret, a spinner). If the element under it is the one under it last
             // time, it runs; if not, asking a third time would not help: the run pauses. (Without
@@ -1782,7 +1905,8 @@ public actor AgentLoop {
             clicked = await untilStopped { await targets.identity(at: p) } ?? nil // where the click should put the focus
             if stopRequested || t.abort != nil { return }
             // Just outside the working app's window, on another app: it would come to the front.
-            if let h = await nearMiss(under: clicked, at: p, turn: t, targets) {
+            // Every click by coordinates (any button, any count); a click by id was located.
+            if !located, let h = await nearMiss(under: clicked, at: p, turn: t, targets) {
                 if stopRequested || t.abort != nil { return }
                 await refuseUnseen(c, h, verdict: verdict, context: context, turn: t)
                 return
@@ -1806,9 +1930,14 @@ public actor AgentLoop {
         if t.frameBeforeFirstInput == nil { t.frameBeforeFirstInput = t.frameBeforeLastInput }
         var receipt = if let steps { await runKeyboard(c, steps: steps, mapper: mapper, turn: t) } else { await execute(c, mapper: mapper) }
         if c.command.category == .pointer {
-            // Whatever its receipt says, the model has not seen what it did (a `done` waits).
+            // Whatever its receipt says, the model has not seen what it did (a `done` waits),
+            // unless it was a click by id that found its element and ran: it cannot miss.
             t.pointerInputRan = true
             if case .click = c.command {} else { t.onlyClicksRan = false }
+            if !located || receipt.outcome != .ok { t.onlyElementClicksRan = false }
+        }
+        if case .click = c.command, receipt.outcome == .ok {
+            if located { t.elementClicks += 1 } else { t.pointClicks += 1 }
         }
         switch c.command {
         case .click(let at, _, _):
@@ -2438,6 +2567,32 @@ public actor AgentLoop {
         return .nearMiss(app: workingFacts.name, other: under.appName ?? otherFacts.name)
     }
 
+    /// `click eN`: finds element N of the list sent with `frame` again, right before the click
+    /// (`ElementSource.locate`), and answers its center in `mapper`'s picture coordinates. A
+    /// miss (no list held for that frame, the id not in it, the element gone, disabled,
+    /// covered, or off the screen or the picture) gives the command its receipt and drops the
+    /// rest of the turn like a stale click, so the next turn has a new picture and list. Nil
+    /// then, and when the turn was stopped or dropped meanwhile.
+    private func locateElement(_ id: ElementID, frame: FrameID, mapper: CoordinateMapper, command c: ParsedCommand, turn t: TurnState) async -> ActionPoint? {
+        var miss = ElementMiss.notListed
+        if let list = heldLists[frame], let source = dependencies.elements {
+            guard let found = await untilStopped({ await source.locate(id, in: list) }), t.abort == nil, !stopRequested else { return nil }
+            switch found {
+            case .success(let rect):
+                if let at = ElementListText.pictureCoordinates(CGPoint(x: rect.midX, y: rect.midY), mapper) { return at }
+                miss = .offScreen // it moved off the picture the command's frame was taken from
+            case .failure(let m):
+                miss = m
+            }
+        }
+        let r = Receipt(seq: c.seq, outcome: HeldBack.elementMissed(id, miss).receipt, startedAt: clock.now(), finishedAt: clock.now())
+        addReceipt(r, t)
+        await audit(c, verdict: nil, context: nil, receipt: r)
+        t.missedSeq = c.seq
+        await abortTurn(.missed)
+        return nil
+    }
+
     /// Input after which keyboard focus is where the agent put it: a click, a drag, keys.
     static func movesFocus(_ command: Command) -> Bool {
         switch command {
@@ -2802,9 +2957,10 @@ public actor AgentLoop {
             addReceipt(Receipt(seq: c.seq, outcome: answer == .approved ? .ok : answer.receiptOutcome(turn: t, replan: replanPending),
                                startedAt: now, finishedAt: clock.now()), t)
         case .done(let summary):
-            if !settings.verifyDone, t.pointerInputRan {
+            if !settings.verifyDone, t.pointerInputRan, !t.onlyElementClicksRan {
                 // Written before the model could see what its clicks did (they may have missed):
                 // the turn ends, and the next one, with the picture after them, may say done.
+                // Clicks by id that found their element cannot miss it: then `done` is taken.
                 let h = HeldBack.doneBeforeSeeing(clicksOnly: t.onlyClicksRan)
                 addReceipt(Receipt(seq: c.seq, outcome: h.receipt, startedAt: now, finishedAt: now), t)
                 await abortTurn(.unseen(h))
@@ -3662,6 +3818,9 @@ private final class TurnState {
         /// after Return), or a command was written for a frame it was never sent: the rest of
         /// the turn is held back and the next one looks first.
         case unseen(HeldBack)
+        /// A click by id did not find its element (`missedSeq`): like `stale`, the rest of the
+        /// turn is held back and the next turn has a new picture and list.
+        case missed
 
         var isUnseen: Bool { if case .unseen = self { true } else { false } }
     }
@@ -3683,10 +3842,17 @@ private final class TurnState {
     var inputExecuted = 0
     var inputOK = 0
     /// Pointer input went to Hands in this turn (a click, drag, scroll, move or held button):
-    /// without `verifyDone` a `done` in the same reply waits for the next picture.
+    /// without `verifyDone` a `done` in the same reply waits for the next picture, unless all
+    /// of it was clicks by id that found their element and ran (`onlyElementClicksRan`).
     /// `onlyClicksRan`: all of it was clicks (for the receipt's words).
     var pointerInputRan = false
     var onlyClicksRan = true
+    var onlyElementClicksRan = true
+    /// Clicks that ran with an ok receipt: by id, and by coordinates or where the pointer is.
+    var elementClicks = 0
+    var pointClicks = 0
+    /// The click by id that did not find its element (the rest of the turn is held back).
+    var missedSeq: Int?
     var lastInputFinishedAt: MonotonicInstant?
     var frameBeforeLastInput: FrameID?
     /// The newest frame just before this turn's first input ran (bounds the stale check).
@@ -3816,4 +3982,16 @@ private struct TurnMarks {
     var pictureLongSide: Int?
     /// Copies of the request sent (`TokenUsage.requestsSent`), once the model's turn ended.
     var requestsSent: Int?
+    /// The element list: its read, what was sent, whether it was cut short (`TurnElementNumbers`).
+    var elementsMs: Double?
+    var elementsCount: Int?
+    var elementsTruncated: Bool?
+    /// Clicks that ran: by id, and by coordinates.
+    var elementClicks = 0
+    var pointClicks = 0
+
+    var elementNumbers: TurnElementNumbers {
+        TurnElementNumbers(elementsMs: elementsMs, elementsCount: elementsCount, elementsTruncated: elementsTruncated,
+                           elementClicks: elementClicks, pointClicks: pointClicks)
+    }
 }

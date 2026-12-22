@@ -1,0 +1,160 @@
+import Foundation
+import Synchronization
+
+// The app's timing log: one JSON line per turn, so a slow run can be read afterwards
+// (docs/agent-loop.md, "The timing log"). Numbers and one word per line: never the task,
+// a command, a receipt or anything the model wrote.
+
+/// How a turn ended, in one word.
+public enum TurnEnd: String, Hashable, Sendable, Codable, CaseIterable {
+    /// The turn ran and the next one follows.
+    case continued
+    /// `done` was accepted, or went to the watcher.
+    case done
+    /// An `ask`.
+    case question
+    /// Keys or typing were held back by the focus rules, or what the agent held was let go.
+    case heldBack
+    /// A command was stale, so the rest did not run.
+    case stale
+    /// A command was blocked (the policy or the safety model).
+    case blocked
+    /// The user declined a confirmation.
+    case declined
+    /// The person used the Mac around a prompt, or the target changed after approval.
+    case replan
+    /// The user took over (mouse, keyboard, voice).
+    case interrupted
+    /// The run was stopped.
+    case stopped
+    /// The model's stream went quiet (`firstByteTimeoutMs`, `streamIdleTimeoutMs`).
+    case stalled
+    /// The model or the loop failed.
+    case failed
+    /// The input could not go where it was reviewed, twice; or a macOS prompt: the run paused.
+    case paused
+    /// The reply was empty.
+    case empty
+    /// The reply had text but no command.
+    case noCommand
+}
+
+/// One turn's line in the timing log. Times in milliseconds, to 0.1 ms.
+public struct TurnTiming: Hashable, Sendable, Codable {
+    /// When the run started (Unix time in ms): the lines of one run share it.
+    public var run: Double
+    /// When the turn ended (Unix time in ms).
+    public var at: Double
+    /// The turn's number in the run (an empty reply sent again keeps it).
+    public var turn: Int
+    /// How often this turn was sent before (an empty reply, a retryable error).
+    public var retries: Int
+    /// The waits for the screen to settle before this request (after the previous turn's
+    /// input, an answer or a re-plan). Nil: none.
+    public var settleMs: Double?
+    /// `send` → the stream's first token. Nil: none came.
+    public var sendToFirstTokenMs: Double?
+    /// The first token → the first command. Nil: no command.
+    public var firstTokenToFirstCommandMs: Double?
+    /// The turn's start (before its picture is encoded) → ready for the next one (its settle
+    /// included).
+    public var turnTotalMs: Double
+    /// Commands in the reply (the pieces of a streamed `type` count once; `frame` not at all).
+    public var commands: Int
+    public var end: TurnEnd
+    /// The long side of the picture sent, in pixels.
+    public var pictureLongSide: Int?
+
+    public init(run: Double, at: Double, turn: Int, retries: Int, settleMs: Double?, sendToFirstTokenMs: Double?,
+                firstTokenToFirstCommandMs: Double?, turnTotalMs: Double, commands: Int, end: TurnEnd, pictureLongSide: Int?) {
+        self.run = run
+        self.at = at
+        self.turn = turn
+        self.retries = retries
+        self.settleMs = settleMs
+        self.sendToFirstTokenMs = sendToFirstTokenMs
+        self.firstTokenToFirstCommandMs = firstTokenToFirstCommandMs
+        self.turnTotalMs = turnTotalMs
+        self.commands = commands
+        self.end = end
+        self.pictureLongSide = pictureLongSide
+    }
+
+    /// Nanoseconds as milliseconds, to 0.1 ms.
+    static func milliseconds(_ nanoseconds: UInt64) -> Double { (Double(nanoseconds) / 100_000).rounded() / 10 }
+}
+
+/// Writes `TurnTiming` lines to `latency-YYYY-MM-DD.jsonl` (the local day) in `directory`, off
+/// the caller's path and in order. The first line written deletes the log's files that are
+/// more than `keepDays` days old. Failures are ignored: the log never stops a run.
+public final class TimingLog: Sendable {
+    public let directory: URL
+    public let keepDays: Int
+    private let queue = DispatchQueue(label: "secondhand.timing-log")
+    private let now: @Sendable () -> Date
+    private let timeZone: TimeZone
+    private let pruned = Mutex(false)
+
+    public init(directory: URL, keepDays: Int = 7, timeZone: TimeZone = .current, now: @escaping @Sendable () -> Date = { Date() }) {
+        self.directory = directory
+        self.keepDays = keepDays
+        self.timeZone = timeZone
+        self.now = now
+    }
+
+    /// The file for `date`'s day: `latency-2026-12-22.jsonl`.
+    public func fileName(for date: Date) -> String { "latency-\(Self.day(date, timeZone))" + ".jsonl" }
+
+    /// Adds one line (on the log's own queue).
+    public func append(_ timing: TurnTiming) {
+        queue.async { [self] in
+            let fm = FileManager.default
+            try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
+            let today = now()
+            if pruned.withLock({ let first = !$0; $0 = true; return first }) { prune(today: today) }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            guard var line = try? encoder.encode(timing) else { return }
+            line.append(0x0A)
+            let url = directory.appending(path: fileName(for: today))
+            if let handle = try? FileHandle(forWritingTo: url) {
+                defer { try? handle.close() }
+                _ = try? handle.seekToEnd()
+                try? handle.write(contentsOf: line)
+            } else {
+                try? line.write(to: url, options: .atomic)
+            }
+        }
+    }
+
+    /// Waits until every line handed to `append` so far is written.
+    public func flush() { queue.sync {} }
+
+    /// Deletes `latency-YYYY-MM-DD.jsonl` files whose day is more than `keepDays` days before
+    /// `today`'s. Other files are left alone.
+    private func prune(today: Date) {
+        let fm = FileManager.default
+        guard let names = try? fm.contentsOfDirectory(atPath: directory.path(percentEncoded: false)) else { return }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let start = calendar.startOfDay(for: today)
+        guard let oldest = calendar.date(byAdding: .day, value: -keepDays, to: start) else { return }
+        for name in names where name.hasPrefix("latency-") && name.hasSuffix(".jsonl") {
+            let day = name.dropFirst("latency-".count).dropLast(".jsonl".count)
+            guard let date = Self.parseDay(String(day), timeZone), date < oldest else { continue }
+            try? fm.removeItem(at: directory.appending(path: name))
+        }
+    }
+
+    private static func formatter(_ timeZone: TimeZone) -> DateFormatter {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.calendar = Calendar(identifier: .gregorian)
+        f.timeZone = timeZone
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }
+
+    static func day(_ date: Date, _ timeZone: TimeZone) -> String { formatter(timeZone).string(from: date) }
+    static func parseDay(_ s: String, _ timeZone: TimeZone) -> Date? { formatter(timeZone).date(from: s) }
+}

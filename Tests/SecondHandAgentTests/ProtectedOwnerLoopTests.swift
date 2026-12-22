@@ -34,7 +34,7 @@ struct ProtectedOwnerLoopTests {
     @Test(.timeLimit(.minutes(1)))
     func aClickOnAWindowAboveATerminalRuns() async {
         let rig = Rig(turns: [VM.turn(["click 300,300", "done"])], contextAt: terminalAt100)
-        #expect(await rig.loop.run(task: "go") == .done(summary: "", verified: true))
+        #expect(await rig.loop.run(task: "go") == .done(summary: "", verified: nil))
         #expect(await rig.hands.records.count == 1)
         #expect(await rig.audit.records.first { $0.command == "click 300,300" }?.bundleID == "com.apple.TextEdit")
     }

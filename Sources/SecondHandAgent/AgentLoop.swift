@@ -74,6 +74,9 @@ public enum AgentEvent: Hashable, Sendable {
     case userAnswered(String)
     /// The user approved or declined a confirmation.
     case userConfirmed(approved: Bool)
+    /// The safety model's verdict closed a confirmation before the user answered it: a BLOCK
+    /// (`allowed` false), or an ALLOW with `safetyModelMayAutoApprove`.
+    case safetyReviewed(allowed: Bool)
     /// Real user input (from `ActionExecutor.userInterrupts`).
     case userInterrupted(UserInterrupt.Kind)
     /// The user started talking while the agent works (voice barge-in).
@@ -107,7 +110,8 @@ extension AgentState {
             return .waitingForUser(w)
         case (.waitingForUser(.question), .userAnswered):
             return .thinking
-        case (.waitingForUser(.confirmation), .userConfirmed(let approved)):
+        case (.waitingForUser(.confirmation), .userConfirmed(let approved)),
+             (.waitingForUser(.confirmation), .safetyReviewed(let approved)):
             return approved ? .acting : .thinking
         case (.waitingForUser, .userMessage):
             return .thinking
@@ -275,9 +279,9 @@ public struct AgentSettings: Hashable, Sendable {
     public var classicPauseMs: Int = 1000
     /// After a turn's actions, how long to wait for the screen to start changing
     /// before taking the next frame anyway.
-    public var turnChangeTimeoutMs: Int = 600
+    public var turnChangeTimeoutMs: Int = 300
     /// After a turn's actions, the longest total wait for the screen to settle.
-    public var turnSettleTimeoutMs: Int = 1500
+    public var turnSettleTimeoutMs: Int = 800
     /// Type `type` lines as they stream in.
     public var instantTyping: Bool = true
     /// Turns per task before the loop pauses.
@@ -291,11 +295,13 @@ public struct AgentSettings: Hashable, Sendable {
     /// actor starts at once, and a plan made ahead (voice) is used only if it is already
     /// complete. Recovery planning after failed turns runs either way.
     public var planFirst: Bool = false
-    /// Ask the watcher to confirm `done` from a fresh frame.
-    public var verifyDone: Bool = true
+    /// Ask the watcher to confirm `done` from a fresh frame (every `done`, and always one
+    /// written in the same turn as input). Off by default: `done` is taken at once, with no
+    /// watcher call.
+    public var verifyDone: Bool = false
     /// With `verifyDone`: skip the check when the turn that wrote `done` ran no input and
     /// the screen has not changed since the frame the actor saw (it judged the current
-    /// screen itself). Off by default, so every `done` is checked.
+    /// screen itself). Off, so with `verifyDone` every `done` is checked.
     public var verifyDoneOnlyWhenUnseen: Bool = false
     /// Times the watcher may reject `done`: the next `done` then ends the run without another
     /// check, as done but not confirmed, with the watcher's last reason.
@@ -313,11 +319,11 @@ public struct AgentSettings: Hashable, Sendable {
     /// (`ReplyWording.noCommandFailure`), long before the turn limit.
     public var noCommandTurnsLimit: Int = 3
     /// Longest wait for a watcher, safety or planner reply.
-    public var roleTimeoutMs: Int = 10_000
+    public var roleTimeoutMs: Int = 5000
     /// Actor turns: the longest wait from `send` to the stream's first event. Then the
-    /// request is cancelled and the turn fails with a retryable error (resent if no input
-    /// ran). 0 turns the limit off.
-    public var firstByteTimeoutMs: Int = 20_000
+    /// request is cancelled and the turn fails with a retryable error (resent at once if no
+    /// input ran). 0 turns the limit off.
+    public var firstByteTimeoutMs: Int = 8000
     /// `firstByteTimeoutMs` for an actor on this machine (`ProviderCapabilities.isLocal`):
     /// a cold model load can take a long time.
     public var localFirstByteTimeoutMs: Int = 120_000
@@ -345,9 +351,13 @@ public struct AgentSettings: Hashable, Sendable {
     /// focus to arrive at the clicked element; if it does not, that keyboard input waits for a
     /// new frame.
     public var clickFocusWaitMs: Int = 500
-    /// After Tab, how long the loop waits for the focus to settle; after Return in a
-    /// document's text area, how long before it checks the same element still has focus.
+    /// After Tab, how long the loop waits for the focus to settle; after Return, Enter, Space
+    /// or Escape, how long before the next keyboard command reads the focus again (rule 1).
     public var keyFocusWaitMs: Int = 150
+    /// After a shortcut with Command (rule 2), the longest wait for the focus to settle before
+    /// the next keyboard command; after `open-app` (rule 3), the longest wait for the app's
+    /// focus. Both end as soon as the focus is there.
+    public var shortcutFocusWaitMs: Int = 500
     /// `open-app`: the longest wait for the app to be in front with a window on screen.
     public var openAppWaitMs: Int = 5000
     /// `open-app`: if the app is not in front this long after the workspace was asked, the
@@ -359,6 +369,9 @@ public struct AgentSettings: Hashable, Sendable {
     public var promptMinVisibleMs: Int = 500
     /// Identifies this run in the audit log.
     public var sessionID: String = UUID().uuidString
+    /// Where the loop writes one timing line per turn (`TimingLog`); nil writes none. The app
+    /// sets it (`AppSettings.agentSettings(for:)`); the CLI has `--latency-json` instead.
+    public var timingLogDirectory: URL?
 
     public init() {}
 }
@@ -501,6 +514,17 @@ public actor AgentLoop {
     private var channels: [ObjectIdentifier: SessionChannel] = [:]
     /// Encoded size and geometry of every frame sent, for mapping commands bound to it.
     private var sentFrames: [FrameID: SentFrame] = [:]
+    /// A safety verdict that arrived while the user's answer to the same prompt was being
+    /// judged: it closes the prompt if that answer is refused (`.tooSoon`).
+    private var heldSafetyVerdict: (id: PromptID, verdict: SafetyVerdict)?
+    /// Time spent waiting for the screen to settle since the last request went out.
+    private var settleSinceRequest: UInt64?
+    /// One timing line per turn (`settings.timingLogDirectory`), and this run's key there.
+    private nonisolated let timingLog: TimingLog?
+    private var runStartedAtMs: Double = 0
+
+    /// Waits until every timing line so far is written (`settings.timingLogDirectory`).
+    public nonisolated func flushTimingLog() { timingLog?.flush() }
 
     // Voice
     private enum Speech {
@@ -528,6 +552,7 @@ public actor AgentLoop {
     public init(dependencies: AgentDependencies, settings: AgentSettings = AgentSettings()) {
         self.dependencies = dependencies
         self.settings = settings
+        timingLog = settings.timingLogDirectory.map { TimingLog(directory: $0) }
         (stateChanges, stateContinuation) = AsyncStream.makeStream()
         (updates, updateContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(512))
     }
@@ -571,6 +596,9 @@ public actor AgentLoop {
         lastChangedRefusal = nil
         lastStaleDrop = nil
         targetPause = nil
+        heldSafetyVerdict = nil
+        settleSinceRequest = nil
+        runStartedAtMs = (Date().timeIntervalSince1970 * 1000).rounded()
         await dependencies.latch?.closePrompt() // nothing from an earlier run carries over
         self.task = task
         turnNumber = 0
@@ -663,7 +691,16 @@ public actor AgentLoop {
         answering = true
         let outcome = await judgeAnswer(source, at: at, question: question)
         answering = false
-        if case .tooSoon = outcome { return .tooSoon }
+        if case .tooSoon = outcome {
+            // The safety model decided while this answer was judged: as it was not taken, the
+            // verdict closes the prompt now.
+            if let held = heldSafetyVerdict, held.id == id {
+                heldSafetyVerdict = nil
+                await safetyArrived(held.verdict, for: id)
+            }
+            return .tooSoon
+        }
+        heldSafetyVerdict = nil
         guard pendingPromptID == id, let w = userWait else { return .notPending } // stopped meanwhile
         userWait = nil
         pendingPromptID = nil
@@ -1025,7 +1062,7 @@ public actor AgentLoop {
                         _ = await restoreHeld(held, record: record)
                         if let paused = takeTargetPause() { return paused }
                     }
-                case .stop, .confirmed:
+                case .stop, .confirmed, .reviewed:
                     return finishStopped()
                 }
                 continue
@@ -1113,7 +1150,9 @@ public actor AgentLoop {
             }
         }
         if stopRequested { return finishStopped() }
+        let settleStart = clock.now()
         let settled = await settle(after: nil, timeoutMs: settings.turnSettleTimeoutMs)
+        noteSettle(from: settleStart)
         if stopRequested { return finishStopped() }
         if settled?.timedOut ?? true {
             var r = record
@@ -1133,12 +1172,14 @@ public actor AgentLoop {
 
     /// Runs a turn; retries the same input after a retryable error if nothing ran yet, and
     /// at once after an empty reply (`emptyReplyRetries`, the same turn number). A reply
-    /// without a command is noted for the model's next turn.
+    /// without a command is noted for the model's next turn. A request that got no reply at
+    /// all (`firstByteTimeoutMs`) is sent again at once the first time; an error the provider
+    /// returned waits first, at least as long as it asked for (`retry-after`).
     private func runTurnWithRetries() async -> TurnResult {
         var attempt = 0
         var emptyRetries = 0
         while true {
-            let r = await runTurn(again: emptyRetries > 0)
+            let r = await runTurn(again: emptyRetries > 0, retries: attempt + emptyRetries)
             if r.reply == .empty, emptyRetries < settings.emptyReplyRetries, !stopRequested {
                 emptyRetries += 1
                 updateContinuation.yield(.noCommand(.empty(retry: emptyRetries, of: settings.emptyReplyRetries)))
@@ -1156,15 +1197,75 @@ public actor AgentLoop {
                   attempt < settings.maxTurnRetries, !stopRequested else { return r }
             attempt += 1
             updateContinuation.yield(.warning("Model error (\(e.kind.rawValue)); retrying"))
-            // At least as long as the server asked for (`retry-after`).
-            await pause(ms: max(500 * attempt, Int((e.retryAfter ?? 0) * 1000)))
+            let ms = attempt == 1 && r.noReply && e.retryAfter == nil ? 0 : max(500 * attempt, Int((e.retryAfter ?? 0) * 1000))
+            if ms > 0 { await pause(ms: ms) }
         }
     }
 
     // MARK: - One turn
 
-    /// `again`: the same turn sent again after an empty reply (no new `turnStarted`).
-    private func runTurn(again: Bool = false) async -> TurnResult {
+    /// One turn, and its line in the timing log. `again`: the same turn sent again after an
+    /// empty reply (no new `turnStarted`); `retries`: how often this turn was sent before.
+    private func runTurn(again: Bool = false, retries: Int = 0) async -> TurnResult {
+        let start = clock.now()
+        let r = await runOneTurn(again: again)
+        if let log = timingLog { log.append(timing(r, turn: turnNumber, retries: retries, from: start, to: clock.now())) }
+        return r
+    }
+
+    /// The timing log's line for a turn: numbers and one word, never text from the task, a
+    /// command or the model.
+    private func timing(_ r: TurnResult, turn: Int, retries: Int, from start: MonotonicInstant, to end: MonotonicInstant) -> TurnTiming {
+        func ms(_ a: MonotonicInstant?, _ b: MonotonicInstant?) -> Double? {
+            guard let a, let b else { return nil }
+            return TurnTiming.milliseconds(b.nanoseconds >= a.nanoseconds ? b.nanoseconds - a.nanoseconds : 0)
+        }
+        let m = r.marks
+        return TurnTiming(run: runStartedAtMs, at: (Date().timeIntervalSince1970 * 1000).rounded(), turn: turn, retries: retries,
+                          settleMs: m.settleNanoseconds.map(TurnTiming.milliseconds),
+                          sendToFirstTokenMs: ms(m.sentAt, m.firstTokenAt),
+                          firstTokenToFirstCommandMs: m.firstCommandAt.flatMap { ms(m.firstTokenAt ?? $0, $0) },
+                          turnTotalMs: ms(start, end) ?? 0, commands: m.commands, end: Self.endWord(r), pictureLongSide: m.pictureLongSide)
+    }
+
+    /// How a turn ended, in the timing log's one word.
+    private static func endWord(_ r: TurnResult) -> TurnEnd {
+        switch r.reply {
+        case .empty: return .empty
+        case .noCommand: return .noCommand
+        case .commands: break
+        }
+        switch r.abort {
+        case .userInterrupt?: return .interrupted
+        case .stopped?: return .stopped
+        case .stalled?: return .stalled
+        case .replan?: return .replan
+        case .cannotProceed?: return .paused
+        case .unseen?, .holdReleased?: return .heldBack
+        case .stale?: return .stale
+        case .blocked?: return .blocked
+        case .declined?: return .declined
+        case .question?: return .question
+        case nil: break
+        }
+        switch r.end {
+        case .continue: return .continued
+        case .done: return .done
+        case .question: return .question
+        case .interrupted: return .interrupted
+        case .failed: return .failed
+        case .replan: return .replan
+        }
+    }
+
+    /// Counts a wait for the screen to settle (after a turn, an answer or a re-plan) towards the
+    /// next request's line in the timing log.
+    private func noteSettle(from start: MonotonicInstant) {
+        let now = clock.now().nanoseconds
+        settleSinceRequest = (settleSinceRequest ?? 0) &+ (now >= start.nanoseconds ? now - start.nanoseconds : 0)
+    }
+
+    private func runOneTurn(again: Bool) async -> TurnResult {
         turnNumber += 1
         let number = turnNumber
         let turnStart = clock.now()
@@ -1175,14 +1276,19 @@ public actor AgentLoop {
             return TurnResult(end: .failed("No screen frame is available (is Screen Recording allowed?)"))
         }
         let startFrame = sent.info.id
+        var marks = TurnMarks()
+        marks.pictureLongSide = Int(max(sent.frame.encoded.pixelSize.width, sent.frame.encoded.pixelSize.height).rounded())
         // Where keyboard input goes at this frame: shown to the model, and the first place its
-        // keys and typing may go in this turn ("see before you type").
+        // keys and typing may go in this turn ("see before you type"). The app in front in it
+        // is the turn's working app (rule 4).
         var focusLine: String?
         var expected = ExpectedFocus.unchecked
+        var working: Int32?
         if let targets = dependencies.targets {
             let focus = await focusOutsideUs(targets)
             focusLine = Self.focusLine(focus, policy: lists)
-            expected = focus.map { $0.isUsableFocus ? .reading($0) : .none } ?? .none
+            expected = focus.map { $0.isUsableFocus ? .reading($0, .seen) : .none } ?? .none
+            working = focus?.frontmostPID
         }
         let input = TurnInput(userText: pendingUserText, frames: [sent.frame], receipts: pendingReceipts, notes: pendingNotes, focus: focusLine)
 
@@ -1196,21 +1302,24 @@ public actor AgentLoop {
         }
         if claimed == nil || stopRequested {
             if !claim.finish(nil) { await channel.release() }
-            return TurnResult(end: .continue)
+            return TurnResult(end: .continue, abort: .stopped, marks: marks)
         }
         if speech != nil {
             // The user started talking while this turn was being prepared: nothing was sent.
             await channel.release()
-            return TurnResult(end: .interrupted(.voice))
+            return TurnResult(end: .interrupted(.voice), marks: marks)
         }
         if let kind = unhandledInterrupt {
             // The user took over between turns. Nothing was sent: keep the input for the resume.
             unhandledInterrupt = nil
             await channel.release()
             await releaseEverything(reason: "user input")
-            return TurnResult(end: .interrupted(kind))
+            return TurnResult(end: .interrupted(kind), marks: marks)
         }
         let sendAt = clock.now()
+        marks.sentAt = sendAt
+        marks.settleNanoseconds = settleSinceRequest
+        settleSinceRequest = nil
         let sendError: ModelError?? = await untilStopped { [model = dependencies.model] in
             do { try await model.send(input); return ModelError?.none } catch {
                 return error as? ModelError ?? ModelError(kind: .provider, message: "\(error)")
@@ -1218,11 +1327,11 @@ public actor AgentLoop {
         }
         guard let sendError else {
             // Stopped while sending. The channel stays claimed: a turn may still open on it.
-            return TurnResult(end: .continue)
+            return TurnResult(end: .continue, abort: .stopped, marks: marks)
         }
         if let e = sendError {
             await channel.release()
-            return TurnResult(end: .failed(e.message), error: e)
+            return TurnResult(end: .failed(e.message), error: e, marks: marks)
         }
         // The input is with the model now; the next turn starts fresh.
         pendingUserText = nil
@@ -1233,6 +1342,7 @@ public actor AgentLoop {
         let state = TurnState(number: number, sentFrame: sent.frame, items: itemSink)
         state.promptRecord = carriedRecord // a question's, if the screen did not settle after its answer
         state.expectedFocus = expected
+        state.workingApp = working
         carriedRecord = nil
         turn = state
         if let kind = unhandledInterrupt { // arrived while sending
@@ -1257,17 +1367,23 @@ public actor AgentLoop {
         var sawAction = false // a command other than a `frame` binding
         var usage = TokenUsage()
         var issues: [ParseIssue] = []
+        var commandSeqs = Set<Int>()
         for await item in items {
             switch item {
             case .firstToken(let at):
                 firstTokenAt = at
+                marks.firstTokenAt = at
                 await record(.sendToFirstToken, from: sendAt, to: at, turn: number)
             case .thought(let t):
                 updateContinuation.yield(.thought(t))
             case .command(let c, let parsedAt):
-                if c.command.category != .binding { sawAction = true }
+                if c.command.category != .binding {
+                    sawAction = true
+                    commandSeqs.insert(c.seq) // the pieces of one streamed `type` are one command
+                }
                 if !sawFirstCommand {
                     sawFirstCommand = true
+                    marks.firstCommandAt = parsedAt
                     await record(.firstTokenToFirstCommand, from: firstTokenAt ?? parsedAt, to: parsedAt, turn: number)
                     // From when the picture was current: a static screen's newest frame may be
                     // old, but it still shows the screen as it was when the turn started.
@@ -1304,8 +1420,9 @@ public actor AgentLoop {
         // A discarded approval is not carried over: the model is not told it was given.
         if state.approvedConfirmations > 0, !state.declined, state.abort != .replan { pendingNotes.append(.confirmation(approved: true)) }
 
+        marks.commands = commandSeqs.count
         var result = TurnResult(end: .continue, error: state.error, inputExecuted: state.inputExecuted, inputOK: state.inputOK,
-                                startFrame: startFrame)
+                                startFrame: startFrame, abort: state.abort, noReply: state.stalledWithoutReply, marks: marks)
         // A finished reply without a command: empty (a passing server fault: its input is kept
         // to send again) or prose only.
         if !sawAction, state.abort == nil, !stopRequested, state.error == nil, state.stopReason == .completed || state.stopReason == .maxTokens {
@@ -1397,6 +1514,7 @@ public actor AgentLoop {
             e.retryable = true
             t.error = e
         } else {
+            t.stalledWithoutReply = firstEvent // nothing came back at all: resent at once
             let seconds = ms % 1000 == 0 ? "\(ms / 1000)" : String(format: "%.1f", Double(ms) / 1000)
             let message = firstEvent ? "No reply from the model within \(seconds) s" : "The model stopped sending for \(seconds) s"
             t.error = ModelError(kind: .network, message: message, retryable: true)
@@ -1563,11 +1681,15 @@ public actor AgentLoop {
             if t.abort != nil { return }
         }
         var verdict = dependencies.safety.review(reviewed, context: context, focus: focusFacts)
+        var review: Task<SafetyVerdict, Never>?
         if case .confirm(let reason) = verdict, !(t.approvedSeqs.contains(c.seq)) {
+            // The person is asked at once; the safety model reviews the same command meanwhile.
+            // A BLOCK before the answer closes the prompt; an ALLOW approves only when
+            // `safetyModelMayAutoApprove`. Nothing runs before one of them decides.
+            let frame = t.sentFrame
+            review = Task { await self.reviewWithSafetyModel(reviewed, context: context, reason: reason, frame: frame) }
             // What is reviewed now is what an approval (by the safety model or the user) is for.
-            let reviewedNow = await takeRecord(points: points, reviewed: context)
-            verdict = await reviewWithSafetyModel(reviewed, context: context, reason: reason, turn: t)
-            reference = reviewedNow
+            reference = await takeRecord(points: points, reviewed: context)
             alwaysCheck = true
         } else if case .confirm = verdict {
             verdict = .allow // this line was approved already (a later fragment of the same `type`)
@@ -1580,8 +1702,18 @@ public actor AgentLoop {
             if reason == DefaultSafetyPolicy.systemPromptReason { await pauseForSystemPrompt() } else { await abortTurn(.blocked) }
             return
         case .confirm(let reason):
-            let answer = await askUserToConfirm(reason, turn: t, record: reference)
-            guard answer == .approved else {
+            let answer = await askUserToConfirm(reason, turn: t, record: reference, review: review)
+            if case .blocked(let why) = answer {
+                // The safety model's BLOCK came before the person's answer.
+                verdict = .block(reason: why)
+                let r = Receipt(seq: c.seq, outcome: .blocked(reason: why), startedAt: clock.now(), finishedAt: clock.now())
+                addReceipt(r, t)
+                await audit(c, verdict: verdict, context: context, receipt: r)
+                await abortTurn(.blocked)
+                return
+            }
+            if answer == .allowedByReview { verdict = .allow } // the safety model approved before the person answered
+            guard answer == .approved || answer == .allowedByReview else {
                 let r = Receipt(seq: c.seq, outcome: answer.receiptOutcome(turn: t, replan: replanPending), startedAt: clock.now(), finishedAt: clock.now())
                 addReceipt(r, t)
                 await audit(c, verdict: verdict, context: context, receipt: r)
@@ -1646,6 +1778,10 @@ public actor AgentLoop {
         if steps != nil, await !focusIsExpected(t) {
             if stopRequested || t.abort != nil { return }
             await refuseUnseen(c, t.keyboardEndedBy ?? .noFocus, verdict: verdict, context: context, turn: t)
+            return
+        }
+        if let first = steps?.first, let h = Self.markRefuses(first, t.expectedFocus) {
+            await refuseUnseen(c, h, verdict: verdict, context: context, turn: t)
             return
         }
         t.frameBeforeLastInput = dependencies.frames.latest()?.id ?? frameID
@@ -1806,23 +1942,47 @@ public actor AgentLoop {
     /// What a chord does to the expected focus (rule D).
     static func keyClass(_ chord: KeyChord) -> KeyClass {
         let m = chord.modifiers
+        if endsKeyboard(chord) { return .other }
         switch chord.key {
         case .character(let ch):
             if m.isEmpty || m == .shift { return .inPlace }
             if m == .cmd, "acxvzbiu".contains(ch) { return .inPlaceInText }
             if m == [.cmd, .shift], ch == "z" { return .inPlaceInText }
-            return .other
+            return m.contains(.cmd) ? .shortcut : .other
         case .named(let n):
             switch n {
-            case .space: return m.isEmpty ? .inPlaceInText : .other
+            case .space: return m.isEmpty ? .space : m.contains(.cmd) ? .shortcut : .other
             case .left, .right, .up, .down:
                 if m.subtracting(.shift).isEmpty { return .inPlace }
-                return m.subtracting([.shift, .opt, .cmd]).isEmpty ? .inPlaceInText : .other
-            case .delete, .forwardDelete, .home, .end, .pageUp, .pageDown: return m.isEmpty ? .inPlaceInText : .other
+                return m.subtracting([.shift, .opt, .cmd]).isEmpty ? .inPlaceInText : m.contains(.cmd) ? .shortcut : .other
+            case .delete, .forwardDelete, .home, .end, .pageUp, .pageDown: return m.isEmpty ? .inPlaceInText : m.contains(.cmd) ? .shortcut : .other
             case .tab: return m.isEmpty || m == .shift ? .tab : .other
-            case .return: return m.isEmpty ? .returnKey(shift: false) : m == .shift ? .returnKey(shift: true) : .other
-            default: return .other
+            case .return: return m.isEmpty ? .returnKey(shift: false) : m == .shift ? .returnKey(shift: true) : m.contains(.cmd) ? .shortcut : .other
+            case .escape: return m.isEmpty ? .escape : .other
+            default: return m.contains(.cmd) ? .shortcut : .other
             }
+        }
+    }
+
+    /// Shortcuts with Command that the system or another app handles, or that send the working
+    /// app away: Spotlight and the other Command-Space panels, the app switcher, Force Quit,
+    /// Lock Screen, the screenshot tools, Quit, Hide, Minimize, and Command with a function key.
+    /// Another process may take the focus a long time after them, so the keyboard part of the
+    /// turn always ends (rule 2 does not apply).
+    static func endsKeyboard(_ chord: KeyChord) -> Bool {
+        let m = chord.modifiers
+        guard m.contains(.cmd) else { return false }
+        switch chord.key {
+        case .named(let n):
+            switch n {
+            case .space, .tab, .escape: return true
+            case .f1, .f2, .f3, .f4, .f5, .f6, .f7, .f8, .f9, .f10, .f11, .f12, .f13, .f14, .f15, .f16, .f17, .f18, .f19, .f20: return true
+            default: return false
+            }
+        case .character(let ch):
+            if m == [.cmd, .ctrl], ch == "q" { return true }
+            if m.isSuperset(of: [.cmd, .shift]), "3456".contains(ch) { return true }
+            return m.subtracting([.opt, .shift]) == .cmd && "qhm".contains(ch)
         }
     }
 
@@ -1862,26 +2022,144 @@ public actor AgentLoop {
         }
     }
 
-    /// Rule A: true if keyboard input may be posted now, by the focus read now. After a click
-    /// this waits (up to `clickFocusWaitMs` from the click) for the focus to arrive there.
+    /// Rule A: true if keyboard input may be posted now, by the focus read now, in the turn's
+    /// working app (rule 4). After a click this waits (up to `clickFocusWaitMs` from the click)
+    /// for the focus to arrive there; after Return, Enter, Space or Escape (rule 1), a shortcut
+    /// (rule 2) or `open-app` (rule 3) it reads where the focus went.
     private func focusIsExpected(_ t: TurnState) async -> Bool {
         switch t.expectedFocus {
         case .unchecked:
             return true
         case .none:
             return false
-        case .reading(let expected):
+        case .reading(let expected, _):
             guard let targets = dependencies.targets else { return true }
-            if expected.isSameFocus(as: await focusOutsideUs(targets)) { return true }
+            let now = await focusOutsideUs(targets)
+            if expected.isSameFocus(as: now), Self.inWorkingApp(now, t.workingApp) { return true }
             t.keyboardEndedBy = .focusMoved
             return false
         case .afterClick(let target, let point, let at):
             guard let targets = dependencies.targets else { return true }
             t.expectedFocus = await focusAfterClick(target, point: point, since: at, targets)
-            if case .reading = t.expectedFocus { return true } // just read: that is where it is
+            if case .reading(let now, _) = t.expectedFocus { // just read: that is where it is
+                t.workingApp = now.frontmostPID // the app the agent clicked into
+                return true
+            }
             t.keyboardEndedBy = .focusNotAtClick
             return false
+        case .afterKey(let effect, let before, let mark, let at, let ended):
+            guard let targets = dependencies.targets else { return true }
+            if let now = await focusAfterKey(effect, before: before, since: at, targets), !stopRequested, Self.inWorkingApp(now, t.workingApp) {
+                t.expectedFocus = .reading(now, mark)
+                return true
+            }
+            t.expectedFocus = .none
+            t.keyboardEndedBy = ended
+            return false
+        case .afterOpenApp(let bundleID, let at):
+            guard let targets = dependencies.targets else { return true }
+            if let now = await focusAfterOpenApp(bundleID, since: at, targets), !stopRequested {
+                t.expectedFocus = .reading(now, .notSeen)
+                t.workingApp = now.frontmostPID
+                return true
+            }
+            t.expectedFocus = .none
+            t.keyboardEndedBy = .endedBy(Self.describe(.openApp("")))
+            return false
         }
+    }
+
+    /// Rule 4: the app in front is the turn's working app (when both are known).
+    static func inWorkingApp(_ now: TargetIdentity?, _ working: Int32?) -> Bool {
+        guard let working else { return true }
+        return now?.frontmostPID == working
+    }
+
+    /// Rules 1 and 2: where the focus is after a key posted at `since`, if `effect` allows it
+    /// (nil: it does not). Rule 1 reads it `keyFocusWaitMs` after the key: the same app and the
+    /// same window (a new sheet or dialog is another window). Rule 2 reads it once it settled
+    /// (it moved and two reads 30 ms apart agree, or `waitMs` passed): the same app.
+    private func focusAfterKey(_ effect: KeyEffect, before: TargetIdentity, since: MonotonicInstant, _ targets: any TargetIdentifying) async -> TargetIdentity? {
+        switch effect {
+        case .commit:
+            await pause(until: since, plusMs: settings.keyFocusWaitMs)
+            guard let now = await untilStopped({ await targets.identity(at: nil) }) ?? nil, now.isUsableFocus,
+                  now.pid == before.pid, now.window == before.window else { return nil }
+            return now
+        case .shortcut(let waitMs):
+            let deadline = since.nanoseconds &+ UInt64(max(0, waitMs)) * 1_000_000
+            var last: TargetIdentity?
+            var found: TargetIdentity?
+            while !stopRequested {
+                let now = await untilStopped { await targets.identity(at: nil) } ?? nil
+                found = now
+                if let now, !before.isSameFocus(as: now) {
+                    if let last, last.isSameFocus(as: now) { break } // it moved and stays
+                    last = now
+                } else {
+                    last = nil
+                }
+                if clock.now().nanoseconds >= deadline { break }
+                await pause(ms: 30)
+            }
+            guard let now = found, now.isUsableFocus, now.pid == before.pid else { return nil }
+            return now
+        }
+    }
+
+    /// Rule 3: the focus of the app `open-app` brought to the front (its bundle id), once it is
+    /// there, waiting up to `shortcutFocusWaitMs` from `since`. Nil if it did not arrive.
+    private func focusAfterOpenApp(_ bundleID: String?, since: MonotonicInstant, _ targets: any TargetIdentifying) async -> TargetIdentity? {
+        let deadline = since.nanoseconds &+ UInt64(max(0, settings.shortcutFocusWaitMs)) * 1_000_000
+        while !stopRequested {
+            if let now = await untilStopped({ await targets.identity(at: nil) }) ?? nil, now.isUsableFocus,
+               bundleID.map({ now.bundleID == $0 }) ?? (now.pid == now.frontmostPID) {
+                return now
+            }
+            if clock.now().nanoseconds >= deadline { return nil }
+            await pause(ms: 25)
+        }
+        return nil
+    }
+
+    /// Waits until `ms` after `since` (no wait once that has passed).
+    private func pause(until since: MonotonicInstant, plusMs ms: Int) async {
+        let due = since.nanoseconds &+ UInt64(max(0, ms)) * 1_000_000
+        let now = clock.now().nanoseconds
+        guard due > now else { return }
+        _ = await untilStopped(cancel: true) { [clock = dependencies.clock] in try? await clock.agentSleep(nanoseconds: due - now) }
+    }
+
+    /// Rules 2 and 3: what the expected focus's mark holds back before `step` is posted. Nil:
+    /// it may run. A `type` needs an element that takes typing; Return, Enter, Space and Escape
+    /// need, after a shortcut, text put in since or a text field or text area, and after
+    /// `open-app` are held back. The model is told what ended the keyboard part.
+    static func markRefuses(_ step: KeyboardStep, _ expected: ExpectedFocus) -> HeldBack? {
+        guard case .reading(let e, let mark) = expected else { return nil }
+        let typing = step.kind == .inPlace && step.command.keyword == "type"
+        let commits: Bool = switch step.kind {
+        case .returnKey, .escape: true
+        case .space: e.takesText != true
+        default: false
+        }
+        switch mark {
+        case .seen:
+            return nil
+        case .notSeen:
+            if typing, e.takesText != true { return .endedBy(describe(.openApp(""))) }
+            if commits || step.kind == .space { return .endedBy(describe(.openApp(""))) }
+            return nil
+        case .afterShortcut(let by, let textPut):
+            if typing, e.takesText != true { return .endedBy(by) }
+            if commits, !textPut, !isTextEntry(e) { return .endedBy(by) }
+            return nil
+        }
+    }
+
+    /// A text field or a text area (rule 2): Return there commits what the model typed or pasted.
+    static func isTextEntry(_ e: TargetIdentity) -> Bool {
+        guard let role = e.role else { return false }
+        return ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains(role)
     }
 
     /// Rule C: the focus once it arrived at the clicked element (the same element, an ancestor
@@ -1893,12 +2171,12 @@ public actor AgentLoop {
         while !stopRequested {
             if let found = await untilStopped({ await targets.identity(at: nil) }), let now = found, now.isUsableFocus,
                now.pid == target.pid, now.window == target.window {
-                guard let te = target.element else { return .reading(now) } // an app without element data: its window
+                guard let te = target.element else { return .reading(now, .seen) } // an app without element data: its window
                 if let ne = now.element {
-                    if ne == te { return .reading(now) }
+                    if ne == te { return .reading(now, .seen) }
                     switch await targets.related(ne, te) {
-                    case true?: return .reading(now)
-                    case nil: if now.frame?.contains(point) == true { return .reading(now) }
+                    case true?: return .reading(now, .seen)
+                    case nil: if now.frame?.contains(point) == true { return .reading(now, .seen) }
                     case false?: break
                     }
                 }
@@ -1923,9 +2201,14 @@ public actor AgentLoop {
                 if t.abort == nil, !stopRequested { await abortTurn(.unseen(h)) }
                 return Receipt(seq: c.seq, outcome: h.partly, startedAt: start, finishedAt: clock.now())
             }
+            if i > 0, let h = Self.markRefuses(step, t.expectedFocus) {
+                t.keyboardEndedBy = h
+                await abortTurn(.unseen(h))
+                return Receipt(seq: c.seq, outcome: h.partly, startedAt: start, finishedAt: clock.now())
+            }
             // Hands compares again after its own lookup and before each chunk it posts, so at most
             // one chunk can go out after the focus moved.
-            if case .reading(let expected) = t.expectedFocus, let targets = dependencies.targets, let latch = dependencies.latch {
+            if case .reading(let expected, _) = t.expectedFocus, let targets = dependencies.targets, let latch = dependencies.latch {
                 await latch.armFocusGuard { expected.isSameFocus(as: await targets.identity(at: nil)) }
             }
             let r = await execute(ParsedCommand(seq: c.seq, frame: c.frame, sourceLine: c.sourceLine, command: step.command), mapper: mapper)
@@ -1949,46 +2232,104 @@ public actor AgentLoop {
         return Receipt(seq: c.seq, outcome: .ok, startedAt: start, finishedAt: finished)
     }
 
-    /// Rules D and E: what a posted keyboard step does to the expected focus.
+    /// Rules D and E, and 1 to 3: what a posted keyboard step does to the expected focus.
     private func afterKeyboard(_ step: KeyboardStep, turn t: TurnState) async {
         switch step.kind {
         case .inPlace:
-            return
+            if Self.putsText(step.command) { Self.notePutText(t) }
         case .inPlaceInText:
-            // In a text box these edit; elsewhere they act (go back, open, press a button).
+            // In a text box these edit; elsewhere they act (go back, select, delete): then one
+            // with Command is a shortcut (rule 2), and the others end the keyboard part.
             switch t.expectedFocus {
-            case .reading(let e) where e.takesText == true: return
+            case .reading(let e, _) where e.takesText == true:
+                if case .key(let chords) = step.command, chords.first.map(Self.isPaste) == true { Self.notePutText(t) }
+            case .unchecked:
+                return
+            case .reading(let before, _) where Self.hasCommand(step.command):
+                expectAfterShortcut(step, before: before, waitMs: settings.keyFocusWaitMs, turn: t)
+            default:
+                endKeyboard(t, by: step.command)
+            }
+        case .space:
+            switch t.expectedFocus {
+            case .reading(let e, _) where e.takesText == true: Self.notePutText(t) // a space typed in place
             case .unchecked: return
-            default: endKeyboard(t, by: step.command)
+            default: expectAfterCommit(step, turn: t)
             }
         case .tab:
-            guard case .reading(let before) = t.expectedFocus, let targets = dependencies.targets else {
+            guard case .reading(let before, let mark) = t.expectedFocus, let targets = dependencies.targets else {
                 if case .unchecked = t.expectedFocus { return }
                 endKeyboard(t, by: step.command)
                 return
             }
             let now = await settledFocus(targets)
             if let now, now.isUsableFocus, now.pid == before.pid, now.window == before.window {
-                t.expectedFocus = .reading(now)
+                // A focus the model has not seen stays one: no text has gone into the new element.
+                let next: FocusMark = switch mark {
+                case .seen: .seen
+                case .afterShortcut(let by, _): .afterShortcut(by: by, textPut: false)
+                case .notSeen: .afterShortcut(by: Self.describe(.openApp("")), textPut: false)
+                }
+                t.expectedFocus = .reading(now, next)
             } else {
                 endKeyboard(t, by: step.command)
             }
-        case .returnKey:
-            // Return commits, except as a line break in a known document editor's text area that
-            // keeps focus (`DefaultSafetyPolicy.documentEditors`; never a browser or a chat app).
-            if case .reading(let before) = t.expectedFocus, let targets = dependencies.targets, before.role == "AXTextArea",
-               let bundle = before.bundleID, lists.isDocumentEditor(bundle), let element = before.element {
-                await pause(ms: settings.keyFocusWaitMs)
-                let now = await untilStopped { await targets.identity(at: nil) } ?? nil
-                if let now, now.element == element, now.pid == before.pid, now.window == before.window {
-                    t.expectedFocus = .reading(now)
-                    return
-                }
+        case .returnKey, .escape:
+            expectAfterCommit(step, turn: t)
+        case .shortcut:
+            guard case .reading(let before, _) = t.expectedFocus else {
+                endKeyboard(t, by: step.command)
+                return
             }
-            endKeyboard(t, by: step.command)
+            expectAfterShortcut(step, before: before, waitMs: settings.shortcutFocusWaitMs, turn: t)
         case .other:
             endKeyboard(t, by: step.command)
         }
+    }
+
+    /// Rule 1: after Return, Enter, Space or Escape the next keyboard command reads the focus
+    /// again (`keyFocusWaitMs` after the key); it goes on only in the same app and window.
+    private func expectAfterCommit(_ step: KeyboardStep, turn t: TurnState) {
+        guard case .reading(let before, let mark) = t.expectedFocus, dependencies.targets != nil else {
+            endKeyboard(t, by: step.command)
+            return
+        }
+        let next: FocusMark = if case .afterShortcut(let by, _) = mark { .afterShortcut(by: by, textPut: false) } else { mark }
+        t.expectedFocus = .afterKey(.commit, before: before, mark: next, at: clock.now(), ended: .endedBy(Self.describe(step.command)))
+    }
+
+    /// Rule 2: after a shortcut with Command the next keyboard command reads the focus once it
+    /// settled, even in a new window, tab or sheet of the same app; from then on its mark is
+    /// `afterShortcut`.
+    private func expectAfterShortcut(_ step: KeyboardStep, before: TargetIdentity, waitMs: Int, turn t: TurnState) {
+        guard dependencies.targets != nil else {
+            endKeyboard(t, by: step.command)
+            return
+        }
+        let by = Self.describe(step.command)
+        t.expectedFocus = .afterKey(.shortcut(waitMs: waitMs), before: before, mark: .afterShortcut(by: by, textPut: false), at: clock.now(),
+                                    ended: .endedBy(by))
+    }
+
+    /// Text went into the expected focus (rule 2: Return may follow).
+    private static func notePutText(_ t: TurnState) {
+        if case .reading(let e, .afterShortcut(let by, false)) = t.expectedFocus { t.expectedFocus = .reading(e, .afterShortcut(by: by, textPut: true)) }
+    }
+
+    /// A step that types characters: typed text, or a character key without Command or Control.
+    static func putsText(_ command: Command) -> Bool {
+        switch command {
+        case .type(let s), .typeDelta(let s): !s.isEmpty
+        case .key(let chords): chords.allSatisfy { if case .character = $0.key { $0.modifiers.subtracting(.shift).isEmpty } else { false } }
+        default: false
+        }
+    }
+
+    static func isPaste(_ chord: KeyChord) -> Bool { chord.modifiers == .cmd && chord.key == .character("v") }
+
+    static func hasCommand(_ command: Command) -> Bool {
+        if case .key(let chords) = command { return chords.contains { $0.modifiers.contains(.cmd) } }
+        return false
     }
 
     /// The focus after it settled: two reads 30 ms apart agree, or `keyFocusWaitMs` passed.
@@ -2187,18 +2528,25 @@ public actor AgentLoop {
     /// and no stale check (nothing on the screen is its target). It is a command like any
     /// other for the person's input: in the window after an answer it waits out the hold and
     /// begins in one locked step (an action re-plans); otherwise Hands watches from before it
-    /// starts, so input before or during the wait is a takeover. Success or not, the keyboard
-    /// part of the turn ends (no expected focus): the next keys wait for a frame that shows
-    /// where the focus went.
+    /// starts, so input before or during the wait is a takeover. Once the app is in front, the
+    /// next keyboard command reads its focus, marked not seen (rule 3): shortcuts run, a `type`
+    /// only into an element that takes typing, and Return, Enter, Space and Escape are held
+    /// back. Otherwise (it failed, or there are no element identities) the keyboard part of
+    /// the turn ends: the next keys wait for a frame that shows where the focus went.
     private func runOpenApp(_ c: ParsedCommand, parsedAt: MonotonicInstant, turn t: TurnState) async {
         guard case .openApp(let name) = c.command else { return }
         endKeyboard(t, by: c.command)
         let start = clock.now()
+        var launchedBundleID: String?
         func finish(_ outcome: ReceiptOutcome, verdict: SafetyVerdict? = nil, context: ActionContext? = nil, note: String? = nil) async {
             let r = Receipt(seq: c.seq, outcome: outcome, startedAt: start, finishedAt: clock.now(), frameAfter: dependencies.frames.latest()?.id)
             addReceipt(r, t)
             await audit(c, verdict: verdict, context: context, receipt: r)
             if let note { pendingNotes.append(.text(note)) }
+            if outcome == .ok, dependencies.targets != nil, t.abort == nil {
+                // Rule 3: this app is the working app now; its focus is read at the next key.
+                t.expectedFocus = .afterOpenApp(bundleID: launchedBundleID, at: clock.now())
+            }
         }
         guard let launcher = dependencies.launcher else {
             await finish(.failed(reason: "open-app is not available here"))
@@ -2213,6 +2561,7 @@ public actor AgentLoop {
             return
         }
         let context = ActionContext(frontmostBundleID: app.bundleID)
+        launchedBundleID = app.bundleID
         if app.isOwn {
             let verdict = SafetyVerdict.block(reason: Self.protectedApp(app.bundleID ?? app.name))
             await finish(.blocked(reason: Self.protectedApp(app.bundleID ?? app.name)), verdict: verdict, context: context)
@@ -2399,7 +2748,13 @@ public actor AgentLoop {
     /// reference, taken at the review) is taken now if not given; every later command of
     /// the turn is held to it too. After an approval in the app the hold and the person's
     /// quiet periods pass before anything else happens.
-    private func askUserToConfirm(_ reason: String, turn t: TurnState, record given: PromptRecord?) async -> ConfirmAnswer {
+    ///
+    /// `review`: the safety model's review of the same command, running beside the prompt. A
+    /// BLOCK, or an ALLOW (only with `safetyModelMayAutoApprove`), that comes before the
+    /// person's answer closes the prompt and decides, as an answer given by code would (input
+    /// during the wait is a takeover). Any other reply, or one after the answer, changes nothing.
+    private func askUserToConfirm(_ reason: String, turn t: TurnState, record given: PromptRecord?,
+                                  review: Task<SafetyVerdict, Never>? = nil) async -> ConfirmAnswer {
         switch await waitOutWindow() {
         case .acted:
             await replan(.afterAnswer)
@@ -2427,7 +2782,14 @@ public actor AgentLoop {
         pendingPromptID = id
         updateContinuation.yield(.confirmationNeeded(reason: reason, id: id))
         handle(.needsUser(.confirmation(reason)))
+        let reviewWatch = review.map { review in
+            Task { [weak self] in
+                let verdict = await review.value
+                await self?.safetyArrived(verdict, for: id)
+            }
+        }
         let (reply, outcome) = await waitForUser()
+        reviewWatch?.cancel() // a verdict from now on is for a prompt that is gone (`safetyArrived` checks the id)
         if case .confirmed(let approved, _, _) = reply {
             switch outcome {
             case .takeover(let kind):
@@ -2444,37 +2806,75 @@ public actor AgentLoop {
                 break
             }
         }
+        if case .reviewed(let verdict) = reply, case .takeover(let kind) = outcome {
+            // The safety model decided, but the person used the Mac during the wait: a takeover.
+            handle(.safetyReviewed(allowed: verdict == .allow))
+            await abortTurn(.userInterrupt(kind))
+            return .ended
+        }
         switch reply {
         case .confirmed(true, _, _):
             handle(.userConfirmed(approved: true))
             t.approvedConfirmations += 1
-            switch await waitOutWindow() {
-            case .acted:
-                await replan(.afterAnswer)
-                return .ended
-            case .neverQuiet:
-                await abortTurn(.userInterrupt(lastInterruptKind ?? .mouse))
-                return .ended
-            case .stopped:
-                return .ended
-            case .none, .clear:
-                break
-            }
-            guard await restoreHeld(held, record: record) else {
-                if t.abort == nil, replanPending == nil, targetPause == nil { await abortTurn(.holdReleased) }
-                return .ended
-            }
-            return .approved
+            return await afterApproval(held: held, record: record, turn: t, answer: .approved)
         case .confirmed(false, _, _):
             handle(.userConfirmed(approved: false))
             t.declined = true
             _ = await restoreHeld(held, record: record, replanIfChanged: false)
             await abortTurn(.declined)
             return .declined
+        case .reviewed(.block(let why)):
+            handle(.safetyReviewed(allowed: false))
+            _ = await restoreHeld(held, record: record, replanIfChanged: false)
+            return .blocked(why)
+        case .reviewed:
+            handle(.safetyReviewed(allowed: true))
+            return await afterApproval(held: held, record: record, turn: t, answer: .allowedByReview)
         case .stop, .answer:
             await abortTurn(.stopped)
             return .ended
         }
+    }
+
+    /// After an approval: the window after the answer, then what was held is pressed again.
+    private func afterApproval(held: [HeldInput], record: PromptRecord, turn t: TurnState, answer: ConfirmAnswer) async -> ConfirmAnswer {
+        switch await waitOutWindow() {
+        case .acted:
+            await replan(.afterAnswer)
+            return .ended
+        case .neverQuiet:
+            await abortTurn(.userInterrupt(lastInterruptKind ?? .mouse))
+            return .ended
+        case .stopped:
+            return .ended
+        case .none, .clear:
+            break
+        }
+        guard await restoreHeld(held, record: record) else {
+            if t.abort == nil, replanPending == nil, targetPause == nil { await abortTurn(.holdReleased) }
+            return .ended
+        }
+        return answer
+    }
+
+    /// The safety model's verdict on the command whose prompt `id` is open. A BLOCK, or an
+    /// ALLOW (it gives one only with `safetyModelMayAutoApprove`), ends the wait as an answer
+    /// given by code would; a CONFIRM, a failure or a timeout leaves it to the person. While the
+    /// person's own answer is being judged, it is kept for the case that answer is refused.
+    private func safetyArrived(_ verdict: SafetyVerdict, for id: PromptID) async {
+        if case .confirm = verdict { return }
+        guard pendingPromptID == id, userWait != nil else { return } // answered, stopped or replaced
+        if answering {
+            heldSafetyVerdict = (id, verdict)
+            return
+        }
+        answering = true
+        let outcome = await judgeAnswer(.programmatic, at: clock.now(), question: false)
+        answering = false
+        guard pendingPromptID == id, let w = userWait else { return }
+        userWait = nil
+        pendingPromptID = nil
+        w.resume(returning: (.reviewed(verdict), outcome))
     }
 
     // MARK: - Held input
@@ -2564,15 +2964,15 @@ public actor AgentLoop {
         }
     }
 
-    /// Asks the safety role about a command the local policy flagged. The model may
-    /// escalate to a block; it may only approve on its own when settings allow it.
-    private func reviewWithSafetyModel(_ c: ParsedCommand, context: ActionContext, reason: String, turn t: TurnState) async -> SafetyVerdict {
+    /// Asks the safety role about a command the local policy flagged, with the turn's `frame`.
+    /// The model may escalate to a block; it may only approve on its own when settings allow it.
+    private func reviewWithSafetyModel(_ c: ParsedCommand, context: ActionContext, reason: String, frame: SentFrame) async -> SafetyVerdict {
         var lines = ["The user's task: \(task)",
                      "The assistant wants to run: \(AuditRecord.redactedLine(c.command))"]
         if let title = context.targetAXTitle { lines.append("Target: \"\(title)\" (\(context.targetAXRole ?? "unknown role")) in \(context.frontmostBundleID ?? "unknown app")") }
         lines.append("A local rule flagged it: \(reason)")
         lines.append("Reply ALLOW, CONFIRM or BLOCK on the first line, then one short reason.")
-        let reply = await callRole(.safety, TurnInput(userText: lines.joined(separator: "\n"), frames: [t.sentFrame]))
+        let reply = await callRole(.safety, TurnInput(userText: lines.joined(separator: "\n"), frames: [frame]))
         guard let r = reply.flatMap({ RoleReply.parse($0, allowed: ["ALLOW", "CONFIRM", "BLOCK"]) }) else { return .confirm(reason: reason) }
         switch r.verdict {
         case "BLOCK": return .block(reason: r.reason.isEmpty ? reason : "safety check: \(r.reason)")
@@ -2584,6 +2984,8 @@ public actor AgentLoop {
     // MARK: - Settling, roles, checks
 
     private func settleAfterTurn(_ t: TurnState, turn number: Int) async {
+        let settleStart = clock.now()
+        defer { noteSettle(from: settleStart) }
         if settings.mode == .classic {
             await pause(ms: settings.classicPauseMs)
             return
@@ -2607,13 +3009,16 @@ public actor AgentLoop {
 
     /// Asks the watcher whether `done` is real, from a fresh frame.
     ///
-    /// A blind `done` (input ran earlier in the same turn, so the actor wrote it before it
-    /// could see the result) is not a result: it is always checked, whatever `verifyDone`
-    /// says, and it is never accepted unchecked. When the watcher gives no verdict, the loop
-    /// drops it instead and the next turn, with a fresh frame, may say `done` again. After the
-    /// watcher said NO `maxDoneRejections` times, any `done` ends the run without another
-    /// check: done, not confirmed (a wrong NO must not keep the actor redoing its work).
+    /// Without `verifyDone` (the default) nothing is asked: `done` is taken at once, also in a
+    /// turn that ran input. With it, a blind `done` (input ran earlier in the same turn, so the
+    /// actor wrote it before it could see the result) is not a result: it is always checked,
+    /// whatever `verifyDoneOnlyWhenUnseen` says, and never accepted unchecked. When the watcher
+    /// gives no verdict, the loop drops it instead and the next turn, with a fresh frame, may say
+    /// `done` again. After the watcher said NO `maxDoneRejections` times, any `done` ends the run
+    /// without another check: done, not confirmed (a wrong NO must not keep the actor redoing its
+    /// work).
     private func verifyDone(summary: String, turn r: TurnResult) async -> (accepted: Bool, verified: Bool?, note: String) {
+        guard settings.verifyDone else { return (true, nil, "") }
         // The watcher said NO `maxDoneRejections` times: no third check (it may not read the
         // screen); the run ends, done but not confirmed, and the person sees why.
         if doneRejections >= settings.maxDoneRejections, doneRejections > 0 { return (true, false, "") }
@@ -3006,7 +3411,9 @@ public actor AgentLoop {
         }
         if stopRequested { return finishStopped() }
         guard quiet else { return pauseForInput() }
+        let settleStart = clock.now()
         _ = await settle(after: nil, timeoutMs: settings.turnSettleTimeoutMs)
+        noteSettle(from: settleStart)
         if stopRequested { return finishStopped() }
         var note = reason.note
         if !heldWhenReplanned.isEmpty { note += " What you held (\(heldWhenReplanned.joined(separator: ", "))) was let go." }
@@ -3108,15 +3515,20 @@ struct HeldInput: Sendable {
 }
 
 /// How a wait for the user's approval ended.
-private enum ConfirmAnswer {
+private enum ConfirmAnswer: Equatable {
     case approved, declined
+    /// The safety model approved before the user answered (`safetyModelMayAutoApprove`).
+    case allowedByReview
+    /// The safety model blocked before the user answered, for this reason.
+    case blocked(String)
     /// Stopped, taken over, or the held input could not be restored: the turn has ended.
     case ended
 
     func receiptOutcome(turn t: TurnState, replan: AgentLoop.Replan?) -> ReceiptOutcome {
         switch self {
-        case .approved: .ok
+        case .approved, .allowedByReview: .ok
         case .declined: .blocked(reason: "declined by the user")
+        case .blocked(let reason): .blocked(reason: reason)
         case .ended where t.abort == .holdReleased:
             .failed(reason: "not run: what you held was released while waiting for the user")
         case .ended where t.abort == .replan:
@@ -3130,13 +3542,15 @@ private enum UserReply: Sendable {
     /// The answer, how it was given, and when it was received (T).
     case answer(String, AnswerSource, MonotonicInstant)
     case confirmed(Bool, AnswerSource, MonotonicInstant)
+    /// The safety model's BLOCK or ALLOW closed the prompt before the user answered it.
+    case reviewed(SafetyVerdict)
     case stop
 
-    /// How and when an answer was given (nil for a stop).
+    /// How and when an answer was given (nil for a stop or a verdict).
     var given: (AnswerSource, MonotonicInstant)? {
         switch self {
         case .answer(_, let s, let at), .confirmed(_, let s, let at): (s, at)
-        case .stop: nil
+        case .reviewed, .stop: nil
         }
     }
 }
@@ -3195,6 +3609,11 @@ private final class TurnState {
     var promptRecord: PromptRecord?
     /// Where this turn's keys and typing may go: one expected focus ("see before you type").
     var expectedFocus = ExpectedFocus.unchecked
+    /// The app in front that keys and typing may go to (rule 4): the one in front in the turn's
+    /// frame, then the one a click put the focus in or `open-app` brought to the front.
+    var workingApp: Int32?
+    /// The stream watchdog cut a request that got nothing back at all (no provider error).
+    var stalledWithoutReply = false
     /// What set the expected focus to `.none` (open-app, Return, ...); nil: nothing usable
     /// had focus when the turn began.
     var keyboardEndedBy: HeldBack?
@@ -3288,6 +3707,24 @@ private struct TurnResult {
     var inputExecuted = 0
     var inputOK = 0
     var startFrame: FrameID?
+    /// Why the turn's commands stopped running, if they did (the timing log's word).
+    var abort: TurnState.Abort?
+    /// The request got nothing back at all: its first resend goes out at once.
+    var noReply = false
+    /// When the turn's parts happened, for the timing log.
+    var marks = TurnMarks()
     /// Whether the reply had a command (`commands` also for a turn that ended otherwise).
     var reply = Reply.commands
+}
+
+/// When one turn's parts happened, for its line in the timing log.
+private struct TurnMarks {
+    var sentAt: MonotonicInstant?
+    var firstTokenAt: MonotonicInstant?
+    var firstCommandAt: MonotonicInstant?
+    /// The waits for the screen to settle since the request before this one.
+    var settleNanoseconds: UInt64?
+    /// Commands in the reply (the pieces of a streamed `type` count once; `frame` not at all).
+    var commands = 0
+    var pictureLongSide: Int?
 }

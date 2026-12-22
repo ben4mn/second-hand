@@ -154,30 +154,71 @@ struct PromptRecord: Sendable {
 /// Where this turn's keyboard input may go ("see before you type", rule A): at most one
 /// expected focus at any moment.
 enum ExpectedFocus: Sendable {
-    /// Keyboard input may go where this reading says (`TargetIdentity.isSameFocus`).
-    case reading(TargetIdentity)
+    /// Keyboard input may go where this reading says (`TargetIdentity.isSameFocus`), within
+    /// what `mark` lets through.
+    case reading(TargetIdentity, FocusMark)
     /// The agent clicked `target` at `point`: the focus is expected there once it arrives
     /// (within `clickFocusWaitMs` of `at`).
     case afterClick(target: TargetIdentity?, point: CGPoint, at: MonotonicInstant)
+    /// A key posted at `at` may have moved the focus from `before` (rules 1 and 2): the next
+    /// keyboard command reads it again. If it is not where `effect` allows, there is none,
+    /// and that command is held back with `ended`.
+    case afterKey(KeyEffect, before: TargetIdentity, mark: FocusMark, at: MonotonicInstant, ended: HeldBack)
+    /// `open-app` brought the app with `bundleID` to the front at `at` (rule 3): the next
+    /// keyboard command reads its focus (within `shortcutFocusWaitMs` of `at`).
+    case afterOpenApp(bundleID: String?, at: MonotonicInstant)
     /// No element identities (tests, the script runner): not checked.
     case unchecked
     /// None: no keyboard input until a new frame.
     case none
 }
 
+/// What the model knows about the expected focus (rules 2 and 3 of the keyboard rules).
+enum FocusMark: Hashable, Sendable {
+    /// The focus in the turn's frame, or where the agent's own click, Tab or Return put it.
+    case seen
+    /// After a shortcut with Command (rule 2), named as the model wrote it (`key cmd+t`): a
+    /// `type` runs only into an element that takes typing; Return, Enter, Space and Escape
+    /// only once a command after the shortcut put text in (`textPut`), or in a text field or
+    /// text area.
+    case afterShortcut(by: String, textPut: Bool)
+    /// After `open-app` (rule 3): nobody has seen this focus. Shortcuts run; a `type` only into
+    /// an element that takes typing; Return, Enter, Space and Escape are held back.
+    case notSeen
+}
+
+/// How the next keyboard command reads the focus after a key (rules 1 and 2).
+enum KeyEffect: Hashable, Sendable {
+    /// Return, Enter, Space or Escape (rule 1): read `keyFocusWaitMs` after the key; it must be
+    /// in the same app and the same window (a new sheet or dialog is another window).
+    case commit
+    /// A shortcut with Command (rule 2): read once it settled (it moved and two reads agree, or
+    /// `waitMs` after the key); the same app must still be in front with the focus.
+    case shortcut(waitMs: Int)
+}
+
 /// What a keyboard step does to the expected focus (rule D).
 enum KeyClass: Equatable, Sendable {
     /// Characters (with or without Shift) and bare or Shift arrows: in place everywhere.
     case inPlace
-    /// Command or Option arrows, Delete, Forward Delete, Home, End, Page Up, Page Down, a bare
-    /// Space, and cmd+a/c/x/v/z/b/i/u, cmd+shift+z: in place only in an element that takes
-    /// text; elsewhere they act (go back, open, press) and the keyboard part of the turn ends.
+    /// Command or Option arrows, Delete, Forward Delete, Home, End, Page Up, Page Down, and
+    /// cmd+a/c/x/v/z/b/i/u, cmd+shift+z: in place only in an element that takes text;
+    /// elsewhere they act (go back, select, delete). Then a chord with Command is a shortcut
+    /// (rule 2); the others end the keyboard part of the turn.
     case inPlaceInText
+    /// A bare Space: in place in an element that takes text; elsewhere it presses (rule 1).
+    case space
     /// Tab and Shift+Tab: the focus moves within the window.
     case tab
-    /// Return (with Shift: a line break), keypad Enter and line terminators in typed text.
+    /// Return (with Shift: a line break), keypad Enter and line terminators in typed text (rule 1).
     case returnKey(shift: Bool)
-    /// Anything else (a shortcut that may open a panel, a window or an app).
+    /// A bare Escape (rule 1).
+    case escape
+    /// Any other chord with Command (rule 2): it may open a tab, a window, a sheet or a field.
+    case shortcut
+    /// Anything else: function keys, Control and Option shortcuts, and the shortcuts the
+    /// system or another app handles (`AgentLoop.endsKeyboard`). The keyboard part of the
+    /// turn ends.
     case other
 }
 
@@ -198,8 +239,9 @@ struct HeldBack: Hashable, Sendable {
 
     var receipt: ReceiptOutcome { .failed(reason: "\(Receipt.notRunPrefix)\(why); \(then)") }
 
-    /// A command after which keys and typing wait for a new frame (open-app, Return, Escape,
-    /// Tab, a shortcut).
+    /// A command after which keys and typing wait for a new frame: `open-app` or a shortcut
+    /// when the focus after it does not allow them, a key after which the focus left the app or
+    /// the window, a shortcut the system handles.
     static func endedBy(_ what: String) -> HeldBack {
         HeldBack(why: "\(what) ended this turn", then: "you now see the screen after it. Send this again if it still applies.")
     }

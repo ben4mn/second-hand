@@ -12,12 +12,19 @@ import Testing
 private let no1 = VM.reply("NO\nno TextEdit window with the added text is visible")
 private let no2 = VM.reply("NO\na dark window is in front.")
 
+/// The watcher checks `done` only when asked to (`verifyDone`, off by default).
+private var checking: AgentSettings {
+    var s = AgentSettings.testing
+    s.verifyDone = true
+    return s
+}
+
 @Suite(.serialized)
 struct CheckBoundTests {
     @Test(.timeLimit(.minutes(1)))
     func twoNosThenDoneEndsNotConfirmed() async throws {
         let rig = Rig(turns: [VM.turn(["key a", "done \"typed\""]), VM.turn(["key b", "done \"typed\""]), VM.turn(["key c", "done \"typed it\""])],
-                      roles: [.watcher: [no1, no2, VM.reply("YES\nnever asked")]])
+                      roles: [.watcher: [no1, no2, VM.reply("YES\nnever asked")]], settings: checking)
         let outcome = await rig.loop.run(task: "type the lines")
         #expect(outcome == .done(summary: "typed it. The check of the screen did not confirm it: a dark window is in front.", verified: false))
         #expect(await rig.role(.watcher)?.sent.count == 2, "no third check")
@@ -33,7 +40,7 @@ struct CheckBoundTests {
     @Test(.timeLimit(.minutes(1)))
     func aNoThenYesEndsDone() async throws {
         let rig = Rig(turns: [VM.turn(["key a", "done \"typed\""]), VM.turn(["key b", "done \"fixed\""])],
-                      roles: [.watcher: [no1, VM.reply("YES\nthe lines are there")]])
+                      roles: [.watcher: [no1, VM.reply("YES\nthe lines are there")]], settings: checking)
         #expect(await rig.loop.run(task: "x") == .done(summary: "fixed", verified: true), "a NO does not stop the run by itself")
         #expect(await rig.actor.sent.count == 2)
     }

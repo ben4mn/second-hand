@@ -57,7 +57,7 @@ import Testing
         return CLIRunner.agentSettings(r)
     }
     let byDefault = try settings(nil)
-    #expect(byDefault.verifyDone && !byDefault.verifyDoneOnlyWhenUnseen, "the default does not change")
+    #expect(!byDefault.verifyDone && !byDefault.verifyDoneOnlyWhenUnseen, "the loop's default: done is taken at once")
     let always = try settings("always")
     #expect(always.verifyDone && !always.verifyDoneOnlyWhenUnseen)
     let unseen = try settings("unseen")
@@ -143,7 +143,7 @@ func cliRunDoneExitsZeroAndWritesLatency() async throws {
     let log = Lines(), out = Lines()
     let code = await runner(log, out).run(args, environment: env)
     #expect(code == 0)
-    #expect(out.all == ["Done: typed hello"], "a done after input is always checked (the fake watcher agrees)")
+    #expect(out.all == ["Done: typed hello (not verified)"], "by default done is taken at once, with no watcher call")
     #expect(log.all.contains("  > click 3,3"))
     let json = try JSONSerialization.jsonObject(with: Data(contentsOf: dir.appending(path: "lat.json"))) as? [String: Any]
     let meta = json?["metadata"] as? [String: String]
@@ -219,9 +219,9 @@ func cliAsksAtATerminalAndRecordsPromptsAndUsage() async throws {
     #expect(prompts?.first?["kind"] == "confirm" && prompts?.first?["answer"] == "approved")
     #expect(json?["turns"] as? Int == 2)
     let usage = json?["usage"] as? [String: [String: Any]]
-    // Two turns; the done check goes to the watcher.
+    // Two turns; by default no done check goes to the watcher.
     #expect(usage?["actor"]?["calls"] as? Int == 2, "every call on the actor's session is metered")
-    #expect(usage?["watcher"]?["calls"] as? Int == 1)
+    #expect((usage?["watcher"]?["calls"] as? Int ?? 0) == 0)
     #expect(usage?["safety"]?["calls"] as? Int == 1, "role calls are metered too")
     #expect((json?["summary"] as? [String: Any])?["frameToFirstCommand"] != nil)
 }

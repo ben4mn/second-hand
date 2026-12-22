@@ -496,7 +496,7 @@ struct Rig {
         actor = VirtualModel(clock: clock, turns: turns, capabilities: actorCapabilities)
         var roleSessions: [ModelRole: any ModelSession] = [:]
         for (role, t) in roles { roleSessions[role] = VirtualModel(clock: clock, turns: t) }
-        // A `done` after input in the same turn is always checked: by default the watcher agrees.
+        // With `verifyDone`, a `done` after input in the same turn is always checked: by default the watcher agrees.
         if defaultWatcher, roleSessions[.watcher] == nil {
             roleSessions[.watcher] = VirtualModel(clock: clock, turns: Array(repeating: VirtualModel.reply("YES\nthe screen shows it"), count: 40))
         }

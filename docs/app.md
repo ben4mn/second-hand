@@ -309,9 +309,14 @@ On first launch, a window titled "Set up Second Hand" with four steps: Permissio
 scrolls to the saved setup only when it is not in the first screenful); connect it (named
 by what the setup needs, "Connect My Gateway" or "Add your Anthropic key": the server
 address when it uses an OpenAI-compatible server, a key per provider it needs, and for a
-server that needs a key the choice of a key from a command); try
+server that needs a key the choice of a key from a command; a server on this Mac says
+once that it needs no key); try
 it ("open TextEdit and type hello", with "Check this setup" for a setup not tested yet,
-the reason when Run cannot start, and the shortcut or why it does not work).
+the reason when Run cannot start, and the shortcut or why it does not work). The short
+test and the readiness check are kept apart: a setup not tested yet reads "Speed and
+accuracy are not measured yet. Check this setup to measure them." in this step only, and
+the test's newest result shows with "Run the test" ("The test passed.", or "The test did
+not pass." with the reason and what to do next).
 
 ### Offscreen renders
 

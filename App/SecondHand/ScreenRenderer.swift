@@ -55,12 +55,14 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Screens
 
-    /// One screen in one state. `make` builds a fresh window each time it is called.
+    /// One screen in one state. `make` builds a fresh window each time it is called;
+    /// `prepare` runs once it has settled, before it is drawn (to scroll to a part of it).
     private struct Shot {
         var name: String
         var screen: String
         var state: String
         var make: @MainActor () async -> NSWindow
+        var prepare: (@MainActor (NSWindow) -> Void)?
     }
 
     /// Every screen, each drawn in light and then in dark ("dark-" in front of its name).
@@ -68,15 +70,17 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
         for shot in await shots() {
             for dark in [false, true] {
                 let w = await shot.make()
-                try await window(dark ? "dark-\(shot.name)" : shot.name, screen: shot.screen, state: shot.state, dark: dark) { w }
+                try await window(dark ? "dark-\(shot.name)" : shot.name, screen: shot.screen, state: shot.state, dark: dark,
+                                 prepare: shot.prepare) { w }
             }
         }
     }
 
     private func shots() async -> [Shot] {
         var out: [Shot] = []
-        func add(_ name: String, _ screen: String, _ state: String, _ make: @escaping @MainActor () async -> NSWindow) {
-            out.append(Shot(name: name, screen: screen, state: state, make: make))
+        func add(_ name: String, _ screen: String, _ state: String, prepare: (@MainActor (NSWindow) -> Void)? = nil,
+                 _ make: @escaping @MainActor () async -> NSWindow) {
+            out.append(Shot(name: name, screen: screen, state: state, make: make, prepare: prepare))
         }
 
         // Onboarding: the owner's flow, his own gateway setup among 7 presets, its key
@@ -124,16 +128,26 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
         add("onboarding-step3-http-refused", "Onboarding", "Step 3, plain http to a server elsewhere: no key goes") {
             Self.onboarding(Fixtures.model(settings: Fixtures.localSettings(Fixtures.httpElsewhereURL), keys: []), step: 2)
         }
+        add("onboarding-step3-this-mac", "Onboarding", "Step 3, the local setup on this Mac (localhost): Continue on, no key needed said once") {
+            Self.onboarding(Fixtures.model(settings: Fixtures.settings(preset: "local"), keys: []), step: 2)
+        }
         add("onboarding-step4-no-key", "Onboarding", "Step 4, gateway key not saved yet") {
             Self.onboarding(Fixtures.gatewayModel(keys: []), step: 3)
         }
         add("onboarding-step4-http-refused", "Onboarding", "Step 4, plain http to a server elsewhere: this setup cannot run, and why") {
             Self.onboarding(Fixtures.model(settings: Fixtures.localSettings(Fixtures.httpElsewhereURL), keys: []), step: 3)
         }
-        add("onboarding-step4-test-passed", "Onboarding", "Step 4 after the test passed: Done is the main button") {
+        add("onboarding-step4-test-passed", "Onboarding", "Step 4 after the test passed: it says so, Done is the main button") {
             let m = Fixtures.gatewayModel()
             var recent = RecentRuns()
             recent.record(task: OnboardingCopy.testTask, result: RunResult(.done(summary: "Typed hello", verified: true)), duration: 6)
+            m.loadPreview(recent: recent)
+            return Self.onboarding(m, step: 3)
+        }
+        add("onboarding-step4-test-failed", "Onboarding", "Step 4 after the test failed: why, and what to do next; Run the test stays the main button") {
+            let m = Fixtures.gatewayModel()
+            var recent = RecentRuns()
+            recent.record(task: OnboardingCopy.testTask, result: RunResult(.failed("No reply from the model within 30 s")), duration: 31)
             m.loadPreview(recent: recent)
             return Self.onboarding(m, step: 3)
         }
@@ -203,6 +217,12 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
         }
         add("settings-setup-min-size", "Settings", "Setup, smallest window (opens at the top, nothing focused)") {
             Self.settings(Fixtures.gatewayModel(catalog: Fixtures.catalog(shown: 30)), tab: .setup, size: WindowManager.settingsMinSize)
+        }
+        add("settings-setup-min-size-key-command", "Settings",
+            "Setup, smallest window, a saved key command, scrolled to the command field and its buttons (Test command, Remove, Save)",
+            prepare: Self.scrollToKeyCommand) {
+            Self.settings(Fixtures.gatewayModel(settings: Fixtures.gatewaySettings(keyCommand: true), keys: []), tab: .setup,
+                          size: WindowManager.settingsMinSize)
         }
         add("settings-keys", "Settings", "API Keys, own gateway setup, saved key") {
             Self.settings(Fixtures.gatewayModel(), tab: .keys)
@@ -374,10 +394,31 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
         return w
     }
 
+    /// Scrolls the page so the key command's field is in view with its label row above it
+    /// and its buttons and caption below it, as the person sees them after scrolling down.
+    private static func scrollToKeyCommand(_ w: NSWindow) {
+        guard let root = w.contentView, let field = firstSubview(DropRefusingTextField.self, in: root),
+              let doc = field.enclosingScrollView?.documentView else { return }
+        let above: CGFloat = 44, below: CGFloat = 96
+        var r = field.convert(field.bounds, to: doc)
+        r.origin.y -= doc.isFlipped ? above : below
+        r.size.height += above + below
+        doc.scrollToVisible(r)
+    }
+
+    private static func firstSubview<V: NSView>(_ type: V.Type, in view: NSView) -> V? {
+        for sub in view.subviews {
+            if let v = sub as? V { return v }
+            if let v = firstSubview(type, in: sub) { return v }
+        }
+        return nil
+    }
+
     // MARK: Drawing
 
     /// Draws `make()`'s window (title bar included) into a 2x PNG named `name`.
-    private func window(_ name: String, screen: String, state: String, dark: Bool = false, _ make: () -> NSWindow) async throws {
+    private func window(_ name: String, screen: String, state: String, dark: Bool = false,
+                        prepare: (@MainActor (NSWindow) -> Void)? = nil, _ make: () -> NSWindow) async throws {
         let w = make()
         let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         w.appearance = appearance
@@ -386,6 +427,11 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
         w.orderFrontRegardless()
         w.contentView?.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(450)) // SwiftUI settles on the run loop (and lists scroll to the choice)
+        if let prepare {
+            prepare(w)
+            w.contentView?.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(250))
+        }
         if let panel = w as? FloatingPanel, let host = panel.contentView { panel.setContentSize(host.fittingSize) }
         w.contentView?.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(150))

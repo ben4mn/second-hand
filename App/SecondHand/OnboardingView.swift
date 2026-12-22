@@ -240,9 +240,11 @@ struct OnboardingView: View {
                 ForEach(others) { p in keyRow(p) }
                 Text("Keys stay in your macOS Keychain.").font(.caption).foregroundStyle(.secondary)
             }
-            if keyServer == nil, others.isEmpty, model.serverProblem == nil {
-                // Not under a server that cannot run (the address field says why).
-                NoticeLabel(text: "This setup needs no API key.", symbol: "checkmark.circle.fill", tint: .success, font: .callout)
+            if let line = OnboardingCopy.noKeyLine(asksForKey: keyServer != nil || !others.isEmpty, serverProblem: model.serverProblem,
+                                                   captionSaysNoKey: model.needsServerURL && model.addressCaptionSaysNoKey) {
+                // Once: not under a server that cannot run (the address field says why), nor
+                // where the address caption says a server on this Mac needs no key.
+                NoticeLabel(text: line, symbol: "checkmark.circle.fill", tint: .success, font: .callout)
             }
             if let hold = continueHold, model.keyCommandDraft != .unsaved {
                 // Why Continue is off, as the way on (an unsaved command's own notice says
@@ -344,11 +346,15 @@ struct OnboardingView: View {
                     .controlSize(.large)
                     .keyboardShortcut(.defaultAction)
             } else {
-                ReadinessBannerView(banner: model.banner, runAnyway: Binding(get: { model.runAnyway }, set: { model.runAnyway = $0 }))
+                // The readiness check's line is about speed and accuracy, never "Not tested
+                // yet", so it is not read as the short test's result.
+                ReadinessBannerView(banner: OnboardingCopy.stepFourBanner(model.banner),
+                                    runAnyway: Binding(get: { model.runAnyway }, set: { model.runAnyway = $0 }))
                 if model.banner.style == .none, let notice = model.runHint {
                     // Why "Run the test" is unavailable, once (the banner says it when there is one).
                     NoticeLabel(text: notice, symbol: "exclamationmark.triangle.fill", tint: .attention)
                 }
+                let result = OnboardingCopy.testResult(model.recent)
                 HStack(alignment: .top, spacing: 16) {
                     // Each action with a caption, so the two do not sound alike.
                     VStack(alignment: .leading, spacing: 4) {
@@ -358,10 +364,15 @@ struct OnboardingView: View {
                         } label: {
                             Label("Run the test", systemImage: "play.fill")
                         }
-                        .mainAction(!OnboardingCopy.testPassed(model.recent)) // after a pass, Done is
+                        .mainAction(result?.kind != .passed) // after a pass, Done is
                         .controlSize(.large)
                         .disabled(!model.canRun(Self.testTask))
                         Text(OnboardingCopy.testCaption).font(.caption).foregroundStyle(.secondary)
+                        if let result {
+                            // The test's newest result, with its action.
+                            NoticeLabel(text: result.title, symbol: Self.symbol(result.kind), tint: Self.tint(result.kind), font: .callout.weight(.medium))
+                                .padding(.top, 2)
+                        }
                     }
                     if model.banner.notTested {
                         // The banner asks for the check: here it is.
@@ -375,6 +386,10 @@ struct OnboardingView: View {
                         }
                     }
                 }
+                if let detail = result?.detail {
+                    // What went wrong and what to do next, under the result.
+                    Text(detail).font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
                 CheckStatusLine(model: model)
             }
             if model.hotkeyAvailable {
@@ -384,6 +399,22 @@ struct OnboardingView: View {
                 NoticeLabel(text: OnboardingCopy.shortcutLine(model.settings.hotkey, available: false),
                             symbol: "exclamationmark.triangle.fill", tint: .attention)
             }
+        }
+    }
+
+    private static func symbol(_ kind: OnboardingCopy.TestResult.Kind) -> String {
+        switch kind {
+        case .passed: "checkmark.circle.fill"
+        case .failed: "xmark.octagon.fill"
+        case .stopped: "stop.circle"
+        }
+    }
+
+    private static func tint(_ kind: OnboardingCopy.TestResult.Kind) -> Color {
+        switch kind {
+        case .passed: .success
+        case .failed: .failure
+        case .stopped: .secondary
         }
     }
 

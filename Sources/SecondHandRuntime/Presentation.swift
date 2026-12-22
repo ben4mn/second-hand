@@ -530,12 +530,83 @@ public enum OnboardingCopy {
     /// Step 3 after the saved key command failed its test.
     public static let commandFailedHold = "The command did not print a key. Change it and press Test command, or choose Saved key."
 
-    /// Step 4's first line: what the test does, or, when the setup cannot run or lacks its
-    /// key, what it needs first.
+    /// Step 4's first line: how to run the test, or, when the setup cannot run or lacks its
+    /// key, what the test does and what it needs first. With "Run the test" on screen its
+    /// caption says what the test does (`testCaption`), so this line does not.
     public static func testIntro(actorName: String, cannotRun: Bool, needsKey: Bool = false) -> String {
         if cannotRun { return "The short test opens TextEdit and types \u{201C}hello\u{201D}. It needs a setup that can run." }
         if needsKey { return "The short test opens TextEdit and types \u{201C}hello\u{201D}. It needs the key first." }
-        return "Run a short test. Second Hand will open TextEdit and type \u{201C}hello\u{201D} using \(actorName). Move your mouse or press a key at any time to take over; press Esc twice to stop."
+        return "Run a short test. It uses \(actorName). Move your mouse or press a key at any time to take over; press Esc twice to stop."
+    }
+
+    /// Step 3's "This setup needs no API key.", nil where the step asks for a key, where
+    /// the setup cannot run (the address field says why), or where the address caption
+    /// says it already ("A server on this Mac needs no key."): it is said once.
+    public static func noKeyLine(asksForKey: Bool, serverProblem: String?, captionSaysNoKey: Bool) -> String? {
+        asksForKey || serverProblem != nil || captionSaysNoKey ? nil : "This setup needs no API key."
+    }
+
+    /// Step 4's line for a setup whose speed and accuracy were never measured. The short
+    /// test and the readiness check are two things: this line is about the check only, so
+    /// it cannot be read as "the test did not run" after the test passed.
+    public static let notMeasuredLine = "Speed and accuracy are not measured yet. Check this setup to measure them."
+
+    /// The readiness banner as step 4 shows it: a setup not tested yet reads
+    /// `notMeasuredLine`. Only here: the Readiness card, the setup lists and the menu keep
+    /// "Not tested yet".
+    public static func stepFourBanner(_ banner: ReadinessBanner) -> ReadinessBanner {
+        var b = banner
+        if b.notTested { b.title = notMeasuredLine }
+        return b
+    }
+
+    /// The short test's newest run, as step 4 says it with "Run the test".
+    public struct TestResult: Hashable, Sendable {
+        public enum Kind: Hashable, Sendable { case passed, failed, stopped }
+        public var kind: Kind
+        /// "The test passed.", "The test did not pass.", "The test was stopped."
+        public var title: String
+        /// What went wrong and what to do next; nil after a pass.
+        public var detail: String?
+    }
+
+    public static let testPassedLine = "The test passed."
+    public static let testFailedLine = "The test did not pass."
+    public static let testStoppedLine = "The test was stopped."
+    /// After a failure whose reason does not say what to do.
+    public static let afterFailure = "Run the test again, or choose another setup in step 2."
+
+    /// Step 4's line for the short test's newest run, nil before it ran.
+    public static func testResult(_ recent: RecentRuns) -> TestResult? {
+        guard let run = recent.latest(limit: RecentRuns.capacity).first(where: { $0.task == testTask }) else { return nil }
+        let r = run.result
+        switch r.kind {
+        case .done:
+            return TestResult(kind: .passed, title: testPassedLine)
+        case .stopped:
+            return TestResult(kind: .stopped, title: testStoppedLine, detail: "Run the test again to finish it.")
+        case .failed:
+            return TestResult(kind: .failed, title: testFailedLine, detail: failureDetail(r))
+        }
+    }
+
+    /// The reason in plain words, then what to do, said once: a reason that says what to
+    /// do already ("Try again.") is not followed by a second one. A refused key or a key
+    /// command is fixed in step 3, where the guide asks for them.
+    static func failureDetail(_ r: RunResult) -> String {
+        if r.keyCommandFailure != nil {
+            return [r.detail, "Change the command in step 3, then run the test again."].compactMap { $0 }.joined(separator: " ")
+        }
+        switch r.problem {
+        case .keyRefused?:
+            return "The server refused the key. Check the key in step 3, then run the test again."
+        case .commandKeyRefused?, .rateLimited?, .providerTrouble?:
+            return r.detail ?? afterFailure
+        case .timedOut?, .noConnection?, nil:
+            // "Timed out" has no message of its own: its headline is the reason.
+            let reason = r.detail ?? (r.headline == "Failed" ? nil : ReadinessBanner.sentence(r.headline))
+            return [reason, afterFailure].compactMap { $0 }.joined(separator: " ")
+        }
     }
 
     /// Step 4's main button when the key is missing: back to step 3.
@@ -549,7 +620,7 @@ public enum OnboardingCopy {
 
     /// The test's newest run finished: "Done" becomes the main button.
     public static func testPassed(_ recent: RecentRuns) -> Bool {
-        recent.latest(limit: RecentRuns.capacity).first { $0.task == testTask }?.outcome == .done
+        testResult(recent)?.kind == .passed
     }
 
     /// Step 4's main button when the setup cannot run: back to step 3.

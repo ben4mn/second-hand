@@ -123,7 +123,7 @@ public final class AXElementSource: ElementSource {
             AXUIElementSetMessagingTimeout(bar, tree.timeout)
             for item in AXTree.elements(AXTree.batch(bar, [kAXSelectedChildrenAttribute])[0]).prefix(2) {
                 guard MonotonicInstant.now().nanoseconds < deadline else { break }
-                for m in tree.children(item, role: nil).prefix(2) {
+                for m in tree.children(item, role: nil).prefix(2) where MonotonicInstant.now().nanoseconds < deadline {
                     if let f = tree.facts(m), f.role == "AXMenu" { menus.append(.init(node: m, clip: clip(f))) }
                 }
             }

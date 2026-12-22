@@ -151,7 +151,7 @@ import Testing
     #expect(RunPreflight.message(RunPermission.allCases)
         == "Second Hand needs Screen Recording, Accessibility and Input Monitoring before it can run a task.")
     #expect(RunPreflight.statusLine(missing: [], setupName: "Anthropic Fast") == "Ready · Anthropic Fast")
-    #expect(RunPreflight.statusLine(missing: [.accessibility], setupName: "x") == "Needs permission: Accessibility")
+    #expect(RunPreflight.statusLine(missing: [.accessibility], setupName: "x") == "1 permission needed…")
 }
 
 // MARK: - Shortcut

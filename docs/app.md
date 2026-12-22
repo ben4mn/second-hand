@@ -104,8 +104,8 @@ The app's view logic lives in the runtime (`Presentation.swift`, `PermissionFlow
 ### Menu bar
 
 `hand.point.up.left`, filled while a task runs. While running: the HUD's headline and
-Stop. Otherwise: a status line ("Ready · Anthropic Fast", "Needs permission: Screen
-Recording", "Restart to finish: Screen Recording"). Then where the screen goes ("Screen is
+Stop. Otherwise: a status line ("Ready · Anthropic Fast", "3 permissions needed…",
+"Restart to finish…"; the permission lines open the Permissions window). Then where the screen goes ("Screen is
 sent to Anthropic while a task runs", "Screen stays on this Mac"), a line when the
 shortcut did not register, New Task (with its shortcut), a Recent submenu, Settings,
 Permissions, Welcome Guide, Show Audit Log and Quit.
@@ -132,8 +132,9 @@ setup" for a setup that is not tested yet, and the Settings gear.
   field; Up and Down step through earlier tasks like a shell history. Recent runs are
   kept in memory only (at most 20): task text never goes to disk.
 - **Before Run** the bar checks the permissions a run needs (Screen Recording,
-  Accessibility, Input Monitoring). A missing one shows a notice with "Open Permissions";
-  one that is on in System Settings but needs a restart shows "Restart". Run is disabled
+  Accessibility, Input Monitoring). Missing ones show "Turn on 3 permissions first." (or
+  "1 permission") with "Open Permissions"; one that is on in System Settings but needs a
+  restart shows "Restart Second Hand to finish." with "Restart". Run is disabled
   while a key is missing or the grade is F without "Run anyway".
 
 ### HUD
@@ -284,24 +285,41 @@ while the page is longer than the window.
 
 ### Permissions and Restart
 
-One honest state per permission (`PermissionFlow`), each with one main button: Not granted
-(Grant, or Open System Settings once the system has asked), Waiting for you
-(a spinner, "1. Turn on Second Hand in System Settings. 2. Come back here." and Open
-System Settings; after 20 s a hint that the switch may belong to an older build, with
-"Reset this permission", which runs `tccutil reset` for this app and asks again), Granted,
-restart needed (one Restart button for all such rows), Granted. Grant shows the system's own request once, then opens the
-right pane. The window's heading follows the state: "Second Hand needs a few
-permissions", "One permission left", "Restart Second Hand to finish", "Second Hand has
-what it needs".
+One list everywhere (the Permissions window, the guide's step 1, the Settings tab). A
+one-line headline counts what is left ("Second Hand needs 3 permissions", "2 permissions
+left", "Restart to finish", "All set" with a green check), with a three-part progress
+under it. Each row has its name, one line ("See your screen", "Click and type for you",
+"Let you interrupt it"; the microphone, "Hear you", tagged Optional in its own card) and
+one thing on the right: Turn on, a spinner with "Waiting…" (the line then says "Switch on
+Second Hand in the list that opened."), "Restart needed", or "On". A footer says where the
+screen and the audio go. When any row needs a restart, one "Restart Second Hand" button
+under the list relaunches the app and reopens the same window (`ResumePoint`).
+
+macOS keeps each grant with the code requirement of the build that asked; an ad-hoc
+signed build's requirement is its code directory hash, so after an update the stored grant
+belongs to the old build, and turning the switch off and on does not change that. The app
+stores the build that asked (`BuildIdentity`, `permissions.askedBuild.<permission>`), and
+Turn on decides from it (`PermissionFlow.step`): never asked, the system's own request;
+asked by this build, the Settings pane; asked by another build (or by a version that did
+not store it), `tccutil reset` for this permission and this app's bundle id, then the
+system's request. When a needed permission is off and another build asked, the headline
+adds "macOS asks again after an update." After 15 s of waiting a small Fix button does
+the same reset and request. No reset runs without this app's bundle id; when one cannot
+run, Turn on opens the Settings pane instead.
 
 macOS does not let a running process see some grants made while it runs, so the app asks
-a fresh copy of itself (`--permission-probe <permission>`) and tells "granted but needs a
-restart" from "off". While a grant is in progress the window floats beside System
-Settings and comes forward when a row turns granted. State is checked every second while a
-window that shows permissions is open, and the probe runs only for a row waiting for its
-grant; with no such window there is no timer, and the app checks when it becomes active
-and when the menu opens. "Reset this permission" never runs without this app's bundle id. Restart relaunches the app and comes back to the window
-and onboarding step it left (`ResumePoint`); macOS's own "Quit & Reopen" does the same.
+a fresh copy of itself (`--permission-probe <permission>`) and tells "restart needed" from
+"off". While a window that shows permissions is open, state is checked every second and
+the probe runs for every permission this process cannot use, at most every 2 s each, so a
+switch turned on in System Settings shows without the row's button pressed; the app also
+probes once each time it becomes active. While a grant is in progress the window floats
+beside System Settings and comes forward when a row turns on.
+
+A permission button sets a return flag (`permissions.grantPending`), cleared when every
+needed permission is on, when the window is closed by hand, or on Quit. macOS sometimes
+quits the app itself after a Screen Recording grant ("Quit & Reopen"); when the app starts
+with the flag set it opens the Permissions window, or the guide's step 1 while the guide
+is not done (`LaunchWindow`).
 
 ### The agent never operates the app
 
@@ -312,9 +330,10 @@ any of the app's windows sees it; the floating panels refuse such events a secon
 ### Onboarding
 
 Selecting a row on the setup step saves nothing: Continue applies the choice, and Skip
-setup or closing the window leave the setup as it was. The permissions step lists the
-three a run needs, then the microphone apart under "Optional" ("Only needed for voice."),
-so "All set" is about the needed ones. The guide opens by itself at launch while it is
+setup or closing the window leave the setup as it was. The permissions step shows the
+same list as the Permissions window: the three a run needs, then the microphone apart,
+tagged Optional, so "All set" is about the needed ones. With a restart needed, "Restart
+Second Hand" is the step's main button. The guide opens by itself at launch while it is
 not done (`LaunchWindow`). Every control has a name for Accessibility; the setup rows give
 their name, summary and selected state (the app is driven through Accessibility, and a
 test fails on a symbol-only button without a name).
@@ -329,8 +348,8 @@ server that needs a key the choice of a key from a command; a server on this Mac
 once that it needs no key); try
 it ("open TextEdit and type hello", with "Check this setup" for a setup not tested yet,
 the reason when Run cannot start, and the shortcut or why it does not work; with a
-permission off, the ones really off are named and "Back to permissions" is the main
-button). The short
+permission off, "Turn on 3 permissions first." (or "1 permission") and "Back to
+permissions" is the main button). The short
 test and the readiness check are kept apart: a setup not tested yet reads "Speed and
 accuracy are not measured yet. Check this setup to measure them." in this step only, and
 the test's newest result shows with "Run the test" ("The test passed.", or "The test did
@@ -363,7 +382,8 @@ The menu's first line says "Ready · <setup>" only when the setup can run: a key
 it (by the names-only list), an address it may use, the permissions granted. Otherwise
 it is a short state that opens the place to fix it: "Choose a setup" (the saved setup is
 not in the catalog; nothing falls back to another setup, and Settings says so), "Cannot
-run · <setup>", "Needs permission: ...", "Needs a key · <setup>". The saved keys'
+run · <setup>", "3 permissions needed…" (or "1 permission"), "Restart to finish…",
+"Needs a key · <setup>". The saved keys'
 names are read once after the first window, off the main thread; until then the line
 says "Checking…" where it would depend on them.
 
@@ -388,7 +408,7 @@ bundle id, so the copy keeps to itself:
 - privacy grants: macOS keeps them per app, so the copy starts with none. Started from a
   shell by its binary path it would inherit the shell's host app's grants; started through
   LaunchServices (`open -n`) it does not;
-- `tccutil reset` (Reset this permission) passes the copy's own bundle id.
+- `tccutil reset` (Turn on after an update, and Fix) passes the copy's own bundle id.
 
 Not tied to the bundle id: the global shortcut (both copies ask for the same one; while the
 real app runs, the copy says it is not available), the log subsystem

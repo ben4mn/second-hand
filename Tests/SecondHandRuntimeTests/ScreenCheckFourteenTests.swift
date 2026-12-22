@@ -156,7 +156,7 @@ private func check(server: String?) -> ReadinessCheckResult {
 
 @Test func stepFourNamesThePermissionsThatAreOff() {
     let notice = RunPreflight.notice(missing: [.screenRecording, .accessibility, .inputMonitoring], restartNeeded: [])
-    #expect(notice?.text.contains("Screen Recording") == true && notice?.text.contains("Input Monitoring") == true)
+    #expect(notice?.text == "Turn on 3 permissions first.", "how many; step 1 shows which")
     #expect(notice?.action == .openPermissions)
     #expect(OnboardingCopy.backToPermissionsTitle == "Back to permissions")
 }

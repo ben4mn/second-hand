@@ -1,183 +1,219 @@
 import SecondHandRuntime
 import SwiftUI
 
-/// The permissions and their flow: not granted, waiting for you (with steps), granted
-/// but restart needed (with Restart), granted. Words use the primary or secondary text
-/// colour; the symbol carries the colour.
+/// The permission list, the same in the Permissions window, the guide's step 1 and the
+/// Settings tab: a one-line headline with a small three-part progress, one row per
+/// permission (its name, one line, one thing on the right), a one-line footer and, when a
+/// grant waits for it, one Restart button for every row.
 struct PermissionsView: View {
     let center: PermissionCenter
-    /// Inside another screen (onboarding, the Settings tab): no title, no outer padding.
+    /// Inside another screen (onboarding, the Settings tab): no outer padding, a smaller
+    /// headline, and Return stays with the screen's own main button.
     var embedded = false
-    /// A grant began: the window remembers where to come back after a restart.
-    var onGrantStarted: () -> Void = {}
     var onRestart: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            if !embedded {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(PermissionHeading.title(center)) // follows the state: one left, restart, done
-                        .font(.title2.bold())
-                    Text("Status updates while this window is open.")
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            VStack(spacing: 0) {
-                ForEach(PermissionGroups.needed) { p in
-                    PermissionRow(permission: p, center: center, onGrantStarted: onGrantStarted, onRestart: onRestart)
-                    if p != PermissionGroups.needed.last { Divider() }
-                }
-            }
-            .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
-
-            // The microphone apart, as optional: "All set" is about the needed ones only.
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(PermissionGroups.optionalHeading).font(.headline)
-                    Text(PermissionGroups.optionalLine).font(.callout).foregroundStyle(.secondary)
-                }
-                VStack(spacing: 0) {
-                    ForEach(PermissionGroups.optional) { p in
-                        PermissionRow(permission: p, center: center, onGrantStarted: onGrantStarted, onRestart: onRestart)
-                        if p != PermissionGroups.optional.last { Divider() }
-                    }
-                }
-                .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
-            }
-
-            // Where there is no heading to say it. A restart is said by its row only.
-            if embedded, let line = PermissionSummary.line(center) {
-                Label {
-                    Text(line).foregroundStyle(.primary)
-                } icon: {
-                    Image(systemName: "checkmark.seal.fill").foregroundStyle(Color.success)
-                }
-                .font(.callout.weight(.medium))
-                .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Text("Screen frames go only to the model provider you choose, using your own API key. Speech is turned into text on this Mac; audio never leaves it.")
+            PermissionHeader(center: center, embedded: embedded)
+            PermissionCard(permissions: PermissionGroups.needed, center: center)
+            // The microphone apart, tagged Optional: the headline is about the needed ones only.
+            PermissionCard(permissions: PermissionGroups.optional, center: center)
+            Text(PermissionCopy.footer)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if center.showsRestart {
+                HStack {
+                    Spacer()
+                    Button(action: onRestart) {
+                        Text(PermissionCopy.restartTitle).padding(.horizontal, 4)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .help(PermissionCopy.restartHelp)
+                    .modifier(DefaultActionUnless(embedded: embedded))
+                }
+            }
         }
         .padding(embedded ? 0 : 24)
         .frame(width: embedded ? nil : 580)
     }
 }
 
+/// Return presses Restart in the Permissions window; inside another screen its own main
+/// button keeps Return.
+private struct DefaultActionUnless: ViewModifier {
+    let embedded: Bool
+    func body(content: Content) -> some View {
+        if embedded { content } else { content.keyboardShortcut(.defaultAction) }
+    }
+}
+
+/// "2 permissions left", the three segments, and after an update why macOS asks again.
+private struct PermissionHeader: View {
+    let center: PermissionCenter
+    let embedded: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                if PermissionHeading.isAllSet(center) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(Color.success)
+                        .accessibilityHidden(true)
+                }
+                Text(PermissionHeading.title(center))
+            }
+            .font(embedded ? .title3.weight(.semibold) : .title2.weight(.semibold))
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+            PermissionProgressBar(progress: center.progress)
+            if center.showsUpdateCaption {
+                Text(PermissionCopy.updateCaption)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+/// One segment per needed permission: green when on, amber while it waits for a restart.
+private struct PermissionProgressBar: View {
+    let progress: PermissionProgress
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(Array(progress.segments.enumerated()), id: \.offset) { _, segment in
+                Capsule()
+                    .fill(color(segment))
+                    .frame(width: 32, height: 5)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(PermissionProgress.label)
+        .accessibilityValue(progress.accessibilityValue)
+    }
+
+    private func color(_ s: PermissionProgress.Segment) -> Color {
+        switch s {
+        case .on: .success
+        case .restart: .attention
+        case .off: Color.secondary.opacity(0.25)
+        }
+    }
+}
+
+private struct PermissionCard: View {
+    let permissions: [AppPermission]
+    let center: PermissionCenter
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(permissions) { p in
+                PermissionRow(permission: p, center: center)
+                if p != permissions.last { Divider().padding(.leading, 54) }
+            }
+        }
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.separator.opacity(0.6)))
+    }
+}
+
+/// The name and one line on the left; on the right exactly one of: Turn on, the spinner
+/// with Waiting… (and Fix after a while), Restart needed, On.
 private struct PermissionRow: View {
     let permission: AppPermission
     let center: PermissionCenter
-    var onGrantStarted: () -> Void
-    var onRestart: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// The right-hand column has one width in every row, so the states line up.
+    static let trailingWidth: CGFloat = 150
 
     var body: some View {
         let look = center.look(permission)
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .center, spacing: 12) {
-                Image(systemName: permission.symbol)
-                    .font(.title2)
-                    .frame(width: 32)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(permission.title).font(.headline)
-                    Text(permission.detail)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+        HStack(spacing: 12) {
+            Image(systemName: permission.symbol)
+                .font(.system(size: 18))
+                .foregroundStyle(.secondary)
+                .frame(width: 28)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(look.title).font(.headline)
+                    if look.isOptional { OptionalTag() }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading) // the description takes the rest
-                // The status on one line and the row's one main button, as wide as they need.
-                VStack(alignment: .trailing, spacing: 6) {
-                    status(look)
-                    mainAction(look)
-                }
-                .fixedSize()
-            }
-            if !look.steps.isEmpty {
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(look.steps, id: \.self) { Text($0) }
-                }
-                .font(.callout)
-                .padding(.leading, 44)
-            }
-            if let help = look.help {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Label {
-                        Text(help).foregroundStyle(.primary)
-                    } icon: {
-                        Image(systemName: "questionmark.circle").foregroundStyle(Color.attention)
-                    }
-                    .font(.callout)
+                Text(look.detail)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 8)
-                    Button("Reset this permission") {
-                        let id = Bundle.main.bundleIdentifier ?? ""
-                        Task { await center.reset(permission, bundleID: id) }
-                    }
-                    .fixedSize()
-                    .disabled(!PermissionReset.isValid(bundleID: Bundle.main.bundleIdentifier)) // never every app's entry
-                    .help("Clears Second Hand's \(permission.title) entry (tccutil reset) and asks again")
-                }
-                .padding(.leading, 44)
             }
-        }
-        .padding(12)
-    }
-
-    /// One main action at a time: Grant (or Open Settings once the system has asked),
-    /// Open System Settings while it waits, one Restart.
-    @ViewBuilder
-    private func mainAction(_ look: PermissionRowLook) -> some View {
-        switch look.action {
-        case .grant?:
-            Button(look.actionTitle ?? "Grant") {
-                center.grant(permission)
-                onGrantStarted()
-            }
-            .help(look.asked ? "Open \(permission.title) in System Settings" : "Ask macOS for \(permission.title)")
-            .fixedSize()
-        case .restart?:
-            if PermissionSummary.restartRow(center) == permission {
-                Button("Restart", action: onRestart)
-                    .buttonStyle(.borderedProminent)
-                    .help("Quit and reopen Second Hand so it can use the permission")
-                    .fixedSize()
-            }
-        case nil:
-            if look.showsProgress {
-                // Grant became a spinner: the way to System Settings stays plain to see.
-                Button("Open System Settings") { center.openSettings(permission) }
-                    .help("Open \(permission.title) in System Settings")
-                    .fixedSize()
-            }
-        }
-    }
-
-    private func status(_ look: PermissionRowLook) -> some View {
-        HStack(spacing: 6) {
-            if look.showsProgress {
-                ProgressView().controlSize(.small)
-            } else {
-                Image(systemName: look.symbol).foregroundStyle(tint(look.tone))
-            }
-            Text(look.statusText)
-                .foregroundStyle(look.tone == .neutral ? .secondary : .primary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // Read as one: "Screen Recording, on", then the line.
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(look.accessibilityLabel)
+            .accessibilityHint(look.detail)
+            trailing(look)
                 .fixedSize()
+                .frame(minWidth: Self.trailingWidth, alignment: .trailing)
         }
-        .font(.subheadline)
-        .lineLimit(1)
-        .accessibilityElement(children: .combine)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(minHeight: 60)
     }
 
-    private func tint(_ tone: PermissionRowLook.Tone) -> Color {
-        switch tone {
-        case .neutral: .secondary
-        case .amber: .attention
-        case .green: .success
+    @ViewBuilder
+    private func trailing(_ look: PermissionRowLook) -> some View {
+        switch look.trailing {
+        case .turnOn:
+            Button(PermissionRowLook.turnOnTitle) {
+                Task { await center.grant(permission) }
+            }
+            .accessibilityLabel(look.turnOnLabel)
+            .help(look.turnOnLabel)
+        case .waiting:
+            HStack(spacing: 8) {
+                Group {
+                    if reduceMotion, let symbol = look.symbol {
+                        Image(systemName: symbol).font(.system(size: 15)).foregroundStyle(.secondary)
+                    } else {
+                        ProgressView().controlSize(.small)
+                    }
+                }
+                .accessibilityHidden(true)
+                Text(look.statusText ?? "")
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true) // the row says "waiting"
+                if look.showsFix {
+                    Button(PermissionRowLook.fixTitle) {
+                        Task { await center.fix(permission) }
+                    }
+                    .controlSize(.small)
+                    .disabled(!center.canFix) // never every app's entry
+                    .help(PermissionRowLook.fixHelp)
+                    .accessibilityLabel(PermissionRowLook.fixHelp)
+                }
+            }
+        case .restartNeeded, .on:
+            HStack(spacing: 6) {
+                if let symbol = look.symbol {
+                    Image(systemName: symbol)
+                        .font(.system(size: 18))
+                        .foregroundStyle(look.tone == .green ? Color.success : Color.attention)
+                }
+                Text(look.statusText ?? "")
+            }
+            .accessibilityHidden(true) // the row says the state
         }
+    }
+}
+
+private struct OptionalTag: View {
+    var body: some View {
+        Text(PermissionCopy.optionalTag)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1)
+            .background(Capsule().fill(Color.secondary.opacity(0.14)))
     }
 }

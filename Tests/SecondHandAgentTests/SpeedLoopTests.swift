@@ -159,12 +159,31 @@ struct SpeedLoopTests {
         #expect(found[1].settleMs != nil, "the settle after turn 1's input, before turn 2's request")
         #expect(found.allSatisfy { $0.sendToFirstTokenMs == 700 && $0.firstTokenToFirstCommandMs != nil && $0.turnTotalMs > 0 })
         #expect(found.allSatisfy { ($0.pictureLongSide ?? 0) > 0 })
+        #expect(found.map(\.requestsSent) == [1, 1], "one copy of each request")
         #expect(Set(found.map(\.run)).count == 1, "one run")
         let text = try String(contentsOf: folder.appending(path: try FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))[0]),
                               encoding: .utf8)
         for secret in ["secret", "private", "summary", "routine", "click", "type"] {
             #expect(!text.contains(secret), "no task, command or model text in the log (\(secret))")
         }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aTimingLineSaysHowManyCopiesOfTheRequestWentOut() async throws {
+        let folder = scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var s = AgentSettings.testing
+        s.timingLogDirectory = folder
+        // Turn 1's request was hedged: three copies went out (`TokenUsage.requestsSent`).
+        let hedged = VM.turn(["click 10,10"]) + [VM.Step(event: .turnFinished(TokenUsage(requestsSent: 3), .completed), afterMs: 0)]
+        let rig = Rig(turns: [hedged, VM.turn(["done \"ok\""])], settings: s)
+        #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
+        rig.loop.flushTimingLog()
+        #expect(try lines(in: folder).map(\.requestsSent) == [3, 1])
+        // The same number on each turn's record in the latency report (`--latency-json`).
+        let report = try JSONDecoder().decode(AgentLatencyReport.self, from: rig.loop.latency.exportJSON())
+        #expect(report.samples.filter { $0.stage == .turnTotal }.map(\.requestsSent) == [3, 1])
+        #expect(report.samples.filter { $0.stage != .turnTotal }.allSatisfy { $0.requestsSent == nil }, "only the turn's own record")
     }
 
     @Test(.timeLimit(.minutes(1)))

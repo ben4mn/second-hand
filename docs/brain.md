@@ -80,7 +80,8 @@ error).
   on this machine or the local network (`ProviderSessionFactory.isLocalNetwork`: one
   machine would only do the work twice), for a catalog model with `streaming: false`,
   and with `hedgeAfterMs: 0` in the catalog. Live sessions do not use the HTTP core.
-  `TokenUsage.requestsSent` (1 to 3) says how many copies a turn sent. The timer is
+  `TokenUsage.requestsSent` (1 to 3) says how many copies a turn sent; the timing log and
+  the latency report's `turnTotal` samples carry it for each actor turn. The timer is
   `ProviderEnvironment.hedgeSleep`, so tests decide when it fires.
 - **Interrupt.** `interrupt()` cancels every HTTP request of the turn and emits
   `turnFinished(.interrupted)` at once; the partial reply stays in history.

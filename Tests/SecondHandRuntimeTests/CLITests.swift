@@ -160,6 +160,10 @@ func cliRunDoneExitsZeroAndWritesLatency() async throws {
     #expect(startup <= first && first <= total)
     let summary = try #require(json?["summary"] as? [String: Any])
     #expect(summary["frameToFirstCommand"] != nil && summary["taskTotal"] != nil, "old fields stay, new stages are added")
+    let samples = try #require(json?["samples"] as? [[String: Any]])
+    let turns = samples.filter { $0["stage"] as? String == "turnTotal" }
+    #expect(!turns.isEmpty && turns.allSatisfy { $0["requestsSent"] as? Int == 1 }, "each turn's record: copies of its request sent")
+    #expect(samples.filter { $0["stage"] as? String != "turnTotal" }.allSatisfy { $0["requestsSent"] == nil })
 }
 
 @Test(.timeLimit(.minutes(3)))

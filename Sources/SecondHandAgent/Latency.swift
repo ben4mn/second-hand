@@ -86,17 +86,24 @@ public struct LatencySample: Hashable, Sendable, Codable {
     public let seq: Int?
     /// Turn number (1-based), when known.
     public let turn: Int?
+    /// On a `turnTotal` sample: copies of the actor request sent for the turn, 1 to 3
+    /// (`TokenUsage.requestsSent`). Nil on every other stage, and when the turn's model reply
+    /// did not end.
+    public let requestsSent: Int?
 
-    public init(stage: LatencyStage, nanoseconds: UInt64, seq: Int? = nil, turn: Int? = nil) {
+    public init(stage: LatencyStage, nanoseconds: UInt64, seq: Int? = nil, turn: Int? = nil, requestsSent: Int? = nil) {
         self.stage = stage
         self.nanoseconds = nanoseconds
         self.seq = seq
         self.turn = turn
+        self.requestsSent = requestsSent
     }
 
     /// Sample from two monotonic instants (0 if `end` precedes `start`).
-    public init(stage: LatencyStage, from start: MonotonicInstant, to end: MonotonicInstant, seq: Int? = nil, turn: Int? = nil) {
-        self.init(stage: stage, nanoseconds: end.nanoseconds >= start.nanoseconds ? end.nanoseconds - start.nanoseconds : 0, seq: seq, turn: turn)
+    public init(stage: LatencyStage, from start: MonotonicInstant, to end: MonotonicInstant, seq: Int? = nil, turn: Int? = nil,
+                requestsSent: Int? = nil) {
+        self.init(stage: stage, nanoseconds: end.nanoseconds >= start.nanoseconds ? end.nanoseconds - start.nanoseconds : 0, seq: seq, turn: turn,
+                  requestsSent: requestsSent)
     }
 
     public var milliseconds: Double { Double(nanoseconds) / 1_000_000 }
@@ -122,6 +129,8 @@ public struct AgentLatencyReport: Hashable, Sendable, Codable {
         public var ms: Double
         public var seq: Int?
         public var turn: Int?
+        /// `LatencySample.requestsSent`: on `turnTotal` only; absent otherwise and in older reports.
+        public var requestsSent: Int?
     }
 }
 
@@ -165,7 +174,8 @@ public final class AgentLatency: Sendable {
         for s in recorder.summaries() { summary[s.stage] = s }
         let samples = all()
         return AgentLatencyReport(version: Self.reportVersion, metadata: metadata, window: recorder.window, summary: summary,
-                                  samples: samples.map { .init(stage: $0.stage, ms: $0.milliseconds, seq: $0.seq, turn: $0.turn) },
+                                  samples: samples.map { .init(stage: $0.stage, ms: $0.milliseconds, seq: $0.seq, turn: $0.turn,
+                                                               requestsSent: $0.requestsSent) },
                                   task: TaskLatency(samples))
     }
 

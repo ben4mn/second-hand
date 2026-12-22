@@ -488,7 +488,8 @@ secondhand permissions
 - `--latency-json` writes the agent's latency report (report `version` 2: every
   `LatencyStage`, with `frameToFirstCommand`, and a `task` block with `startupMs`,
   `planMs`, `firstActionMs`, `doneCheckMs`, `teardownMs` and `totalMs`, each absent when
-  not recorded; see docs/agent-loop.md) plus `usage` (tokens per role: calls, input,
+  not recorded; see docs/agent-loop.md; each turn's `turnTotal` sample has `requestsSent`,
+  the copies of the actor request sent) plus `usage` (tokens per role: calls, input,
   output, cache read and write, model), `prompts` (each confirmation or question and its
   answer) and `turns`.
 - `--setup` takes a preset id or name, or a JSON file holding a `ModelSetup`

@@ -64,9 +64,14 @@ public struct TurnTiming: Hashable, Sendable, Codable {
     public var end: TurnEnd
     /// The long side of the picture sent, in pixels.
     public var pictureLongSide: Int?
+    /// Copies of the actor request sent for the turn, 1 to 3 (`TokenUsage.requestsSent`; more
+    /// than 1 when the first copy was slow to answer). Nil: the model's turn did not end, so
+    /// no count came.
+    public var requestsSent: Int?
 
     public init(run: Double, at: Double, turn: Int, retries: Int, settleMs: Double?, sendToFirstTokenMs: Double?,
-                firstTokenToFirstCommandMs: Double?, turnTotalMs: Double, commands: Int, end: TurnEnd, pictureLongSide: Int?) {
+                firstTokenToFirstCommandMs: Double?, turnTotalMs: Double, commands: Int, end: TurnEnd, pictureLongSide: Int?,
+                requestsSent: Int? = nil) {
         self.run = run
         self.at = at
         self.turn = turn
@@ -78,6 +83,7 @@ public struct TurnTiming: Hashable, Sendable, Codable {
         self.commands = commands
         self.end = end
         self.pictureLongSide = pictureLongSide
+        self.requestsSent = requestsSent
     }
 
     /// Nanoseconds as milliseconds, to 0.1 ms.

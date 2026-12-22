@@ -7,7 +7,7 @@ import SecondHandCore
 public enum ActionLanguagePrompt {
     public enum LoadError: Error, Hashable, Sendable { case missingResource }
 
-    /// The raw template, with its `{{COORDINATES}}` and `{{DONE}}` placeholders.
+    /// The raw template, with its `{{COORDINATES}}`, `{{DONE}}` and `{{AFTER_DONE}}` placeholders.
     public static func template() throws -> String {
         guard let url = Bundle.module.url(forResource: "action-language-prompt", withExtension: "md") else {
             throw LoadError.missingResource
@@ -18,11 +18,30 @@ public enum ActionLanguagePrompt {
     /// The prompt for a coordinate space. Deterministic, so it is safe for prompt caching.
     /// `doneUnseen`: the loop takes `done` in the same reply as keyboard input and clicks on
     /// listed elements (`AgentSettings.doneUnseen`); otherwise only after a new picture.
-    public static func render(coordinateSpace: CoordinateSpace, doneUnseen: Bool = false) throws -> String {
+    /// `staysOpen`: the session stays open after `done` for the user's next request
+    /// (`AgentSettings.staysOpenAfterDone`); off, the prompt is the same as without it, byte
+    /// for byte, and on, the section about it is added at the end (the prefix stays cacheable).
+    public static func render(coordinateSpace: CoordinateSpace, doneUnseen: Bool = false, staysOpen: Bool = false) throws -> String {
         try template()
             .replacingOccurrences(of: "{{COORDINATES}}", with: coordinateSentence(coordinateSpace))
             .replacingOccurrences(of: "{{DONE}}", with: doneUnseen ? doneAtOnceRule : doneAfterLookingRule)
+            .replacingOccurrences(of: "{{AFTER_DONE}}", with: staysOpen ? afterDoneSection : "")
     }
+
+    /// With `staysOpen`: what happens after `done`. It follows the template's last line.
+    static let afterDoneSection = """
+
+
+        ## After done
+
+        The session stays open after `done`: the user may give another request. It
+        arrives as a new `User:` line with a new picture. Earlier requests are finished
+        unless the user says otherwise, and what you learned doing them still holds.
+        Requests are often spoken, and the microphone can also hear other people or a
+        video: if the newest text asks for nothing that can be done on this Mac, write
+        `done "Nothing to do."` and nothing else. Keep the `done` summary to one short
+        sentence.
+        """
 
     /// When to write `done`: after a picture that shows the result of the last input.
     static let doneAfterLookingRule = """

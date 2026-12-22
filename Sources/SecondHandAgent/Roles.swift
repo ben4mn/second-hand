@@ -6,10 +6,12 @@ import SecondHandProtocol
 /// prompt; the classifier roles get short, fixed prompts (byte-stable, so cacheable).
 public enum AgentPrompts {
     /// `doneUnseen`: the actor's prompt says `done` may follow keys and clicks on listed
-    /// elements in the same reply (`AgentSettings.doneUnseen`).
-    public static func system(for role: ModelRole, coordinateSpace: CoordinateSpace, doneUnseen: Bool = false) throws -> String {
+    /// elements in the same reply (`AgentSettings.doneUnseen`). `staysOpen`: it says the
+    /// session stays open after `done` (`AgentSettings.staysOpenAfterDone`).
+    public static func system(for role: ModelRole, coordinateSpace: CoordinateSpace, doneUnseen: Bool = false,
+                              staysOpen: Bool = false) throws -> String {
         switch role {
-        case .actor: try ActionLanguagePrompt.render(coordinateSpace: coordinateSpace, doneUnseen: doneUnseen)
+        case .actor: try ActionLanguagePrompt.render(coordinateSpace: coordinateSpace, doneUnseen: doneUnseen, staysOpen: staysOpen)
         case .watcher: watcher
         case .safety: safety
         case .planner: planner

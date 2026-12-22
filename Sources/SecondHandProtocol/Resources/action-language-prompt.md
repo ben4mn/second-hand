@@ -82,4 +82,4 @@ circle x,y,r   arrow x,y -> x,y   box x,y,w,h   label x,y "text"   clear
   `stale` means the screen changed near the target before it ran: look again.
   `not run: ...` is not a failure: the command was held back, and the receipt
   says why and what to do (usually send it again).
-- End every finished task with `done`.
+- End every finished task with `done`.{{AFTER_DONE}}

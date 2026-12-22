@@ -142,6 +142,9 @@ public enum TurnNote: Hashable, Sendable {
     case confirmation(approved: Bool)
     /// Lines the parser could not use (so the model can correct itself).
     case parseIssues([ParseIssue])
+    /// In a session that stays open after `done`: the earlier request is finished and the
+    /// turn's user text is the user's next request.
+    case nextRequest
     /// Anything else, as plain text.
     case text(String)
 }

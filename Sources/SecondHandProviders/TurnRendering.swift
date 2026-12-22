@@ -66,6 +66,10 @@ public enum TurnRenderer {
         return lines.joined(separator: "\n")
     }
 
+    /// What the model is told with the user's next request in a session that stays open
+    /// after `done` (`TurnNote.nextRequest`).
+    public static let nextRequestNote = "Your earlier request is finished. The User line above is the user's next request."
+
     static func note(_ n: TurnNote) -> String {
         switch n {
         case .userInterrupted(.mouse):
@@ -83,6 +87,8 @@ public enum TurnRenderer {
                 : "The user declined the confirmation; that action and the commands after it did not run. Do not retry it unless the user asks."
         case .parseIssues(let issues):
             "These lines were not understood and did not run: " + issues.map { "line \($0.line) (\($0.kind.rawValue)): \($0.text)" }.joined(separator: "; ")
+        case .nextRequest:
+            nextRequestNote
         case .text(let t):
             t
         }

@@ -123,6 +123,7 @@ public struct ProviderSessionFactory: Sendable {
         if let m = catalog.model(choice) {
             sessionOptions.extraBody.merge(m.extraParams ?? [:]) { _, model in model }
             sessionOptions.turnReminder = m.turnReminder ?? sessionOptions.turnReminder
+            if let n = m.historyImages { sessionOptions.maxHistoryImages = min(4, max(0, n)) }
         }
         sessionOptions.imageResize = caps.modelImageResize
         switch choice.provider {

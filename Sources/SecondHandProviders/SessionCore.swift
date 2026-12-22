@@ -42,6 +42,11 @@ struct RequestContext {
     var imageResize: ImageResizeRule?
     /// Added after the newest turn's parts (nil for none).
     var turnReminder: String?
+    /// Where the second cache breakpoint goes. False: on the newest turn (earlier pictures
+    /// stay in the history, so the next request repeats it). True: on the end of the history
+    /// (a text history: the newest turn's picture is gone from the next request, so caching
+    /// it would be wasted, while the history before it is repeated byte for byte).
+    var cacheHistoryEnd = false
 
     /// `body` with the catalog's extra parameters merged in, as JSON.
     func encode(_ body: [String: Any]) throws -> Data {
@@ -61,8 +66,11 @@ protocol WireAdapter: Sendable {
 
 /// Settings shared by every HTTP session.
 public struct SessionOptions: Hashable, Sendable {
-    /// Earlier turns whose pictures stay in the request. Older pictures are dropped in
-    /// batches (when twice this many have piled up) so the cached prefix rarely changes.
+    /// Earlier turns whose pictures stay in the request. 0 (the default): the current picture
+    /// only; earlier turns stay as text (commands, receipts, "Frame N (picture no longer
+    /// shown)."). Measured on a fast vision model, earlier pictures made the first command
+    /// slower and moved its clicks. Above 0, older pictures are dropped in batches (when twice
+    /// this many have piled up) so the cached prefix rarely changes.
     public var maxHistoryImages: Int
     /// Earlier turns kept at all; trimmed to half when exceeded.
     public var maxHistoryTurns: Int
@@ -85,7 +93,7 @@ public struct SessionOptions: Hashable, Sendable {
     /// role-call timeout (10 s), so a watcher or safety call that timed out counts too.
     public var staleConnectionSeconds: Double = 8
 
-    public init(maxHistoryImages: Int = 2, maxHistoryTurns: Int = 30, promptCaching: Bool = true,
+    public init(maxHistoryImages: Int = 0, maxHistoryTurns: Int = 30, promptCaching: Bool = true,
                 defaultMaxOutputTokens: Int = 4096, classifierMaxOutputTokens: Int = 1024,
                 extraBody: [String: JSONValue] = [:], imageResize: ImageResizeRule? = nil,
                 turnReminder: String? = nil) {
@@ -112,7 +120,7 @@ actor SessionCore {
     private let wire: any WireAdapter
     nonisolated let http: StreamingHTTPClient
     private let keys: any APIKeyResolver
-    let options: SessionOptions
+    nonisolated let options: SessionOptions
 
     private(set) var config: SessionConfig?
     private var key: String?
@@ -162,7 +170,8 @@ actor SessionCore {
         let ctx = RequestContext(config: config, key: key, history: stateful ? history : [], input: input,
                                  stateful: stateful, promptCaching: options.promptCaching, extraBody: options.extraBody,
                                  imageResize: options.imageResize,
-                                 turnReminder: config.role == .actor ? options.turnReminder : nil)
+                                 turnReminder: config.role == .actor ? options.turnReminder : nil,
+                                 cacheHistoryEnd: options.maxHistoryImages <= 0)
         let request: URLRequest
         do { request = try wire.makeRequest(ctx) } catch let e as ModelError { throw e } catch {
             throw ModelError(kind: .invalidRequest, message: Redactor.redact("Could not build the request: \(error)", secrets: secrets))
@@ -297,14 +306,17 @@ actor SessionCore {
         continuation.yield(.turnFinished(usage, reason))
     }
 
+    /// Keeps the finished turn. With `maxHistoryImages` 0 it never keeps a picture, so no
+    /// later request can carry a stale one.
     private func remember(_ input: TurnInput, output: String) {
-        history.append(HistoryEntry(input: input, output: output, includeImages: true))
+        let keep = max(0, options.maxHistoryImages)
+        history.append(HistoryEntry(input: input, output: output, includeImages: keep > 0))
         if history.count > options.maxHistoryTurns {
             history.removeFirst(history.count - max(1, options.maxHistoryTurns / 2))
         }
-        let withImages = history.filter(\.includeImages).count
-        if withImages > 2 * options.maxHistoryImages || options.maxHistoryImages == 0 {
-            let keepFrom = max(0, history.count - options.maxHistoryImages)
+        guard keep > 0 else { return }
+        if history.filter(\.includeImages).count > 2 * keep {
+            let keepFrom = max(0, history.count - keep)
             for i in history.indices where i < keepFrom { history[i].includeImages = false }
         }
     }

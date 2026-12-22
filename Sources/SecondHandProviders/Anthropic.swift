@@ -30,10 +30,12 @@ public struct AnthropicOptions: Hashable, Sendable {
 
 /// Claude over the Messages API with streaming SSE, base64 images and prompt caching.
 ///
-/// Caching: one breakpoint on the system prompt (the action-language spec) and one on
-/// the last block of the newest user message, so each turn reads every earlier turn
-/// from the cache. Requests are serialized with sorted keys so the prefix stays
-/// byte-stable.
+/// Caching: one breakpoint on the system prompt (the action-language spec) and one more.
+/// With a text history (the default: the current picture only) it goes on the last earlier
+/// reply, the end of what the next request repeats; when earlier pictures stay
+/// (`maxHistoryImages` above 0) it goes on the last block of the newest user message. Either
+/// way each turn reads the earlier turns from the cache. Requests are serialized with sorted
+/// keys so the prefix stays byte-stable.
 public final class AnthropicSession: ModelSession {
     public let capabilities: ProviderCapabilities
     let core: SessionCore
@@ -87,12 +89,15 @@ struct AnthropicWire: WireAdapter {
         if ctx.promptCaching { system["cache_control"] = cache }
 
         var messages: [[String: Any]] = []
-        for h in ctx.history {
+        let markHistoryEnd = ctx.promptCaching && ctx.stateful && ctx.cacheHistoryEnd
+        for (i, h) in ctx.history.enumerated() {
             messages.append(["role": "user", "content": blocks(TurnRenderer.parts(h.input, includeImages: h.includeImages, space: space, resize: ctx.imageResize))])
-            messages.append(["role": "assistant", "content": [["type": "text", "text": h.output]]])
+            var reply: [String: Any] = ["type": "text", "text": h.output]
+            if markHistoryEnd, i == ctx.history.count - 1 { reply["cache_control"] = cache }
+            messages.append(["role": "assistant", "content": [reply]])
         }
         var current = blocks(TurnRenderer.parts(ctx.input, includeImages: true, space: space, resize: ctx.imageResize))
-        if ctx.promptCaching, ctx.stateful, !current.isEmpty { current[current.count - 1]["cache_control"] = cache }
+        if ctx.promptCaching, ctx.stateful, !ctx.cacheHistoryEnd, !current.isEmpty { current[current.count - 1]["cache_control"] = cache }
         messages.append(["role": "user", "content": current])
 
         var body: [String: Any] = [

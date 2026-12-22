@@ -174,10 +174,11 @@ the actor's turn to end.
 - **Watcher**: classifies stalls after `stallTurns` (3) turns without a screen change
   (PROGRESSING / STUCK / BLOCKED; a second STUCK in a run ends it as failed, "No progress:
   <reason>."). It checks `done` only with `verifyDone` (off by default, `--verify-done
-  never`): without it `done` is taken at once with no watcher call, also in a turn that ran
-  keyboard input; one in the same reply as pointer input (a click, drag or scroll) does not
-  run, and the actor's next turn, with the picture after that input, may say `done` again
-  (docs/agent-loop.md). With it the watcher verifies `done` from a fresh frame (YES/NO; NO
+  never`): without it no watcher call is made, and a `done` is taken once the actor has seen a
+  picture after the last input that ran; one in the same reply as input (keys, typing, a
+  click, drag, scroll or `open-app`) does not run, and the actor's next turn, with the picture
+  after that input, may say `done` again (docs/agent-loop.md; `doneUnseen` restores taking it
+  at once after keys and clicks on listed elements). With it the watcher verifies `done` from a fresh frame (YES/NO; NO
   adds a note and the task continues; after `maxDoneRejections` (2) NOs the next `done` ends
   the run as done, not confirmed, with the last reason). `verifyDoneOnlyWhenUnseen` (off by default,
   `--verify-done unseen`) then skips the check when that turn ran no input, the screen

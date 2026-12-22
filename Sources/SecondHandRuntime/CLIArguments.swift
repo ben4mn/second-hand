@@ -68,6 +68,9 @@ public struct RunArguments: Hashable, Sendable {
     /// `--no-elements` turns it off: no element list in the actor's turns
     /// (`AgentSettings.elementList`).
     public var elementList = true
+    /// `--done-unseen`: `done` is taken at once after keys and clicks on listed elements
+    /// (`AgentSettings.doneUnseen`, `LiveConfiguration.doneUnseen`).
+    public var doneUnseen = false
 
     public init(task: String, setup: String) {
         self.task = task
@@ -118,7 +121,7 @@ public enum CLIParser {
                      [--classic] [--plan-first] [--verify-done always|unseen|never]
                      [--latency-json out.json] [--audit out.jsonl] [--base-url URL]
                      [--run-anyway] [--no-overlay] [--on-confirm deny|approve|ask]
-                     [--auto-deny-confirms] [--no-elements] [--quiet]
+                     [--auto-deny-confirms] [--no-elements] [--done-unseen] [--quiet]
       secondhand check-setup <preset|path.json> [--measure] [--base-url URL]
       secondhand transcribe <audio-file> [--locale en-US]
       secondhand elements [--budget-ms N] [--max N] [--list]
@@ -137,14 +140,20 @@ public enum CLIParser {
     --auto-deny-confirms (same as --on-confirm deny) denies them without asking.
 
     The actor starts at once; --plan-first asks the setup's planner for a plan first and
-    waits for it. By default done is taken at once (--verify-done never); --verify-done
-    always has the watcher check every done against the screen, and --verify-done unseen
-    skips that check when the last turn ran no input and the screen did not change.
+    waits for it. By default no watcher checks done (--verify-done never), and a done
+    written in the same reply as input waits for the next picture; --done-unseen takes it
+    at once after keys and clicks on listed elements: faster by one model call, but a wrong
+    result can be reported as done. --verify-done always has the watcher check every done
+    against the screen, and --verify-done unseen skips that check when the last turn ran no
+    input and the screen did not change.
 
     Exit codes (run): 0 done, 1 failed, 2 timeout, 3 stopped by user, 4 setup grade F.
 
-    Each turn sends the model the element list of the front window, so it can click by
-    id (click e7); --no-elements sends none.
+    Each turn sends the model the element list of the front window, so it can click a
+    listed element by its label (click "Save"); --no-elements sends none.
+
+    A line of the reply that looks like a command but does not parse stops the rest of
+    that turn; the trace shows it as a "<" line with its kind and message.
 
     transcribe prints the on-device recognizer's partial and final results with their
     times, then the transcript (macOS 26; the speech model downloads once).
@@ -252,6 +261,7 @@ public enum CLIParser {
                     run.onConfirm = c
                 case "--auto-deny-confirms": run.onConfirm = .deny
                 case "--no-elements": run.elementList = false
+                case "--done-unseen": run.doneUnseen = true
                 case "--":
                     if task == nil, !rest.isEmpty { task = rest.removeFirst() }
                 default:

@@ -105,6 +105,10 @@ public enum AppPermission: String, CaseIterable, Identifiable, Hashable, Sendabl
     /// Whether a fresh-process probe can tell the real state. The microphone's
     /// status is not cached per process, so it needs none.
     public var hasLiveProbe: Bool { self != .microphone }
+
+    /// The system's own request is a prompt whose way on is its Open System Settings button
+    /// (Screen Recording, Accessibility, Input Monitoring); the microphone's has Allow.
+    public var requestOpensSettings: Bool { self != .microphone }
 }
 
 public enum PermissionStatus: String, Hashable, Sendable, CustomStringConvertible {
@@ -146,6 +150,9 @@ public struct PermissionFlow: Hashable, Sendable {
     public private(set) var asked: Bool
     /// The build that showed it (nil: not known, an earlier version did not store it).
     public private(set) var askedBuild: String?
+    /// The wait follows the system's own request (its prompt is on screen), not a Settings
+    /// pane the app opened.
+    public private(set) var waitsOnRequest = false
 
     public init(_ permission: AppPermission, asked: Bool, askedBuild: String? = nil) {
         self.permission = permission
@@ -162,8 +169,12 @@ public struct PermissionFlow: Hashable, Sendable {
         let step = Self.step(asked: asked, askedBuild: askedBuild, currentBuild: build)
         if step != .resetThenAsk { didAsk(build: build) }
         startWaiting(now: now)
+        waitsOnRequest = step == .showSystemRequest
         return step
     }
+
+    /// What the wait follows: the system's request (`true`) or a Settings pane the app opened.
+    public mutating func noteRequestShown(_ shown: Bool) { waitsOnRequest = shown }
 
     /// The system's request was shown by `build`.
     public mutating func didAsk(build: String) {
@@ -175,6 +186,7 @@ public struct PermissionFlow: Hashable, Sendable {
     public mutating func startWaiting(now: Date) {
         status = .waiting
         waitingSince = now
+        waitsOnRequest = false
     }
 
     /// A check. `usable`: this process can use it now. `live`: the system's real answer
@@ -215,6 +227,8 @@ public struct PermissionRowLook: Hashable, Sendable {
     public static let turnOnTitle = "Turn on"
     public static let waitingText = "Waiting…"
     public static let waitingDetail = "Switch on Second Hand in the list that opened."
+    /// While the system's request is on screen: System Settings has not opened yet.
+    public static let waitingOnRequestDetail = "Choose Open System Settings, then switch it on."
     public static let fixTitle = "Fix"
     public static let fixHelp = "Clears this permission for Second Hand and asks macOS again"
 
@@ -257,7 +271,7 @@ public struct PermissionRowLook: Hashable, Sendable {
             statusText = Self.waitingText
             symbol = "hourglass"
             tone = .neutral
-            detail = Self.waitingDetail
+            detail = flow.waitsOnRequest && p.requestOpensSettings ? Self.waitingOnRequestDetail : Self.waitingDetail
             showsFix = flow.showsFix(now: now)
             state = "waiting"
         case .restartNeeded:
@@ -496,11 +510,15 @@ public final class PermissionCenter {
     private func resetAndAsk(_ p: AppPermission) async {
         // An empty bundle id is refused: `tccutil reset <service>` alone would clear every app's.
         guard let id = bundleID, PermissionReset.isValid(bundleID: id), await system.reset(p, bundleID: id) else {
+            update(p) { $0.noteRequestShown(false) }
             system.openSettings(p)
             return
         }
         lastLive[p] = nil
-        update(p) { $0.didAsk(build: build) }
+        update(p) {
+            $0.didAsk(build: build)
+            $0.noteRequestShown(true)
+        }
         remember(p)
         system.showSystemRequest(p)
     }

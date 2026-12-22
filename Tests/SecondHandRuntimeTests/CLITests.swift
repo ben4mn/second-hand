@@ -57,7 +57,8 @@ import Testing
         return CLIRunner.agentSettings(r)
     }
     let byDefault = try settings(nil)
-    #expect(!byDefault.verifyDone && !byDefault.verifyDoneOnlyWhenUnseen, "the loop's default: done is taken at once")
+    #expect(!byDefault.verifyDone && !byDefault.verifyDoneOnlyWhenUnseen && !byDefault.doneUnseen,
+            "the loop's default: no watcher call, and a done waits for the picture after input")
     let always = try settings("always")
     #expect(always.verifyDone && !always.verifyDoneOnlyWhenUnseen)
     let unseen = try settings("unseen")
@@ -65,7 +66,9 @@ import Testing
     #expect(try !settings("never").verifyDone)
     #expect(throws: CLIUsageError.self) { try CLIParser.parse(["run", "x", "--setup", "s", "--verify-done", "sometimes"]) }
     #expect(CLIParser.usage.contains("--verify-done always|unseen|never"))
-    #expect(CLIParser.usage.contains("By default done is taken at once"), "the help names the default, never")
+    let flat = CLIParser.usage.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    #expect(flat.contains("By default no watcher checks done (--verify-done never), and a done written in the same reply as input waits for the next picture"),
+            "the help names the default, never")
     #expect(!CLIParser.usage.contains("The watcher checks every done"), "not the old default")
 }
 

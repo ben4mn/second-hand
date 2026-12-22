@@ -40,13 +40,23 @@ public struct Receipt: Hashable, Sendable, CustomStringConvertible {
     public let finishedAt: MonotonicInstant
     /// The newest frame when the command finished, if the executor knows it.
     public let frameAfter: FrameID?
+    /// Words for the model after the outcome (`#4 ok: clicked "6" (e13, not e16)`): what the
+    /// agent loop did differently from the line as written. Nil: none.
+    public let note: String?
 
-    public init(seq: Int, outcome: ReceiptOutcome, startedAt: MonotonicInstant, finishedAt: MonotonicInstant, frameAfter: FrameID? = nil) {
+    public init(seq: Int, outcome: ReceiptOutcome, startedAt: MonotonicInstant, finishedAt: MonotonicInstant, frameAfter: FrameID? = nil,
+                note: String? = nil) {
         self.seq = seq
         self.outcome = outcome
         self.startedAt = startedAt
         self.finishedAt = finishedAt
         self.frameAfter = frameAfter
+        self.note = note
+    }
+
+    /// This receipt with `note`.
+    public func noting(_ note: String?) -> Receipt {
+        Receipt(seq: seq, outcome: outcome, startedAt: startedAt, finishedAt: finishedAt, frameAfter: frameAfter, note: note)
     }
 
     /// Model-facing one-liner, e.g. `#4 stale`.

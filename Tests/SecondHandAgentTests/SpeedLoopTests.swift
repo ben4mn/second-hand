@@ -245,33 +245,67 @@ struct SpeedLoopTests {
         #expect(await rig.loop.run(task: "work out 17 times 23") == .done(summary: "391", verified: nil))
         let sent = await rig.actor.sent
         try #require(sent.count == 2, "one more turn, with the picture after the clicks")
-        #expect(sent[1].receipts.map(\.modelText) == ["#1 ok", "#2 ok", "#3 \(doneBeforeSeeing("clicks"))"])
-        #expect(notes(sent[1]).contains("#1 and #2 ran; #3 was not run because you have not seen the result of your clicks yet. "
+        #expect(sent[1].receipts.map(\.modelText) == ["#1 ok", "#2 ok", "#3 \(doneBeforeSeeing("actions"))"])
+        #expect(notes(sent[1]).contains("#1 and #2 ran; #3 was not run because you have not seen the result of your actions yet. "
                                         + "Look at the new picture and write done if it shows the task is complete, or correct it."))
         #expect(await rig.role(.watcher)?.sent.isEmpty == true, "no watcher call")
         #expect(await rig.hands.records.count == 2, "the clicks ran once")
     }
 
-    /// Every pointer command counts, not only a plain click.
+    /// Every pointer command counts, not only a plain click. With `doneUnseen` the receipt
+    /// names the kind of input, as before.
     @Test(.timeLimit(.minutes(1)), arguments: [("click 100,100 right", "clicks"), ("click 100,100 x2", "clicks"),
                                               ("drag 100,100 -> 300,300", "mouse input"), ("scroll 3 at 100,100", "mouse input"),
                                               ("move 100,100", "mouse input")])
     func aDoneAfterAnyPointerCommandWaits(line: String, words: String) async throws {
-        let rig = Rig(turns: [VM.turn([line, "done \"ok\""]), VM.turn(["done \"ok\""])])
-        #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
-        let sent = await rig.actor.sent
-        try #require(sent.count == 2)
-        #expect(sent[1].receipts.map(\.modelText) == ["#1 ok", "#2 \(doneBeforeSeeing(words))"])
+        for unseen in [false, true] {
+            var s = AgentSettings.testing
+            s.doneUnseen = unseen
+            let rig = Rig(turns: [VM.turn([line, "done \"ok\""]), VM.turn(["done \"ok\""])], settings: s)
+            #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
+            let sent = await rig.actor.sent
+            try #require(sent.count == 2)
+            #expect(sent[1].receipts.map(\.modelText) == ["#1 ok", "#2 \(doneBeforeSeeing(unseen ? words : "actions"))"], "\(unseen)")
+        }
     }
 
-    /// A `done` after keyboard input only, or with no input at all, is still taken at once.
+    /// Live: with `done` taken at once, 2 of 7 keyboard-only runs reported a wrong result (Return
+    /// repeated a sum; a lost `type` line). A `done` after keys or typing waits for the picture
+    /// after them too; with no input in the turn it is taken at once.
+    /// (`open-app` that ran: FocusWiringTests, which has a launcher.)
+    @Test(.timeLimit(.minutes(1)), arguments: [["type \"17*23\"", "key return", "done \"391\""], ["type \"391\"", "done \"391\""],
+                                              ["key cmd+a", "done \"391\""]])
+    func aDoneAfterKeyboardInputWaits(lines: [String]) async throws {
+        let rig = Rig(turns: [VM.turn(lines), VM.turn(["done \"391\""])])
+        #expect(await rig.loop.run(task: "x") == .done(summary: "391", verified: nil))
+        let sent = await rig.actor.sent
+        try #require(sent.count == 2, "one more turn, with the picture after the input")
+        #expect(sent[1].receipts.last?.modelText == "#\(lines.count) \(doneBeforeSeeing("actions"))")
+        #expect(await rig.role(.watcher)?.sent.isEmpty == true)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aDoneWithNoInputInItsTurnIsTakenAtOnce() async throws {
+        let rig = Rig(turns: [VM.turn(["say \"It is 391.\"", "done \"391\""]), VM.turn(["done \"not this one\""])])
+        #expect(await rig.loop.run(task: "x") == .done(summary: "391", verified: nil))
+        #expect(await rig.actor.sent.count == 1, "no extra turn")
+    }
+
+    /// `doneUnseen` (for measurement) takes a `done` at once after keyboard input, `open-app`
+    /// or no input, as before.
     @Test(.timeLimit(.minutes(1)), arguments: [["type \"17*23\"", "key return", "done \"391\""], ["done \"391\""],
                                               ["open-app \"Calculator\"", "done \"391\""]])
-    func aDoneAfterKeyboardInputOrNoInputIsTakenAtOnce(lines: [String]) async throws {
-        let rig = Rig(turns: [VM.turn(lines), VM.turn(["done \"not this one\""])])
+    func withDoneUnseenADoneAfterKeyboardInputOrNoInputIsTakenAtOnce(lines: [String]) async throws {
+        var s = AgentSettings.testing
+        s.doneUnseen = true
+        let rig = Rig(turns: [VM.turn(lines), VM.turn(["done \"not this one\""])], settings: s)
         #expect(await rig.loop.run(task: "x") == .done(summary: "391", verified: nil))
         #expect(await rig.actor.sent.count == 1, "no extra turn")
         #expect(await rig.role(.watcher)?.sent.isEmpty == true)
+    }
+
+    @Test func doneUnseenIsOffByDefault() {
+        #expect(!AgentSettings().doneUnseen)
     }
 
     /// Nothing the model wrote after a `done` that was held back runs either.
@@ -283,7 +317,7 @@ struct SpeedLoopTests {
         #expect(await rig.hands.records.count == 1)
         let sent = await rig.actor.sent
         try #require(sent.count == 2)
-        #expect(sent[1].receipts.map(\.modelText) == ["#1 ok", "#2 \(doneBeforeSeeing("clicks"))", "#3 \(doneBeforeSeeing("clicks"))"])
+        #expect(sent[1].receipts.map(\.modelText) == ["#1 ok", "#2 \(doneBeforeSeeing("actions"))", "#3 \(doneBeforeSeeing("actions"))"])
     }
 
     /// With `verifyDone` nothing changes: the watcher checks the `done` from a fresh frame.

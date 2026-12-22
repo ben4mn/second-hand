@@ -92,19 +92,23 @@ public struct AppSettings: Codable, Hashable, Sendable {
     /// screen or the environment. A command is only ever run for its own server, and
     /// never for plain http elsewhere than this Mac.
     public var keyCommands: [String: String]
-    /// Hidden (no UI): each actor turn carries the element list and `click eN` clicks by id
-    /// (`AgentSettings.elementList`). On by default.
+    /// Hidden (no UI): each actor turn carries the element list and the model clicks listed
+    /// elements by label or id (`AgentSettings.elementList`). On by default.
     public var elementList: Bool
     /// Hidden (no UI): the element list may ask a Chromium-based app to build its web tree
     /// (`LiveConfiguration.askAppsForAccessibility`). On by default.
     public var askAppsForAccessibility: Bool
+    /// Hidden (no UI): `done` is taken at once after keys and clicks on listed elements
+    /// (`AgentSettings.doneUnseen`, and the actor's prompt says so). Faster by one model call,
+    /// but a wrong result can be reported as done. Off by default.
+    public var doneUnseen: Bool
 
     public init(presetID: String = "anthropic-fast", roleOverrides: [String: ModelChoice] = [:],
                 serverAddresses: [String: String] = [:], hotkey: HotkeySpec = .default,
                 cursorSpeed: MoveSpeed = .fast, blockedApps: [String] = [], auditDirectory: String? = nil,
                 showOverlay: Bool = true, measuredChecks: [ReadinessCheckResult] = [], onboardingDone: Bool = false,
                 voice: VoiceSettings = VoiceSettings(), planFirst: Bool = false, keyCommands: [String: String] = [:],
-                elementList: Bool = true, askAppsForAccessibility: Bool = true) {
+                elementList: Bool = true, askAppsForAccessibility: Bool = true, doneUnseen: Bool = false) {
         self.presetID = presetID
         self.roleOverrides = roleOverrides
         self.serverAddresses = serverAddresses
@@ -123,6 +127,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         self.keyCommands = keyCommands
         self.elementList = elementList
         self.askAppsForAccessibility = askAppsForAccessibility
+        self.doneUnseen = doneUnseen
     }
 
     public static let currentVersion = 2
@@ -130,7 +135,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case presetID, roleOverrides, compatibleBaseURL, hotkey, cursorSpeed, blockedApps, auditDirectory, showOverlay, measuredChecks, onboardingDone
         case voice, planFirst, keyCommands, serverAddresses, oldKeyServer, settingsVersion
-        case elementList, askAppsForAccessibility
+        case elementList, askAppsForAccessibility, doneUnseen
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -154,6 +159,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         try c.encode(keyCommands, forKey: .keyCommands)
         try c.encode(elementList, forKey: .elementList)
         try c.encode(askAppsForAccessibility, forKey: .askAppsForAccessibility)
+        try c.encode(doneUnseen, forKey: .doneUnseen)
     }
 
     /// Missing fields take their defaults, so older settings keep loading.
@@ -180,6 +186,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         keyCommands = Self.boundKeyCommands((try? c.decodeIfPresent([String: String].self, forKey: .keyCommands)) ?? d.keyCommands)
         elementList = (try? c.decodeIfPresent(Bool.self, forKey: .elementList)) ?? d.elementList
         askAppsForAccessibility = (try? c.decodeIfPresent(Bool.self, forKey: .askAppsForAccessibility)) ?? d.askAppsForAccessibility
+        doneUnseen = (try? c.decodeIfPresent(Bool.self, forKey: .doneUnseen)) ?? d.doneUnseen
     }
 
     /// Only commands saved for a server (scheme, host and port) with this build's Save are
@@ -374,12 +381,13 @@ public struct AppSettings: Codable, Hashable, Sendable {
 
     /// The agent's settings for a run of `setup`: "Plan before acting" only when the
     /// setup has a planner to wait for, a timing line per turn in `TimingLogLocation`, and the
-    /// element list as `elementList` says.
+    /// element list and the `done` rule as `elementList` and `doneUnseen` say.
     public func agentSettings(for setup: ModelSetup) -> AgentSettings {
         var a = AgentSettings()
         a.planFirst = planFirst && setup.planner != nil
         a.timingLogDirectory = TimingLogLocation.defaultDirectory
         a.elementList = elementList
+        a.doneUnseen = doneUnseen
         return a
     }
 
@@ -397,6 +405,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
                                   blockedBundleIDs: Set(blockedApps.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }),
                                   auditLocation: auditURL, showOverlay: showOverlay)
         c.askAppsForAccessibility = askAppsForAccessibility
+        c.doneUnseen = doneUnseen
         return c
     }
 }

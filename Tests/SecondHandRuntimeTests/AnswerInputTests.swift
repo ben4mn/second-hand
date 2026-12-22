@@ -40,6 +40,9 @@ private struct AnswerRig {
         self.watcher = watcher
         var settings = testAgentSettings()
         settings.interruptEventGraceMs = 2000
+        // These tests check answers and the input around them, with a `done` after keys in
+        // the same turn; the `done` rule has its own tests (SpeedLoopTests).
+        settings.doneUnseen = true
         self.safety = safety
         let hands = executor
         loop = AgentLoop(dependencies: AgentDependencies(frames: FakeFrameSource(frames: [FakeFrameSource.makeFrame(1)]), executor: wrap(executor),

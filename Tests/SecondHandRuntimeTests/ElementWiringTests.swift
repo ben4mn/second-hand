@@ -107,14 +107,14 @@ func withLiveFactsAClickOnAnAppWithoutADockIconRuns() async {
 
 @Test(.timeLimit(.minutes(1)))
 func aSessionHandsItsElementSourceToTheLoop() async throws {
-    let env = FakeEnvironment(turns: [[.action("click e2\n"), .action("done \"4\"\n")]])
+    let env = FakeEnvironment(turns: [[.action("click \"4\"\n"), .action("done \"4\"\n")], [.action("done \"4\"\n")]])
     let fake = FakeElementSource(snapshot: keys)
     let session = Session(setup: TestCatalog.fastSetup, catalog: TestCatalog.catalog, environment: WiredEnvironment(inner: env, elements: fake),
                           options: SessionOptions(agent: testAgentSettings()))
-    #expect(await session.run(task: "press 4", runAnyway: true) == .done(summary: "4", verified: nil), "done at once after a click by id")
+    #expect(await session.run(task: "press 4", runAnyway: true) == .done(summary: "4", verified: nil), "done after the picture that follows the click")
     let sent = await env.actor.sentInputs
-    try #require(sent.count == 1)
-    #expect(sent[0].elements == "Elements in Calculator (click by id, e.g. click e1):\ne1 button \"All Clear\" 30,25\ne2 button \"4\" 30,65")
+    try #require(sent.count == 2)
+    #expect(sent[0].elements == "Elements in Calculator (click by label, e.g. click \"All Clear\"):\nbutton \"All Clear\" 30,25\nbutton \"4\" 30,65")
     #expect(await env.recording?.commands.map(\.command) == [.click(at: ActionPoint(30, 65), button: .left, count: 1)])
 }
 

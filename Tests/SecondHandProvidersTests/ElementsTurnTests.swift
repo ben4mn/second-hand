@@ -8,8 +8,8 @@ import Testing
 // The element list goes right after the current picture, on every wire; an earlier turn
 // shows one short line in its place, and no cache breakpoint lands on or after it.
 
-private let listOne = "Elements in Calculator (click by id, e.g. click e1):\ne1 button \"All Clear\" 477,472\ne2 button \"4\" 477,551"
-private let listTwo = "Elements in Calculator (click by id, e.g. click e1):\ne1 button \"All Clear\" 477,472"
+private let listOne = "Elements in Calculator (click by label, e.g. click \"All Clear\"):\nbutton \"All Clear\" 477,472\nbutton \"4\" 477,551"
+private let listTwo = "Elements in Calculator (click by label, e.g. click \"All Clear\"):\nbutton \"All Clear\" 477,472"
 
 private func frame(_ id: UInt64) -> SentFrame { sentFrame(id, data: Data("picture-\(id)".utf8)) }
 

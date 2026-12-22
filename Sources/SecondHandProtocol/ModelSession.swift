@@ -127,8 +127,9 @@ extension Receipt {
     }
 
     /// The model-facing one-liner: `#4 ok`, `#5 stale`, `#6 failed: reason`, and for a
-    /// held-back command `#7 not run: ...` (no "failed").
-    public var modelText: String { "#\(seq) \(outcomeText)" }
+    /// held-back command `#7 not run: ...` (no "failed"). A `note` follows the outcome:
+    /// `#4 ok: clicked "6" (e13, not e16)`.
+    public var modelText: String { "#\(seq) \(outcomeText)" + (note.map { ": \($0)" } ?? "") }
 }
 
 /// Out-of-band facts the agent tells the model at the start of a turn.

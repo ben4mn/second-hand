@@ -14,8 +14,8 @@ public enum TurnEnd: String, Hashable, Sendable, Codable, CaseIterable {
     /// An `ask`.
     case question
     /// Keys or typing were held back by the focus rules, a click just missed the working
-    /// window, a `done` came before the picture after clicks, a click by id did not find its
-    /// element, or what the agent held was let go.
+    /// window, a `done` came before the picture after input, a click on a listed element did
+    /// not find it, a line of the reply did not parse, or what the agent held was let go.
     case heldBack
     /// A command was stale, so the rest did not run.
     case stale
@@ -78,10 +78,12 @@ public struct TurnTiming: Hashable, Sendable, Codable {
     public var elementsCount: Int?
     /// The read stopped at its budget or its cap. Absent when no snapshot came.
     public var elementsTruncated: Bool?
-    /// Clicks by id that found their element and ran, and clicks by coordinates (or where the
-    /// pointer is) that ran. Absent in lines written before they existed.
+    /// Clicks on listed elements that found their element and ran, and clicks by coordinates
+    /// (or where the pointer is) that ran. Absent in lines written before they existed.
     public var elementClicks: Int?
     public var pointClicks: Int?
+    /// Of `elementClicks`, those picked by their label. Absent in lines written before it existed.
+    public var labelClicks: Int?
 
     public init(run: Double, at: Double, turn: Int, retries: Int, settleMs: Double?, sendToFirstTokenMs: Double?,
                 firstTokenToFirstCommandMs: Double?, turnTotalMs: Double, commands: Int, end: TurnEnd, pictureLongSide: Int?,
@@ -103,6 +105,7 @@ public struct TurnTiming: Hashable, Sendable, Codable {
         elementsTruncated = elements?.elementsTruncated
         elementClicks = elements?.elementClicks
         pointClicks = elements?.pointClicks
+        labelClicks = elements?.labelClicks
     }
 
     /// Nanoseconds as milliseconds, to 0.1 ms.

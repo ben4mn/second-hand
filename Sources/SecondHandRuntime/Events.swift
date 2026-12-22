@@ -120,6 +120,9 @@ public enum SessionEvent: Hashable, Sendable {
     case warning(String)
     /// The model's reply had no command: empty (and maybe sent again) or prose only.
     case noCommand(NoCommandReply)
+    /// A line of the reply that would have been a command did not parse, so nothing after
+    /// it in the turn ran (`AgentUpdate.parseIssue`).
+    case parseIssue(ParseIssue)
     case plan(String)
     case watcher(String)
     /// A wait started (non-nil) or ended (nil): planning, checking the result, recovering.
@@ -153,6 +156,7 @@ extension SessionEvent {
         case .resumed: "resumed"
         case .warning: "warning"
         case .noCommand: "noCommand"
+        case .parseIssue: "parseIssue"
         case .plan: "plan"
         case .watcher: "watcher"
         case .activity: "activity"

@@ -290,8 +290,10 @@ func randomCommand(_ rng: inout SplitMix64) -> Command {
     case 19: return .label(randomPoint(&rng), text: randomString(&rng))
     case 20: return .clear
     case 21: return .openApp("App " + randomString(&rng))
-    case 22: return .clickElement(ElementID(Int.random(in: 1...500, using: &rng)), button: MouseButton.allCases.randomElement(using: &rng)!,
-                                  count: Int.random(in: 1...3, using: &rng))
+    case 22:
+        let id = ElementID(Int.random(in: 1...500, using: &rng)), label = "L" + randomString(&rng)
+        let target: ElementTarget = [.id(id), .label(label), .idAndLabel(id, label)].randomElement(using: &rng)!
+        return .clickElement(target, button: MouseButton.allCases.randomElement(using: &rng)!, count: Int.random(in: 1...3, using: &rng))
     default: return .type(String(repeating: "long text ", count: Int.random(in: 1...30, using: &rng)))
     }
 }
@@ -442,8 +444,8 @@ func run(_ chunks: [String], instantTyping: Bool) -> Normalized {
                  "`open-app \"Safari\"`, `key cmd+l`, `type \"example.com\"`, `key return` in one reply",
                  "Second Hand checks the focus before each keyboard command and holds the rest back when the focus is not where it should be; a new frame follows.",
                  "A new frame comes after every turn, taken when the screen has settled. Do not spend a turn on `wait-change` alone.",
-                 "After keyboard commands, write `done` in the same reply when the last one plainly completes the task, and after clicks by id (`click e7`) too.",
-                 "After clicks by coordinates, drags or scrolls, look at the new frame first: end your reply, and write `done` in the next one if the frame shows the task is complete.",
+                 "Write `done` only once a picture shows the task is complete.",
+                 "After any command that acts (keys, typing, clicks, scrolls, `open-app`), end your reply and look at the new frame: Second Hand does not take a `done` in the same reply as such a command.",
                  "Do not narrate routine steps with `say`.",
                  "Use `confirm` before anything destructive, irreversible, or involving money, messages to other people, or account settings."] {
         #expect(flat.contains(rule), "\(rule)")
@@ -452,19 +454,40 @@ func run(_ chunks: [String], instantTyping: Bool) -> Normalized {
     #expect(!flat.contains("stop and look"))
 }
 
-/// The prompt tells the model about the element list: what it is, to prefer `click eN` for
-/// what it holds, coordinates for the rest, and that ids belong to the newest list only.
-@Test func promptTellsTheModelToClickListedElementsById() throws {
+/// The prompt tells the model about the element list: what it is, to click a listed element
+/// by its label, by id only where a line shows one, coordinates for the rest, and that the
+/// list belongs to the newest picture only.
+@Test func promptTellsTheModelToClickListedElementsByLabel() throws {
     let flat = try ActionLanguagePrompt.render(coordinateSpace: .pixels).split(whereSeparator: \.isWhitespace).joined(separator: " ")
-    for rule in ["Each picture may come with a list of the elements you can click by id, one per line, such as `e7 button \"Save\" 412,88`.",
-                 "Prefer `click e7` for anything in the list: Second Hand finds that element again right before it clicks, so the click cannot miss it.",
+    for rule in ["Each picture may come with a list of the elements you can click, one per line, such as `button \"Save\" 412,88`.",
+                 "Click a listed element by its label: `click \"Save\"`.",
+                 "Second Hand finds that element again right before it clicks, so the click cannot miss it.",
+                 "A line that starts with an id, such as `e7 button \"\" 300,40`, has no label of its own to click by: use `click e7`.",
                  "Use coordinates only for things the list does not hold.",
-                 "Ids belong to the newest list only; an id from an earlier list means nothing now.",
-                 "click eN [right] [x2] click element N of the newest list (preferred)",
-                 "and `click eN` when a button is in the list."] {
+                 "The list belongs to the newest picture only.",
+                 "click \"Label\" [right] [x2] click the listed element with this label (preferred)",
+                 "click eN [right] [x2] click a listed element that shows an id",
+                 "and `click \"Label\"` when a button is in the list."] {
         #expect(flat.contains(rule), "\(rule)")
     }
-    // The example in the prompt parses as a click by id.
+    #expect(!flat.contains("click by id"))
+    // The examples in the prompt parse as clicks on listed elements.
     var parser = ActionStreamParser()
-    #expect(parser.feed("click e7\n").map(\.command) == [.clickElement(ElementID(7), button: .left, count: 1)])
+    #expect(parser.feed("click \"Save\"\nclick e7\n").map(\.command) == [.clickElement(.label("Save"), button: .left, count: 1),
+                                                                         .clickElement(.id(ElementID(7)), button: .left, count: 1)])
+}
+
+/// `doneUnseen` gives the actor the earlier rule: `done` at once after keys and clicks on
+/// listed elements. Each prompt has one rule and no placeholder.
+@Test func promptSaysWhichDoneRuleHolds() throws {
+    let looking = try ActionLanguagePrompt.render(coordinateSpace: .pixels).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    let atOnce = try ActionLanguagePrompt.render(coordinateSpace: .pixels, doneUnseen: true).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    #expect(!looking.contains("{{") && !atOnce.contains("{{"))
+    #expect(looking.contains("Second Hand does not take a `done` in the same reply as such a command."))
+    #expect(!looking.contains("write `done` in the same reply"))
+    #expect(atOnce.contains("After keyboard commands, write `done` in the same reply when the last one plainly completes the task, "
+                            + "and after clicks on listed elements (`click \"Save\"`) too."))
+    #expect(atOnce.contains("After clicks by coordinates, drags or scrolls, look at the new frame first"))
+    #expect(!atOnce.contains("does not take a `done`"))
+    #expect(try ActionLanguagePrompt.render(coordinateSpace: .pixels, doneUnseen: false) == ActionLanguagePrompt.render(coordinateSpace: .pixels))
 }

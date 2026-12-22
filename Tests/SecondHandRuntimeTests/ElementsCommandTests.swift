@@ -51,8 +51,8 @@ func theElementsCommandPrintsOneSnapshot() async {
     let listed = Lines()
     let r2 = CLIRunner(catalog: TestCatalog.catalog, environment: [:], store: MemorySecretStore(), log: { log.add($0) }, print: { listed.add($0) })
     #expect(await r2.elements(ElementsArguments(list: true), source: fake) == 0)
-    #expect(listed.all.dropFirst(4) == ["", "Elements in Calculator (click by id, e.g. click e1):\ne1 button \"All Clear\" 30,25\ne2 button \"4\" 30,65\n"
-                                        + ElementListText.moreLine])
+    #expect(listed.all.dropFirst(4) == ["", "Elements in Calculator (click by label, e.g. click \"All Clear\"):\nbutton \"All Clear\" 30,25\nbutton \"4\" 30,65\n"
+                                        + ElementListText.moreLine], "the text the model gets")
     #expect(fake.locateCalls.isEmpty, "it only reads")
     #expect(log.all.isEmpty)
 }
@@ -69,4 +69,50 @@ func theElementsCommandSaysWhenThereIsNoList() async {
 @Test func theCommandsLiveSourceOnlyReads() throws {
     let source = try #require(CLIRunner.readOnlyElementSource() as? AXElementSource)
     #expect(!source.webTree.enabled, "it never asks an app to build its web tree")
+}
+
+// MARK: - `--done-unseen` and the parse-issue line
+
+@Test func doneUnseenIsAMeasurementSwitchOffByDefault() throws {
+    guard case .run(let off) = try CLIParser.parse(["run", "x", "--setup", "fast"]),
+          case .run(let on) = try CLIParser.parse(["run", "x", "--setup", "fast", "--done-unseen"]) else {
+        Issue.record("not a run")
+        return
+    }
+    #expect(!off.doneUnseen && on.doneUnseen)
+    #expect(!CLIRunner.agentSettings(off).doneUnseen && CLIRunner.agentSettings(on).doneUnseen)
+    let r = CLIRunner(catalog: TestCatalog.catalog, environment: [:], store: MemorySecretStore(), log: { _ in }, print: { _ in })
+    #expect(!r.liveConfiguration(baseURL: nil, audit: nil, showOverlay: false).doneUnseen)
+    #expect(r.liveConfiguration(baseURL: nil, audit: nil, showOverlay: false, doneUnseen: true).doneUnseen, "the actor's prompt follows it")
+    let flat = CLIParser.usage.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    #expect(flat.contains("[--done-unseen]"))
+    #expect(flat.contains("--done-unseen takes it at once after keys and clicks on listed elements: faster by one model call, but a wrong result can be reported as done."))
+}
+
+/// The actor's prompt has the `done` rule the loop applies.
+@Test func theActorsPromptFollowsDoneUnseen() throws {
+    let looking = try AgentPrompts.system(for: .actor, coordinateSpace: .pixels).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    let atOnce = try AgentPrompts.system(for: .actor, coordinateSpace: .pixels, doneUnseen: true).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    #expect(looking.contains("does not take a `done` in the same reply"))
+    #expect(atOnce.contains("write `done` in the same reply when the last one"))
+    #expect(try AgentPrompts.system(for: .watcher, coordinateSpace: .pixels, doneUnseen: true) == AgentPrompts.watcher)
+}
+
+/// A dropped line shows in the trace when it happens: its kind and message, never the line.
+@Test func theTracePrintsADroppedLine() {
+    let issue = ParseIssue(line: 2, text: "type my secret", kind: .invalidArguments, message: "type: expected quoted text")
+    #expect(CLIRunner.line(for: .parseIssue(issue)) == "  < line 2 invalidArguments: type: expected quoted text")
+    #expect(SessionEvent.parseIssue(issue).tag == "parseIssue")
+}
+
+@Test func doneUnseenIsAHiddenSettingOffByDefault() throws {
+    #expect(!AppSettings().doneUnseen)
+    let old = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"presetID":"anthropic-fast","settingsVersion":2}"#.utf8))
+    #expect(!old.doneUnseen, "settings saved before it existed load with it off")
+    var on = AppSettings()
+    on.doneUnseen = true
+    let back = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(on))
+    #expect(back.doneUnseen, "kept across a save")
+    #expect(on.agentSettings(for: TestCatalog.fastSetup).doneUnseen && on.liveConfiguration(catalog: TestCatalog.catalog).doneUnseen)
+    #expect(!AppSettings().agentSettings(for: TestCatalog.fastSetup).doneUnseen)
 }

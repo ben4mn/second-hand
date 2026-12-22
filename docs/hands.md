@@ -40,7 +40,7 @@ including ours.
 |---|---|
 | `move` | Glide (below) of `mouseMoved`, or `*MouseDragged` while a button is held. |
 | `click` | Approach glide (default speed), settle, then per click: down/up with `clickState` = 1, 2, 3... (count clamped 1...10). Right = `rightMouse*`, middle = `otherMouse*` button 2. Held modifiers go on the flags (`hold cmd` + `click` = cmd-click). |
-| `click eN` | `failed: unsupported: the agent loop clicks an element by id at the point it finds`, nothing posted (it has no point, so it is never a click where the pointer is). The agent loop resolves an element click to `click x,y` at the element's center before it reaches Hands. |
+| `click eN` | `failed: unsupported: the agent loop clicks a listed element at the point it finds`, nothing posted (it has no point, so it is never a click where the pointer is). The agent loop resolves an element click to `click x,y` at the element's center before it reaches Hands. |
 | `drag` | Approach, left down, `dragHold` pause, timed `leftMouseDragged` steps (at least `minSteps`), left up at the target. |
 | `scroll` | Approach if `at`, then one event per notch. Default pixel mode: 40 pt per notch, continuous; `.lines` uses line units. Language `+dy` (reveal below) becomes a negative wheel delta. Capped at 200 notches. |
 | `type`, `typeDelta` | As a person types (`TypingPlanner`): each character the current keyboard layout makes with one key press, with or without Shift or Option, is that key's down and up (its real key code, Shift and Option as `flagsChanged` around the keys that need them, the character also set as the event's text, the numeric-pad flag on keypad keys), held `pressDuration` (12 ms) with `typingKeyInterval` (8 ms) to the next key, a key every 20 ms, so apps that read key codes (Calculator) see every press. The typing layout is the current layout only, with no dead keys and the main block before the keypad (`SystemKeyboardLayout.typing`). Everything else goes as Unicode-only events (`CGEventKeyboardSetUnicodeString`, consecutive characters joined): characters the layout cannot make with one press (an accented letter that needs a dead key, emoji, other scripts), letters while Caps Lock is on (so their case is as written), all text while an input method is the current input source, and all text while Hands itself holds a modifier (`hold shift`). Text is cut into chunks of 20 UTF-16 units, split only between grapheme clusters (a longer single cluster splits between scalars, never inside a surrogate pair). `\n`/`\r\n`/`\r` press Return, `\t` presses Tab. Never the clipboard. `type` with `textAlreadyStreamed` types nothing and returns `ok`. |
@@ -218,9 +218,10 @@ those 50 ms. Tests: `Tests/SecondHandInputTests/ContextHandoffTests.swift`.
 
 ## The element list
 
-The model may click an element by id (`click e7`, docs/action-language.md, "Element
-ids") instead of aiming at pixels. The ids come from a list of the clickable elements of
-the front window, read from Accessibility. The contract is `ElementSource` in Core
+The model may click a listed element by its label (`click "Save"`, or `click e7` where a line
+shows an id; docs/action-language.md, "Element clicks") instead of aiming at pixels. The labels
+and ids come from a list of the clickable elements of the front window, read from
+Accessibility. The contract is `ElementSource` in Core
 (`Sources/SecondHandCore/Elements.swift`); `AXElementSource` reads the live tree and
 `FakeElementSource` (SecondHandTesting) stands in for it in tests.
 
@@ -311,8 +312,9 @@ the current picture and keep only `(Elements list no longer shown.)` in the hist
 (docs/brain.md).
 
 **In a turn.** The agent loop reads a snapshot at the start of every actor turn, beside the
-picture's encode, sends its text with the picture, and finds an element again when the model
-writes `click eN` (docs/agent-loop.md, "The element list in a turn"). `secondhand elements
+picture's encode, sends its text with the picture, and picks and finds an element again when
+the model writes `click "Label"` or `click eN` (docs/agent-loop.md, "The element list in a
+turn"). `secondhand elements
 [--budget-ms N] [--max N] [--list]` takes one snapshot of the front window and prints the app,
 the count, the time the read took and whether it was cut short (with `--list` the text, centers
 in screen points), to measure real apps (docs/app.md, CLI).

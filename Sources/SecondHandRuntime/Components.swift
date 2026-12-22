@@ -61,11 +61,14 @@ public struct SessionComponents: Sendable {
     /// Hand itself). A pause because another app came to the front names the app the agent
     /// was working in with it. Nil: the pause says "the app the agent was working in".
     public var appName: (@Sendable (String) -> String?)?
+    /// The element list of the front window, for the actor's turns and `click eN`
+    /// (`AXElementSource` in a live run). Nil: no list, and a click by id is not run.
+    public var elements: (any ElementSource)?
 
     public init(frames: any FrameSource, executor: any ActionExecutor, overlay: any OverlayRenderer,
                 context: (any ActionContextProvider)? = nil, safety: any SafetyPolicy, audit: (any AuditSink)? = nil,
                 clock: any TimeSource = SystemTimeSource(), sessions: [ModelRole: RoleSession],
-                lifecycle: ComponentLifecycle = ComponentLifecycle()) {
+                lifecycle: ComponentLifecycle = ComponentLifecycle(), elements: (any ElementSource)? = nil) {
         self.frames = frames
         self.executor = executor
         self.overlay = overlay
@@ -75,6 +78,7 @@ public struct SessionComponents: Sendable {
         self.clock = clock
         self.sessions = sessions
         self.lifecycle = lifecycle
+        self.elements = elements
     }
 }
 

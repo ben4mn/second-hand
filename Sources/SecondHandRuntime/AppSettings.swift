@@ -92,12 +92,19 @@ public struct AppSettings: Codable, Hashable, Sendable {
     /// screen or the environment. A command is only ever run for its own server, and
     /// never for plain http elsewhere than this Mac.
     public var keyCommands: [String: String]
+    /// Hidden (no UI): each actor turn carries the element list and `click eN` clicks by id
+    /// (`AgentSettings.elementList`). On by default.
+    public var elementList: Bool
+    /// Hidden (no UI): the element list may ask a Chromium-based app to build its web tree
+    /// (`LiveConfiguration.askAppsForAccessibility`). On by default.
+    public var askAppsForAccessibility: Bool
 
     public init(presetID: String = "anthropic-fast", roleOverrides: [String: ModelChoice] = [:],
                 serverAddresses: [String: String] = [:], hotkey: HotkeySpec = .default,
                 cursorSpeed: MoveSpeed = .fast, blockedApps: [String] = [], auditDirectory: String? = nil,
                 showOverlay: Bool = true, measuredChecks: [ReadinessCheckResult] = [], onboardingDone: Bool = false,
-                voice: VoiceSettings = VoiceSettings(), planFirst: Bool = false, keyCommands: [String: String] = [:]) {
+                voice: VoiceSettings = VoiceSettings(), planFirst: Bool = false, keyCommands: [String: String] = [:],
+                elementList: Bool = true, askAppsForAccessibility: Bool = true) {
         self.presetID = presetID
         self.roleOverrides = roleOverrides
         self.serverAddresses = serverAddresses
@@ -114,6 +121,8 @@ public struct AppSettings: Codable, Hashable, Sendable {
         self.voice = voice
         self.planFirst = planFirst
         self.keyCommands = keyCommands
+        self.elementList = elementList
+        self.askAppsForAccessibility = askAppsForAccessibility
     }
 
     public static let currentVersion = 2
@@ -121,6 +130,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case presetID, roleOverrides, compatibleBaseURL, hotkey, cursorSpeed, blockedApps, auditDirectory, showOverlay, measuredChecks, onboardingDone
         case voice, planFirst, keyCommands, serverAddresses, oldKeyServer, settingsVersion
+        case elementList, askAppsForAccessibility
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -142,6 +152,8 @@ public struct AppSettings: Codable, Hashable, Sendable {
         try c.encode(voice, forKey: .voice)
         try c.encode(planFirst, forKey: .planFirst)
         try c.encode(keyCommands, forKey: .keyCommands)
+        try c.encode(elementList, forKey: .elementList)
+        try c.encode(askAppsForAccessibility, forKey: .askAppsForAccessibility)
     }
 
     /// Missing fields take their defaults, so older settings keep loading.
@@ -166,6 +178,8 @@ public struct AppSettings: Codable, Hashable, Sendable {
         voice = (try? c.decodeIfPresent(VoiceSettings.self, forKey: .voice)) ?? d.voice
         planFirst = (try? c.decodeIfPresent(Bool.self, forKey: .planFirst)) ?? d.planFirst
         keyCommands = Self.boundKeyCommands((try? c.decodeIfPresent([String: String].self, forKey: .keyCommands)) ?? d.keyCommands)
+        elementList = (try? c.decodeIfPresent(Bool.self, forKey: .elementList)) ?? d.elementList
+        askAppsForAccessibility = (try? c.decodeIfPresent(Bool.self, forKey: .askAppsForAccessibility)) ?? d.askAppsForAccessibility
     }
 
     /// Only commands saved for a server (scheme, host and port) with this build's Save are
@@ -359,11 +373,13 @@ public struct AppSettings: Codable, Hashable, Sendable {
     }
 
     /// The agent's settings for a run of `setup`: "Plan before acting" only when the
-    /// setup has a planner to wait for, and a timing line per turn in `TimingLogLocation`.
+    /// setup has a planner to wait for, a timing line per turn in `TimingLogLocation`, and the
+    /// element list as `elementList` says.
     public func agentSettings(for setup: ModelSetup) -> AgentSettings {
         var a = AgentSettings()
         a.planFirst = planFirst && setup.planner != nil
         a.timingLogDirectory = TimingLogLocation.defaultDirectory
+        a.elementList = elementList
         return a
     }
 
@@ -376,10 +392,12 @@ public struct AppSettings: Codable, Hashable, Sendable {
     public func liveConfiguration(catalog: ModelCatalog, keys: any APIKeyResolver = KeychainKeyResolver()) -> LiveConfiguration {
         // The address the setup really uses (a run with an invalid one is refused before it starts).
         let server = try? compatibleServer(catalog: catalog).get()
-        return LiveConfiguration(catalog: catalog, keys: keys, compatibleBaseURL: server?.url,
-                          cursorSpeed: cursorSpeed,
-                          blockedBundleIDs: Set(blockedApps.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }),
-                          auditLocation: auditURL, showOverlay: showOverlay)
+        var c = LiveConfiguration(catalog: catalog, keys: keys, compatibleBaseURL: server?.url,
+                                  cursorSpeed: cursorSpeed,
+                                  blockedBundleIDs: Set(blockedApps.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }),
+                                  auditLocation: auditURL, showOverlay: showOverlay)
+        c.askAppsForAccessibility = askAppsForAccessibility
+        return c
     }
 }
 

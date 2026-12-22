@@ -236,6 +236,9 @@ final class VirtualScreen: FrameSource, @unchecked Sendable {
     var encodeMs = 15
     /// Overrides the stale rule (default: any changed frame after `since`).
     var changeRule: (@Sendable (FrameID, CGPoint?, CGFloat, [FrameInfo]) -> Bool)?
+    /// Overrides `changeDelayMs` and `animationMs` per reaction (1-based count): a frame at
+    /// the delay, then one every 30 ms for the animation (0: the one frame only).
+    var reactionPlan: (@Sendable (Int) -> (delayMs: Int, animationMs: Int))?
 
     /// Runs at the start of every encode (the first thing a turn does), with the 1-based count.
     var onEncode: (@Sendable (Int) async -> Void)?
@@ -258,15 +261,16 @@ final class VirtualScreen: FrameSource, @unchecked Sendable {
         let now = clock.now().nanoseconds
         lock.withLock {
             reactions += 1
+            let plan: (delayMs: Int, animationMs: Int) = reactionPlan?(reactions) ?? (changeDelayMs, animationMs)
             // A frame when the change starts, then one every 30 ms until the animation ends.
-            let start = now + UInt64(changeDelayMs) * 1_000_000
-            let end = start + UInt64(animationMs) * 1_000_000
+            let start = now + UInt64(plan.delayMs) * 1_000_000
+            let end = start + UInt64(plan.animationMs) * 1_000_000
             var t = start
             while t < end {
                 scheduled.append((t, t == start ? 0.4 : 0.1))
                 t += 30_000_000
             }
-            scheduled.append((end, 0.1))
+            scheduled.append(plan.animationMs > 0 ? (end, 0.1) : (start, 0.4)) // no animation: the one frame
             scheduled.sort { $0.at < $1.at }
         }
     }
@@ -376,6 +380,9 @@ actor VirtualHands: ActionExecutor {
     var pointerMs = 20
     var keyMs = 20
     var msPerChar = 5
+
+    /// How long a pointer command takes to post (the glide and the click).
+    func setPointerMs(_ ms: Int) { pointerMs = ms }
     private(set) var records: [Record] = []
     private(set) var abortReasons: [String] = []
     private var interruptAt: (seq: Int, kind: UserInterrupt.Kind, typeDeltaOnly: Bool)?

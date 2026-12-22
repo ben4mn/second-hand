@@ -173,7 +173,15 @@ command share one sequence number. Off: one `.type` when the line closes.
 
 Each command produces a `Receipt`; the next turn lists them as `#<seq> <outcome>`:
 `ok`, `stale` (screen changed near the target first), `blocked: reason`,
-`interrupted`, `failed: reason`, `needs-user`.
+`interrupted`, `failed: reason`, `needs-user`, and `not run: reason`.
+
+`not run` is not a failure. The command was held back, most often because an
+earlier command in the same turn ended the turn (`open-app`, Return, Escape, Tab
+or a shortcut) or because the keyboard focus moved. The reason says why and what
+to do, which is usually to send the command again now that the new screen is
+visible. The turn text also sums it up in one line, for example: `#1 ran; #2 and
+#3 were not run because open-app ended this turn. Send them again if they still
+apply.`
 
 ## Decisions (and why)
 

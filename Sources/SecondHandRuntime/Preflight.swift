@@ -42,25 +42,24 @@ public enum RunPreflight {
     }
 
     /// The menu bar's status line, telling a grant that needs a restart from one that is off.
-    /// A setup that cannot run (its address) never reads "Ready".
+    /// A setup that cannot run (its address) never reads "Ready". The permission lines end
+    /// in an ellipsis: they open the Permissions window.
     public static func statusLine(missing: [RunPermission], restartNeeded: [RunPermission], setupName: String,
                                   cannotRun: Bool = false) -> String {
         if cannotRun { return "Cannot run · \(setupName)" }
         if missing.isEmpty { return "Ready · \(setupName)" }
         let off = missing.filter { !restartNeeded.contains($0) }
-        if off.isEmpty { return "Restart to finish: \(Phrase.list(missing.map(\.title)))" }
-        return "Needs permission: \(Phrase.list(off.map(\.title)))"
+        if off.isEmpty { return "Restart to finish…" }
+        return "\(PermissionCopy.count(off.count)) needed…"
     }
 
-    /// The command bar's notice: what is still off (with "Open Permissions") comes first;
-    /// a grant that only needs a restart says so (with "Restart").
+    /// The command bar's notice (and the guide's step 4): how many are still off (with
+    /// "Open Permissions") comes first; a grant that only needs a restart says so (with "Restart").
     public static func notice(missing: [RunPermission], restartNeeded: [RunPermission]) -> RunNotice? {
         guard !missing.isEmpty else { return nil }
         let off = missing.filter { !restartNeeded.contains($0) }
-        if let text = message(off) { return RunNotice(text: text, action: .openPermissions) }
-        let verb = missing.count == 1 ? "is" : "are"
-        return RunNotice(text: "\(Phrase.list(missing.map(\.title))) \(verb) on. Restart Second Hand to use \(missing.count == 1 ? "it" : "them").",
-                         action: .restart)
+        if !off.isEmpty { return RunNotice(text: "Turn on \(PermissionCopy.count(off.count)) first.", action: .openPermissions) }
+        return RunNotice(text: "Restart Second Hand to finish.", action: .restart)
     }
 }
 
@@ -158,19 +157,24 @@ public struct MenuSetupState: Hashable, Sendable {
     }
 }
 
-/// The window the app opens by itself at launch: the one a restart left, else the welcome
-/// guide while it is not done, else none.
+/// The window the app opens by itself at launch: the one our own restart left; else, when
+/// a grant was in progress (macOS may quit the app for one), the permission list (the
+/// guide's step 1 while the guide is not done); else the guide while it is not done; else none.
 public enum LaunchWindow: Hashable, Sendable {
     case permissions
     case onboarding(step: Int)
+    /// Settings, on its Permissions tab.
+    case settingsPermissions
 
-    public static func decide(resume: ResumePoint?, onboardingDone: Bool) -> LaunchWindow? {
+    public static func decide(resume: ResumePoint?, grantPending: Bool = false, onboardingDone: Bool) -> LaunchWindow? {
         if let r = resume {
             switch r.window {
             case .permissions: return .permissions
             case .onboarding: return .onboarding(step: r.step)
+            case .settings: return .settingsPermissions
             }
         }
+        if grantPending { return onboardingDone ? .permissions : .onboarding(step: 0) }
         return onboardingDone ? nil : .onboarding(step: 0)
     }
 }

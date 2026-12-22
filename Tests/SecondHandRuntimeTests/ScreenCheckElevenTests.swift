@@ -114,19 +114,6 @@ private func local(at address: String) -> AppSettings {
     #expect(ready.line(setupName: "Anthropic Fast") == "Ready · Anthropic Fast")
 }
 
-// MARK: - 13. What is still off, beside Continue
-
-@MainActor
-@Test func theGuideSaysWhichPermissionsAreStillOff() {
-    let sys = FakePermissionSystem()
-    sys.usable = [.accessibility, .microphone]
-    let center = PermissionCenter(system: sys, asked: MemoryAsked(), autoPoll: false)
-    #expect(PermissionSummary.stillOff(center) == "Still off: Screen Recording and Input Monitoring. You can grant them later from the menu bar.")
-    sys.usable = [.accessibility, .screenRecording, .inputMonitoring]
-    center.refresh()
-    #expect(PermissionSummary.stillOff(center) == nil, "the microphone is optional")
-}
-
 // MARK: - 18. The send confirmation in a messaging app, in the policy's words
 
 @Test func aReturnInMessagesAsksWithItsReason() {

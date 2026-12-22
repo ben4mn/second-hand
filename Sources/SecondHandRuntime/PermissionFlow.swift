@@ -3,7 +3,14 @@ import Foundation
 import Observation
 
 // The permission flow: one honest state per permission, the system's own request
-// shown at most once, and a grant this process cannot use yet told apart from no grant.
+// shown at most once per build, and a grant this process cannot use yet told apart from
+// no grant.
+//
+// macOS keeps each grant with the code requirement of the build that asked. An ad-hoc
+// signed build's requirement is its code directory hash, so after an update the stored
+// grant belongs to the old build: the switch in System Settings may show on, and turning
+// it off and on does not rewrite it. Only clearing the entry (`tccutil reset`) and asking
+// again works, so the row's own button does that when the build that asked is not this one.
 //
 // What rests on Apple's documented behaviour, and what the owner must check on a real
 // build, is listed in docs comments where it matters:
@@ -53,12 +60,13 @@ public enum AppPermission: String, CaseIterable, Identifiable, Hashable, Sendabl
         }
     }
 
+    /// The row's one line: what the permission is for.
     public var detail: String {
         switch self {
-        case .screenRecording: "Lets the agent see the screen."
-        case .accessibility: "Lets the agent move the pointer and type."
-        case .microphone: "Lets you talk to the agent (macOS 26 or later)."
-        case .inputMonitoring: "Lets your own mouse and keyboard interrupt the agent."
+        case .screenRecording: "See your screen"
+        case .accessibility: "Click and type for you"
+        case .microphone: "Hear you"
+        case .inputMonitoring: "Let you interrupt it"
         }
     }
 
@@ -112,14 +120,23 @@ public enum PermissionStatus: String, Hashable, Sendable, CustomStringConvertibl
 
 /// One permission's state machine. Pure: the caller does the system calls.
 public struct PermissionFlow: Hashable, Sendable {
-    /// After this long waiting with no change, the row offers the stale-entry help.
-    public static let staleAfter: TimeInterval = 20
+    /// After this long waiting with no change, the row offers Fix.
+    public static let fixAfter: TimeInterval = 15
 
     public enum GrantStep: Hashable, Sendable {
         /// The system's own request (never asked before). Settings is not opened too.
         case showSystemRequest
-        /// Asked before: the right Settings pane.
+        /// Asked before by this build: the right Settings pane.
         case openSettings
+        /// Asked before by another build (or by a version that did not store its build):
+        /// clear this app's entry (`tccutil reset`), then the system's request.
+        case resetThenAsk
+    }
+
+    /// The main button's one decision.
+    public static func step(asked: Bool, askedBuild: String?, currentBuild: String) -> GrantStep {
+        guard asked else { return .showSystemRequest }
+        return askedBuild == currentBuild ? .openSettings : .resetThenAsk
     }
 
     public let permission: AppPermission
@@ -127,22 +144,37 @@ public struct PermissionFlow: Hashable, Sendable {
     public private(set) var waitingSince: Date?
     /// The system's request was shown once.
     public private(set) var asked: Bool
+    /// The build that showed it (nil: not known, an earlier version did not store it).
+    public private(set) var askedBuild: String?
 
-    public init(_ permission: AppPermission, asked: Bool) {
+    public init(_ permission: AppPermission, asked: Bool, askedBuild: String? = nil) {
         self.permission = permission
         self.asked = asked
+        self.askedBuild = askedBuild
     }
 
     /// The system's own answer to "was it ever asked?", where it has one.
     public mutating func noteAsked(_ asked: Bool) { self.asked = asked }
 
-    /// Grant was pressed.
-    public mutating func grant(now: Date) -> GrantStep {
-        let step: GrantStep = asked ? .openSettings : .showSystemRequest
+    /// Grant was pressed by `build`: the row waits, and says what to do. On the reset path
+    /// the build is noted only once the reset worked (`didAsk`).
+    public mutating func grant(now: Date, build: String) -> GrantStep {
+        let step = Self.step(asked: asked, askedBuild: askedBuild, currentBuild: build)
+        if step != .resetThenAsk { didAsk(build: build) }
+        startWaiting(now: now)
+        return step
+    }
+
+    /// The system's request was shown by `build`.
+    public mutating func didAsk(build: String) {
         asked = true
+        askedBuild = build
+    }
+
+    /// Waiting for the user's switch, from `now`.
+    public mutating func startWaiting(now: Date) {
         status = .waiting
         waitingSince = now
-        return step
     }
 
     /// A check. `usable`: this process can use it now. `live`: the system's real answer
@@ -159,81 +191,89 @@ public struct PermissionFlow: Hashable, Sendable {
         }
     }
 
-    /// Waited a while with no change: the switch may belong to an older build.
-    public func showsStaleHelp(now: Date) -> Bool {
+    /// Waited a while with no change: the row offers Fix.
+    public func showsFix(now: Date) -> Bool {
         guard status == .waiting, let since = waitingSince else { return false }
-        return now.timeIntervalSince(since) >= Self.staleAfter
+        return now.timeIntervalSince(since) >= Self.fixAfter
     }
 
     /// `tccutil reset` ran for this permission: the system will ask again.
     public mutating func didReset() {
         asked = false
+        askedBuild = nil
         status = .notGranted
         waitingSince = nil
     }
 }
 
-/// What a permission row shows.
+/// What a permission row shows: its name, one line, and one thing on the right.
 public struct PermissionRowLook: Hashable, Sendable {
     public enum Tone: Hashable, Sendable { case neutral, amber, green }
-    public enum Action: Hashable, Sendable { case grant, restart }
+    /// The right-hand side: a Turn on button, a spinner, the restart symbol, or the check.
+    public enum Trailing: Hashable, Sendable { case turnOn, waiting, restartNeeded, on }
 
-    public var statusText: String
-    public var symbol: String
+    public static let turnOnTitle = "Turn on"
+    public static let waitingText = "Waiting…"
+    public static let waitingDetail = "Switch on Second Hand in the list that opened."
+    public static let fixTitle = "Fix"
+    public static let fixHelp = "Clears this permission for Second Hand and asks macOS again"
+
+    public var title: String
+    /// The secondary line: what it is for, or what to do while waiting.
+    public var detail: String
+    public var trailing: Trailing
+    /// "Waiting…", "Restart needed", "On"; nil when the Turn on button says it.
+    public var statusText: String?
+    /// The status symbol (nil with the Turn on button). While waiting it stands in for the
+    /// spinner when Reduce Motion is on.
+    public var symbol: String?
     public var tone: Tone
-    public var showsProgress: Bool
-    /// Numbered steps while waiting.
-    public var steps: [String]
-    /// The stale-entry help after a long wait.
-    public var help: String?
-    public var showsReset: Bool
-    public var action: Action?
-    /// The one main button: "Grant" before the system has asked, "Open System Settings" after
-    /// (both start the grant), "Restart".
-    public var actionTitle: String? {
-        switch action {
-        case .grant?: asked ? "Open System Settings" : "Grant"
-        case .restart?: "Restart"
-        case nil: nil
-        }
-    }
-    /// The system has shown its request for this permission before.
-    public var asked: Bool
+    /// The small Fix button beside the spinner, after `PermissionFlow.fixAfter`.
+    public var showsFix: Bool
+    /// The microphone: tagged Optional, listed apart.
+    public var isOptional: Bool
+    /// What a screen reader reads for the row: "Screen Recording, on".
+    public var accessibilityLabel: String
+    /// The Turn on button's name for a screen reader: "Turn on Screen Recording".
+    public var turnOnLabel: String
 
     public init(_ flow: PermissionFlow, now: Date) {
-        asked = flow.asked
-        steps = []
-        help = nil
-        showsReset = false
-        showsProgress = false
+        let p = flow.permission
+        title = p.title
+        detail = p.detail
+        isOptional = !p.neededForRun
+        turnOnLabel = "\(Self.turnOnTitle) \(p.title)"
+        showsFix = false
+        let state: String
         switch flow.status {
         case .notGranted:
-            statusText = "Not granted"
-            symbol = "circle"
+            trailing = .turnOn
+            statusText = nil
+            symbol = nil
             tone = .neutral
-            action = .grant
+            state = "off"
         case .waiting:
-            statusText = "Waiting for you"
+            trailing = .waiting
+            statusText = Self.waitingText
             symbol = "hourglass"
-            tone = .amber
-            showsProgress = true
-            action = nil
-            steps = ["1. Turn on Second Hand in System Settings.", "2. Come back here."]
-            if flow.showsStaleHelp(now: now) {
-                help = "Still off? The switch may belong to an older build of Second Hand. Remove Second Hand from the list with the minus button and add it again, or press Reset this permission."
-                showsReset = true
-            }
+            tone = .neutral
+            detail = Self.waitingDetail
+            showsFix = flow.showsFix(now: now)
+            state = "waiting"
         case .restartNeeded:
-            statusText = "Granted, restart needed"
+            trailing = .restartNeeded
+            statusText = "Restart needed"
             symbol = "arrow.clockwise.circle.fill"
             tone = .amber
-            action = .restart
+            state = "restart needed"
         case .granted:
-            statusText = "Granted"
+            trailing = .on
+            statusText = "On"
             symbol = "checkmark.circle.fill"
             tone = .green
-            action = nil
+            state = "on"
         }
+        accessibilityLabel = "\(p.title), \(state)"
     }
 }
 
@@ -245,9 +285,9 @@ public enum PermissionPolling {
         viewerVisible ? 1 : nil
     }
 
-    /// The live probe (a short-lived process) runs only for a row waiting for a grant,
-    /// once a second at most.
-    public static let liveProbeEvery: TimeInterval = 1
+    /// The live probe (a short-lived process) runs for every permission this process
+    /// cannot use, at most this often per permission.
+    public static let liveProbeEvery: TimeInterval = 2
 }
 
 // MARK: - The system, behind a protocol
@@ -267,18 +307,37 @@ public protocol PermissionSystem: AnyObject {
     func reset(_ p: AppPermission, bundleID: String) async -> Bool
 }
 
-/// Which permissions the app has shown the system's request for (no request twice).
+/// What the app remembers about its permission requests: which permissions it showed the
+/// system's request for (no request twice), which build did, and whether a grant may be
+/// in progress (macOS may quit the app for it; the next launch comes back to the list).
 public protocol AskedStore: Sendable {
     func wasAsked(_ p: AppPermission) -> Bool
     func setAsked(_ p: AppPermission, _ value: Bool)
+    /// The build that showed the request; nil when not known.
+    func askedBuild(_ p: AppPermission) -> String?
+    func setAskedBuild(_ p: AppPermission, _ build: String?)
+    /// A permission button was pressed and not everything needed is on yet.
+    var grantPending: Bool { get }
+    func setGrantPending(_ value: Bool)
 }
 
-/// One flag per permission in `UserDefaults`.
+/// `permissions.asked.<permission>`, `permissions.askedBuild.<permission>` and
+/// `permissions.grantPending` in `UserDefaults`.
 public struct UserDefaultsAskedStore: AskedStore, @unchecked Sendable {
     public let defaults: UserDefaults
     public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
     public func wasAsked(_ p: AppPermission) -> Bool { defaults.bool(forKey: "permissions.asked.\(p.rawValue)") }
     public func setAsked(_ p: AppPermission, _ value: Bool) { defaults.set(value, forKey: "permissions.asked.\(p.rawValue)") }
+    public func askedBuild(_ p: AppPermission) -> String? { defaults.string(forKey: "permissions.askedBuild.\(p.rawValue)") }
+    public func setAskedBuild(_ p: AppPermission, _ build: String?) {
+        if let build { defaults.set(build, forKey: "permissions.askedBuild.\(p.rawValue)") } else {
+            defaults.removeObject(forKey: "permissions.askedBuild.\(p.rawValue)")
+        }
+    }
+    public var grantPending: Bool { defaults.bool(forKey: "permissions.grantPending") }
+    public func setGrantPending(_ value: Bool) {
+        if value { defaults.set(true, forKey: "permissions.grantPending") } else { defaults.removeObject(forKey: "permissions.grantPending") }
+    }
 }
 
 // MARK: - The coordinator
@@ -288,11 +347,16 @@ public struct UserDefaultsAskedStore: AskedStore, @unchecked Sendable {
 @Observable
 public final class PermissionCenter {
     public private(set) var flows: [AppPermission: PermissionFlow]
-    /// The time of the last check (the stale-entry help reads it).
+    /// The time of the last check (the Fix button reads it).
     public private(set) var checkedAt: Date
+    /// The return flag as the app started: macOS may have quit the app during a grant.
+    public let launchedWithGrantPending: Bool
 
     @ObservationIgnored public let system: any PermissionSystem
     @ObservationIgnored private let asked: any AskedStore
+    /// This build's identity (`BuildIdentity`), read once.
+    @ObservationIgnored public let build: String
+    @ObservationIgnored private let bundleID: String?
     @ObservationIgnored private let autoPoll: Bool
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private var viewers: Set<String> = []
@@ -303,13 +367,20 @@ public final class PermissionCenter {
     /// A row changed status (the app keeps its window in view and brings it forward).
     @ObservationIgnored public var onStatusChange: ((AppPermission, PermissionStatus) -> Void)?
 
-    public init(system: any PermissionSystem, asked: any AskedStore, autoPoll: Bool = true, now: @escaping () -> Date = Date.init) {
+    /// `bundleID`: this app's, for `tccutil reset` (nil or not valid: no reset ever runs).
+    public init(system: any PermissionSystem, asked: any AskedStore, build: any BuildIdentity, bundleID: String?,
+                autoPoll: Bool = true, now: @escaping () -> Date = Date.init) {
         self.system = system
         self.asked = asked
+        self.build = build.current
+        self.bundleID = bundleID
         self.autoPoll = autoPoll
         self.now = now
+        launchedWithGrantPending = asked.grantPending
         checkedAt = now()
-        flows = Dictionary(uniqueKeysWithValues: AppPermission.allCases.map { ($0, PermissionFlow($0, asked: asked.wasAsked($0))) })
+        flows = Dictionary(uniqueKeysWithValues: AppPermission.allCases.map {
+            ($0, PermissionFlow($0, asked: asked.wasAsked($0), askedBuild: asked.askedBuild($0)))
+        })
         refresh()
     }
 
@@ -324,6 +395,20 @@ public final class PermissionCenter {
     public var restartNeeded: [AppPermission] { AppPermission.allCases.filter { status($0) == .restartNeeded } }
     public var allNeededGranted: Bool { missingForRun.isEmpty }
     public var anyWaiting: Bool { flows.values.contains { $0.status == .waiting } }
+    /// One Restart button under the list when any row needs it.
+    public var showsRestart: Bool { !restartNeeded.isEmpty }
+    /// The three needed permissions, in list order.
+    public var progress: PermissionProgress { PermissionProgress(statuses: PermissionGroups.needed.map(status)) }
+    /// This app's bundle id is one `tccutil reset` may take (Fix is offered).
+    public var canFix: Bool { PermissionReset.isValid(bundleID: bundleID) }
+
+    /// A needed permission is off and was asked by another build: macOS will ask again.
+    public var showsUpdateCaption: Bool {
+        PermissionGroups.needed.contains { p in
+            guard let f = flows[p], f.status == .notGranted || f.status == .waiting else { return false }
+            return f.asked && f.askedBuild != build
+        }
+    }
 
     public var pollInterval: TimeInterval? {
         PermissionPolling.interval(viewerVisible: !viewers.isEmpty)
@@ -339,50 +424,96 @@ public final class PermissionCenter {
         updatePolling()
     }
 
-    /// One poll: what this process can use, then the live probe for a row waiting for a
-    /// grant (no other row starts a process).
+    /// One poll: what this process can use, then, while a window shows permissions, the
+    /// live probe for every row this process cannot use (a switch flipped in System
+    /// Settings shows without the row's button pressed).
     public func tick() async {
         refresh()
-        for p in AppPermission.allCases where p.hasLiveProbe && status(p) == .waiting {
-            let t = now()
-            if let last = lastProbe[p], t.timeIntervalSince(last) < PermissionPolling.liveProbeEvery { continue }
-            lastProbe[p] = t
-            let live = await system.liveState(p)
-            lastLive[p] = live
-            update(p) { $0.observe(usable: system.isUsable(p), live: live, now: t) }
-        }
+        if !viewers.isEmpty { await probe() }
         checkedAt = now()
         updatePolling()
     }
 
-    /// Grant: the system's own request if it was never asked, else the Settings pane.
-    public func grant(_ p: AppPermission) {
+    /// The app became active: one check with the probe, with or without a window open.
+    public func appBecameActive() async {
+        refresh()
+        await probe()
+        checkedAt = now()
+    }
+
+    private func probe() async {
+        for p in AppPermission.allCases where p.hasLiveProbe && status(p) != .granted {
+            let t = now()
+            if let last = lastProbe[p], t.timeIntervalSince(last) < PermissionPolling.liveProbeEvery { continue }
+            lastProbe[p] = t
+            // Unknown (the probe did not answer): the last known answer stands.
+            if let live = await system.liveState(p) { lastLive[p] = live }
+            update(p) { $0.observe(usable: system.isUsable(p), live: lastLive[p], now: t) }
+        }
+    }
+
+    /// The row's button: the system's own request if this build never asked; the Settings
+    /// pane if it did; if another build asked, this app's entry cleared and asked again.
+    public func grant(_ p: AppPermission) async {
         let t = now()
         var step: PermissionFlow.GrantStep = .openSettings
         update(p) { flow in
             if let never = system.neverAsked(p) { flow.noteAsked(!never) }
-            step = flow.grant(now: t)
+            step = flow.grant(now: t, build: build)
         }
-        asked.setAsked(p, true)
+        notePress()
         lastProbe[p] = nil
         switch step {
-        case .showSystemRequest: system.showSystemRequest(p)
-        case .openSettings: system.openSettings(p)
+        case .showSystemRequest:
+            remember(p)
+            system.showSystemRequest(p)
+        case .openSettings:
+            remember(p)
+            system.openSettings(p)
+        case .resetThenAsk:
+            await resetAndAsk(p)
         }
         updatePolling(restart: true)
     }
 
     public func openSettings(_ p: AppPermission) { system.openSettings(p) }
 
-    /// Clears this app's decision for one permission (`tccutil`), then asks again. An
-    /// empty bundle id is refused: `tccutil reset <service>` alone would clear every app's.
-    public func reset(_ p: AppPermission, bundleID: String) async {
-        guard PermissionReset.isValid(bundleID: bundleID) else { return }
-        _ = await system.reset(p, bundleID: bundleID)
-        asked.setAsked(p, false)
+    /// Fix: clears this app's entry for one permission (`tccutil`), then asks again; the
+    /// wait starts over. Refused without a valid bundle id.
+    public func fix(_ p: AppPermission) async {
+        guard canFix else { return }
+        let t = now()
+        update(p) { $0.startWaiting(now: t) }
+        notePress()
+        lastProbe[p] = nil
+        await resetAndAsk(p)
+        updatePolling(restart: true)
+    }
+
+    /// `tccutil reset` for this app only, then the system's request. When the entry cannot
+    /// be cleared (no valid bundle id, or `tccutil` failed): the Settings pane, where it can
+    /// be removed by hand, and this build is not noted, so the next press tries again.
+    private func resetAndAsk(_ p: AppPermission) async {
+        // An empty bundle id is refused: `tccutil reset <service>` alone would clear every app's.
+        guard let id = bundleID, PermissionReset.isValid(bundleID: id), await system.reset(p, bundleID: id) else {
+            system.openSettings(p)
+            return
+        }
         lastLive[p] = nil
-        update(p) { $0.didReset() }
-        grant(p)
+        update(p) { $0.didAsk(build: build) }
+        remember(p)
+        system.showSystemRequest(p)
+    }
+
+    private func remember(_ p: AppPermission) {
+        asked.setAsked(p, true)
+        asked.setAskedBuild(p, build)
+    }
+
+    /// A permission button was pressed: a macOS Quit & Reopen comes back to the list.
+    /// Nothing to come back for when every needed permission is on.
+    private func notePress() {
+        if !allNeededGranted, !asked.grantPending { asked.setGrantPending(true) }
     }
 
     /// A window that shows permission state live opened (`on`) or closed.
@@ -391,12 +522,22 @@ public final class PermissionCenter {
         refresh()
     }
 
+    /// The user closed a window that shows permissions: with no other one open, the next
+    /// launch opens nothing for a grant.
+    public func closedByHand(_ viewer: String) {
+        viewers.remove(viewer)
+        if viewers.isEmpty, asked.grantPending { asked.setGrantPending(false) }
+        updatePolling()
+    }
+
     private func update(_ p: AppPermission, _ change: (inout PermissionFlow) -> Void) {
         guard var flow = flows[p] else { return }
         let before = flow.status
         change(&flow)
         if flow != flows[p] { flows[p] = flow }
-        if flow.status != before { onStatusChange?(p, flow.status) }
+        guard flow.status != before else { return }
+        onStatusChange?(p, flow.status)
+        if allNeededGranted, asked.grantPending { asked.setGrantPending(false) } // nothing left to come back for
     }
 
     private func updatePolling(restart: Bool = false) {
@@ -425,46 +566,64 @@ public enum PermissionReset {
     }
 }
 
-/// The Permissions window's heading, which follows the state: what is still off comes
-/// first, then a restart, then done. Only the permissions a run needs count.
+/// The list's one-line headline, which follows the state: what is still off comes first,
+/// then a restart, then done. Only the permissions a run needs count.
 public enum PermissionHeading {
+    /// `on`: needed permissions granted; `restart`: granted but waiting for a restart.
+    public static func title(on: Int, restart: Int, needed: Int = PermissionGroups.needed.count) -> String {
+        let off = max(0, needed - on - restart)
+        if off == 0 { return restart == 0 ? "All set" : "Restart to finish" }
+        if off == needed { return "Second Hand needs \(PermissionCopy.count(needed))" }
+        return "\(PermissionCopy.count(off)) left"
+    }
+
+    public static func isAllSet(on: Int, restart: Int, needed: Int = PermissionGroups.needed.count) -> Bool {
+        on >= needed
+    }
+
     @MainActor
     public static func title(_ center: PermissionCenter) -> String {
-        title(off: center.missingForRun.filter { center.status(AppPermission($0)) != .restartNeeded }.count,
-              restartNeeded: center.missingForRun.contains { center.status(AppPermission($0)) == .restartNeeded })
+        let p = center.progress
+        return title(on: p.onCount, restart: p.restartCount, needed: p.segments.count)
     }
 
-    /// `off`: needed permissions not granted; `restartNeeded`: a needed one is granted but
-    /// waits for a restart.
-    public static func title(off: Int, restartNeeded: Bool) -> String {
-        switch off {
-        case 0: restartNeeded ? "Restart Second Hand to finish" : "Second Hand has what it needs"
-        case 1: "One permission left"
-        default: "Second Hand needs a few permissions"
-        }
-    }
+    @MainActor
+    public static func isAllSet(_ center: PermissionCenter) -> Bool { center.progress.onCount == center.progress.segments.count }
 }
 
-/// The line under the rows where there is no heading (onboarding, the Settings tab).
-/// A restart is said once, by its row (status and the Restart button), not here.
-public enum PermissionSummary {
-    @MainActor
-    public static func line(_ center: PermissionCenter) -> String? {
-        center.allNeededGranted && center.restartNeeded.isEmpty ? "All set. Second Hand has every permission it needs." : nil
+/// The small indicator under the headline: one segment per needed permission.
+public struct PermissionProgress: Hashable, Sendable {
+    public enum Segment: Hashable, Sendable { case off, restart, on }
+    public static let label = "Permissions turned on"
+
+    public let segments: [Segment]
+
+    public init(statuses: [PermissionStatus]) {
+        segments = statuses.map {
+            switch $0 {
+            case .granted: .on
+            case .restartNeeded: .restart
+            case .notGranted, .waiting: .off
+            }
+        }
     }
 
-    /// The welcome guide's line beside Continue while a needed permission is off: which,
-    /// and that they can wait. Nil when all are granted.
-    @MainActor
-    public static func stillOff(_ center: PermissionCenter) -> String? {
-        let off = PermissionGroups.needed.filter { center.status($0) != .granted }
-        guard !off.isEmpty else { return nil }
-        return "Still off: \(Phrase.list(off.map(\.title))). You can grant \(off.count == 1 ? "it" : "them") later from the menu bar."
-    }
+    public var onCount: Int { segments.filter { $0 == .on }.count }
+    public var restartCount: Int { segments.filter { $0 == .restart }.count }
+    /// "1 of 3 on".
+    public var accessibilityValue: String { "\(onCount) of \(segments.count) on" }
+}
 
-    /// The one row that carries the Restart button when several wait for a restart.
-    @MainActor
-    public static func restartRow(_ center: PermissionCenter) -> AppPermission? { center.restartNeeded.first }
+/// The list's fixed words.
+public enum PermissionCopy {
+    public static let footer = "Your screen goes only to the model provider you choose. Audio stays on this Mac."
+    public static let updateCaption = "macOS asks again after an update."
+    public static let restartTitle = "Restart Second Hand"
+    public static let restartHelp = "Quit and reopen Second Hand so it can use the permissions"
+    public static let optionalTag = "Optional"
+
+    /// "1 permission", "3 permissions".
+    public static func count(_ n: Int) -> String { n == 1 ? "1 permission" : "\(n) permissions" }
 }
 
 // MARK: - Coming back after a restart
@@ -472,7 +631,7 @@ public enum PermissionSummary {
 /// Where to come back to after a restart (ours, or macOS's "Quit & Reopen"): a window
 /// and a step, nothing else.
 public struct ResumePoint: Hashable, Sendable {
-    public enum Window: String, Sendable { case permissions, onboarding }
+    public enum Window: String, Sendable { case permissions, onboarding, settings }
     public var window: Window
     public var step: Int
 
@@ -511,12 +670,9 @@ extension PanelPlacement {
     }
 }
 
-/// The permissions a run needs, and apart from them, under their own heading, the
-/// optional ones: "All set" is said about the needed ones only, so it agrees with an
-/// optional row that is not granted.
+/// The permissions a run needs, and apart from them, tagged Optional, the others: "All
+/// set" is said about the needed ones only, so it agrees with an optional row that is off.
 public enum PermissionGroups {
     public static let needed = AppPermission.allCases.filter(\.neededForRun)
     public static let optional = AppPermission.allCases.filter { !$0.neededForRun }
-    public static let optionalHeading = "Optional"
-    public static let optionalLine = "Only needed for voice."
 }

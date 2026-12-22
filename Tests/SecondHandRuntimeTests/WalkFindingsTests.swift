@@ -35,7 +35,7 @@ import Testing
     #expect(line(MenuSetupState(missingPermissions: [], restartNeeded: [], missingKeys: [.anthropic], cannotRun: nil, unknownSetup: nil))
         == "Needs a key · Anthropic Fast")
     #expect(line(MenuSetupState(missingPermissions: [.screenRecording], restartNeeded: [], missingKeys: [.anthropic], cannotRun: nil, unknownSetup: nil))
-        == "Needs permission: Screen Recording")
+        == "1 permission needed…")
     #expect(line(MenuSetupState(missingPermissions: [], restartNeeded: [], missingKeys: [], cannotRun: "x", unknownSetup: nil))
         == "Cannot run · Anthropic Fast")
     #expect(line(MenuSetupState(missingPermissions: [], restartNeeded: [], missingKeys: [], cannotRun: nil, unknownSetup: "gateway-fast"))
@@ -61,8 +61,7 @@ import Testing
 
 @Test func theMicrophoneIsListedApartAsOptional() {
     #expect(AppPermission.allCases.filter(\.neededForRun) == [.screenRecording, .accessibility, .inputMonitoring])
-    #expect(PermissionGroups.optionalHeading == "Optional")
-    #expect(PermissionGroups.optionalLine == "Only needed for voice.")
+    #expect(PermissionCopy.optionalTag == "Optional", "a tag on the row; no heading of its own")
     #expect(PermissionGroups.optional == [.microphone])
 }
 

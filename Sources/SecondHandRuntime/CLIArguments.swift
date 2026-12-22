@@ -71,6 +71,10 @@ public struct RunArguments: Hashable, Sendable {
     /// `--done-unseen`: `done` is taken at once after keys and clicks on listed elements
     /// (`AgentSettings.doneUnseen`, `LiveConfiguration.doneUnseen`).
     public var doneUnseen = false
+    /// `--then "<next request>"`, in order: the session stays open after `done`
+    /// (`AgentSettings.staysOpenAfterDone`) and runs each after the `done` before it, then
+    /// ends after the last one's `done`. Empty: one task, as before.
+    public var then: [String] = []
 
     public init(task: String, setup: String) {
         self.task = task
@@ -122,6 +126,7 @@ public enum CLIParser {
                      [--latency-json out.json] [--audit out.jsonl] [--base-url URL]
                      [--run-anyway] [--no-overlay] [--on-confirm deny|approve|ask]
                      [--auto-deny-confirms] [--no-elements] [--done-unseen] [--quiet]
+                     [--then "<next request>" ...]
       secondhand check-setup <preset|path.json> [--measure] [--base-url URL]
       secondhand transcribe <audio-file> [--locale en-US]
       secondhand elements [--budget-ms N] [--max N] [--list]
@@ -148,6 +153,14 @@ public enum CLIParser {
     input and the screen did not change.
 
     Exit codes (run): 0 done, 1 failed, 2 timeout, 3 stopped by user, 4 setup grade F.
+
+    --then "<next request>" (as often as needed) keeps the session open after done: each
+    next request runs in order after the done before it, with the same model session, and
+    the session ends after the last one's done. --max-turns and --timeout apply to each
+    request. A request that fails, times out or is stopped ends the run with its exit code,
+    and the requests after it do not run; exit 0 only when every request ended in done. The
+    trace has a "request N:" line when each next request starts and a "result:" line when
+    each one ends in done.
 
     Each turn sends the model the element list of the front window, so it can click a
     listed element by its label (click "Save"); --no-elements sends none.
@@ -262,6 +275,10 @@ public enum CLIParser {
                 case "--auto-deny-confirms": run.onConfirm = .deny
                 case "--no-elements": run.elementList = false
                 case "--done-unseen": run.doneUnseen = true
+                case "--then":
+                    let v = try value(a, &rest)
+                    guard !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw CLIUsageError("--then needs a request in quotes") }
+                    run.then.append(v)
                 case "--":
                     if task == nil, !rest.isEmpty { task = rest.removeFirst() }
                 default:

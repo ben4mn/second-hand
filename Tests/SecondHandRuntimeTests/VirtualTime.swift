@@ -19,6 +19,8 @@ final class VirtualClock: AgentClock, InputClock, @unchecked Sendable {
     private var nextID: UInt64 = 0
     private var activity: UInt64 = 0
     private var driverRunning = false
+    /// While set, time does not move on its own (`freeze`).
+    private var frozen = false
 
     func now() -> MonotonicInstant {
         lock.lock(); defer { lock.unlock() }
@@ -84,8 +86,14 @@ final class VirtualClock: AgentClock, InputClock, @unchecked Sendable {
 
     private var snapshot: (activity: UInt64, sleepers: Int) {
         lock.lock(); defer { lock.unlock() }
-        return (activity, sleepers.count)
+        return (activity, frozen ? 0 : sleepers.count)
     }
+
+    /// Time stands still until `thaw`, however long everyone sleeps: a test can act at one
+    /// virtual moment without racing the driver.
+    func freeze() { lock.withLock { frozen = true } }
+
+    func thaw() { lock.withLock { frozen = false; activity &+= 1 } }
 
     /// Advances time whenever the system is quiet: the clock saw no activity for
     /// `stablePolls` real-time polls and someone is sleeping. The driver runs on its

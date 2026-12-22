@@ -146,7 +146,8 @@ case .run(let args):
     let stopper = SignalStopper()
     stopper.install()
     let env = LiveEnvironment(configuration: r.liveConfiguration(baseURL: args.baseURL, audit: args.audit, showOverlay: args.showOverlay,
-                                                                 setup: args.setup, doneUnseen: args.doneUnseen))
+                                                                 setup: args.setup, doneUnseen: args.doneUnseen,
+                                                                 staysOpen: !args.then.isEmpty))
     Task {
         let code = await r.run(args, environment: env, register: { stopper.register($0) })
         exit(code)

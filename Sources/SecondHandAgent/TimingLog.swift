@@ -88,10 +88,14 @@ public struct TurnTiming: Hashable, Sendable, Codable {
     /// Negative when no frame came after that input (nothing new on screen). Absent when no
     /// input ran since the previous picture.
     public var lastInputToFrameMs: Double?
+    /// In a session that stays open after `done` (`AgentSettings.staysOpenAfterDone`): the
+    /// number of the request the turn belongs to, from 1 (`turn` counts from 1 in each).
+    /// Absent without that option, and in lines written before it existed.
+    public var request: Int?
 
     public init(run: Double, at: Double, turn: Int, retries: Int, settleMs: Double?, sendToFirstTokenMs: Double?,
                 firstTokenToFirstCommandMs: Double?, turnTotalMs: Double, commands: Int, end: TurnEnd, pictureLongSide: Int?,
-                requestsSent: Int? = nil, elements: TurnElementNumbers? = nil, lastInputToFrameMs: Double? = nil) {
+                requestsSent: Int? = nil, elements: TurnElementNumbers? = nil, lastInputToFrameMs: Double? = nil, request: Int? = nil) {
         self.run = run
         self.at = at
         self.turn = turn
@@ -111,6 +115,7 @@ public struct TurnTiming: Hashable, Sendable, Codable {
         pointClicks = elements?.pointClicks
         labelClicks = elements?.labelClicks
         self.lastInputToFrameMs = lastInputToFrameMs
+        self.request = request
     }
 
     /// Nanoseconds as milliseconds, to 0.1 ms.

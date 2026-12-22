@@ -21,6 +21,8 @@ final class VirtualClock: AgentClock, @unchecked Sendable {
     private var nextID: UInt64 = 0
     private var activity: UInt64 = 0
     private var driverRunning = false
+    /// While set, time does not move on its own (`freeze`).
+    private var frozen = false
 
     func now() -> MonotonicInstant {
         lock.lock(); defer { lock.unlock() }
@@ -83,8 +85,14 @@ final class VirtualClock: AgentClock, @unchecked Sendable {
 
     private var snapshot: (activity: UInt64, sleepers: Int) {
         lock.lock(); defer { lock.unlock() }
-        return (activity, sleepers.count)
+        return (activity, frozen ? 0 : sleepers.count)
     }
+
+    /// Time stands still until `thaw`, however long everyone sleeps: a test can act at one
+    /// virtual moment (give a request while the loop waits for one) without racing the driver.
+    func freeze() { lock.withLock { frozen = true } }
+
+    func thaw() { lock.withLock { frozen = false; activity &+= 1 } }
 
     /// Advances time whenever the system is quiet: the clock saw no activity for
     /// `stablePolls` real-time polls and someone is sleeping. The driver runs on its
@@ -393,6 +401,11 @@ actor VirtualHands: ActionExecutor {
 
     func setOnExecute(_ hook: (@Sendable (ParsedCommand) async -> Void)?) { onExecute = hook }
 
+    /// Runs at the start of every `abortAll`, with its reason.
+    private var onAbort: (@Sendable (String) async -> Void)?
+
+    func setOnAbort(_ hook: (@Sendable (String) async -> Void)?) { onAbort = hook }
+
     init(clock: VirtualClock, screen: VirtualScreen?) {
         self.clock = clock
         self.screen = screen
@@ -453,6 +466,7 @@ actor VirtualHands: ActionExecutor {
     }
 
     func abortAll(reason: String) async {
+        if let onAbort { await onAbort(reason) }
         abortReasons.append(reason)
         interrupted = false
         if let k = lateEvent {

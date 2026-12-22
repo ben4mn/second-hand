@@ -16,6 +16,11 @@ public enum UserWait: Hashable, Sendable {
     case confirmation(String)
     /// The user talked over the agent (voice). The task continues with what they say.
     case speech
+    /// A session that stays open after `done` (`AgentSettings.staysOpenAfterDone`) waits for
+    /// the user's next request. Not active: nothing is sent and the user's mouse and keyboard
+    /// do nothing to the session; only a request, an end of the session (a double Escape, a
+    /// stop, the end words) or the idle limit (`nextRequestIdleMs`) leaves it.
+    case nextRequest
 }
 
 /// Names one question or confirmation the loop waits on. An answer counts only for the
@@ -89,6 +94,9 @@ public enum AgentEvent: Hashable, Sendable {
     case failed(String)
     /// The last-moment check refused the same command twice in a row.
     case targetChanged(String)
+    /// A `done` was taken in a session that stays open after `done`: it waits for the next
+    /// request.
+    case requestDone
 }
 
 extension AgentState {
@@ -106,6 +114,10 @@ extension AgentState {
             return .acting
         case (.thinking, .turnDrained(let done)), (.acting, .turnDrained(let done)):
             return done ? .idle : .thinking
+        case (.thinking, .requestDone), (.acting, .requestDone):
+            return .waitingForUser(.nextRequest)
+        case (.waitingForUser(.nextRequest), .userInterrupted):
+            return nil // the loop ends the session itself on a double Escape; other input does nothing
         case (.thinking, .needsUser(let w)), (.acting, .needsUser(let w)):
             return .waitingForUser(w)
         case (.waitingForUser(.question), .userAnswered):
@@ -405,6 +417,18 @@ public struct AgentSettings: Hashable, Sendable {
     /// Where the loop writes one timing line per turn (`TimingLog`); nil writes none. The app
     /// sets it (`AppSettings.agentSettings(for:)`); the CLI has `--latency-json` instead.
     public var timingLogDirectory: URL?
+    /// One run is one conversation: when a `done` is taken, the loop reports the finished
+    /// request (`AgentUpdate.requestFinished`) and waits for the user's next request
+    /// (`UserWait.nextRequest`) with the same model sessions, instead of returning. The run
+    /// ends as `.done` with the last request's result when the conversation ends
+    /// (`endConversation()`, `stop()` while waiting, a double Escape, the end words, or
+    /// `nextRequestIdleMs`). Off by default: a `done` ends the run, as before. The actor's
+    /// prompt must say so too (`AgentPrompts.system(for:coordinateSpace:doneUnseen:staysOpen:)`).
+    public var staysOpenAfterDone: Bool = false
+    /// With `staysOpenAfterDone`: how long the loop waits for the next request before the
+    /// session ends, from when it starts waiting. Held while the user speaks; started again
+    /// when an utterance ends with nothing to act on, and by `restartIdleClock()`.
+    public var nextRequestIdleMs: Int = 120_000
 
     public init() {}
 }
@@ -450,6 +474,15 @@ public enum AgentUpdate: Hashable, Sendable {
     /// A line of the reply that would have been a command did not parse (`invalidArguments`,
     /// `lineTooLong`), so nothing after it in the turn ran. Sent when it is found.
     case parseIssue(ParseIssue)
+    /// With `staysOpenAfterDone`: a request ended in a `done` that was taken, with the summary
+    /// and the watcher's verdict as `RunOutcome.done` gives them. Once per request, in order.
+    case requestFinished(summary: String, verified: Bool?)
+    /// With `staysOpenAfterDone`: the loop waits for the next request (`UserWait.nextRequest`).
+    /// Not sent when a request given earlier is waiting to start.
+    case waitingForNextRequest
+    /// With `staysOpenAfterDone`: the next request started; its number in the session (2, 3,
+    /// ...), its text and how it was given.
+    case requestStarted(number: Int, text: String, source: AnswerSource)
 }
 
 /// The coordinator. Drives turns on the actor session and executes each command as
@@ -594,6 +627,36 @@ public actor AgentLoop {
     /// The newest speculation that has finished, and its plan (nil: it produced none).
     private var finishedSpeculation: (generation: Int, plan: String?)?
 
+    // Conversation (`staysOpenAfterDone`)
+    /// A request the user gave, waiting to start: typed or by code while a request ran, or
+    /// spoken while the loop was getting ready to wait.
+    private struct NextRequest: Sendable {
+        var text: String
+        var source: AnswerSource
+        var arrivedAt: MonotonicInstant
+    }
+    /// The number of the request running now (or the last one), from 1.
+    public private(set) var requestNumber = 1
+    /// Requests given before the one running finished, in order.
+    private var queuedRequests: [NextRequest] = []
+    /// `endConversation()` while a request ran: no request after the ones already given.
+    private var closing = false
+    /// The conversation is over: no request is taken any more.
+    private var conversationOver = false
+    /// The finished requests' texts, oldest first, for the role prompts' context lines.
+    private var earlierRequests: [String] = []
+    /// The last finished request's result (what `run` returns when the conversation ends).
+    private var lastFinished: (summary: String, verified: Bool?)?
+    /// The wait for the next request: a request, or nil when the conversation ends.
+    private var nextRequestWaiter: CheckedContinuation<NextRequest?, Never>?
+    /// The idle limit's timer, and the generation that tells a stale one from the current.
+    private var idleTimer: Task<Void, Never>?
+    private var idleGeneration = 0
+    /// While waiting: the longest wait for an utterance that started (`maxSpeechWaitMs`).
+    private var speechHoldTimer: Task<Void, Never>?
+    /// The frame of the last actor turn sent: the next request never goes with it.
+    private var lastActorFrame: FrameID?
+
     public init(dependencies: AgentDependencies, settings: AgentSettings = AgentSettings()) {
         self.dependencies = dependencies
         self.settings = settings
@@ -616,7 +679,9 @@ public actor AgentLoop {
     /// Runs a task until it is done, paused or stopped. `ask` and `confirm` wait inside
     /// (answer with `answer(_:)` / `confirm(_:)`). With a grade F `readiness` the task
     /// does not start unless `runAnyway` is true. `startupNanoseconds`: time the caller
-    /// already spent since the run was requested; the `firstAction` stage counts it.
+    /// already spent since the run was requested; the `firstAction` stage counts it. With
+    /// `staysOpenAfterDone` the run is a conversation: a `done` does not end it, and it returns
+    /// `.done` with the last request's result once the conversation ends.
     public func run(task: String, readiness: SetupReadiness? = nil, runAnyway: Bool = false,
                     startupNanoseconds: UInt64 = 0) async -> RunOutcome {
         let decision = AgentReadiness.decide(readiness, runAnyway: runAnyway)
@@ -662,6 +727,12 @@ public actor AgentLoop {
         planned = false
         stopRequested = false
         speech = nil
+        // A new conversation. Requests and an end given before the run started still count.
+        requestNumber = 1
+        earlierRequests = []
+        lastFinished = nil
+        lastActorFrame = nil
+        conversationOver = false
         handle(.userMessage(task))
         await takeSpeculation(for: task)
         return notePause(await drive())
@@ -673,9 +744,17 @@ public actor AgentLoop {
         return outcome
     }
 
-    /// Continues a paused task with a fresh frame.
-    public func resume(note: String? = nil) async -> RunOutcome {
+    /// Continues a paused task with a fresh frame. `userText`: the user's own words when they
+    /// resumed it (spoken, in a session that stays open): the next turn's user text, and part of
+    /// the request the role prompts name.
+    public func resume(note: String? = nil, userText: String? = nil) async -> RunOutcome {
         guard isPaused else { return state == .idle ? .stopped : .paused(.error("Not paused")) }
+        if let text = userText?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+            pendingUserText = pendingUserText.map { "\($0)\n\(text)" } ?? text
+            foldIntoTask(text)
+            failedTurns = 0
+            stalledTurns = 0
+        }
         startInterruptMonitor()
         stopRequested = false
         unhandledInterrupt = nil // input from the pause is over; the user handed control back
@@ -769,9 +848,17 @@ public actor AgentLoop {
     /// The user started talking (voice on). While the agent thinks or acts, input stops
     /// at once, as when the user takes over the mouse or keyboard: queued commands are
     /// dropped and the model's turn is interrupted. The task then waits for
-    /// `userFinishedSpeaking`. Ignored in any other state (a question is answered with
-    /// `answer`, a confirmation is never given by voice).
+    /// `userFinishedSpeaking`. Waiting for the next request (`staysOpenAfterDone`) it is not a
+    /// barge-in: the idle limit holds until the utterance ends (at most `maxSpeechWaitMs`).
+    /// Ignored in any other state (a question is answered with `answer`, a confirmation is
+    /// never given by voice).
     public func userStartedSpeaking() async {
+        if state == .waitingForUser(.nextRequest) {
+            guard speech == nil else { return }
+            speech = .talking
+            holdIdleClockForSpeech()
+            return
+        }
         guard speech == nil, state.isActive else { return }
         speech = .talking
         handle(.userSpeaking)
@@ -784,8 +871,17 @@ public actor AgentLoop {
 
     /// The utterance ended. With text, the same task continues and the next turn
     /// carries it as the user's message; "stop" or "cancel" stops the run; nothing (noise)
-    /// resumes the task. Without an earlier `userStartedSpeaking` it barges in now.
+    /// resumes the task. Without an earlier `userStartedSpeaking` it barges in now. Waiting for
+    /// the next request: text is the next request, a stop command or the end words
+    /// (`endsConversation`) end the session, and nothing starts the idle limit again.
     public func userFinishedSpeaking(_ utterance: Utterance) async {
+        if state == .waitingForUser(.nextRequest) {
+            speech = nil
+            speechHoldTimer?.cancel()
+            speechHoldTimer = nil
+            takeNextUtterance(utterance)
+            return
+        }
         switch speech {
         case .talking?:
             speech = .ended(utterance)
@@ -825,6 +921,7 @@ public actor AgentLoop {
         }
         let text = heard.text.trimmingCharacters(in: .whitespacesAndNewlines)
         pendingUserText = pendingUserText.map { "\($0)\n\(text)" } ?? text // an unsent task is kept
+        foldIntoTask(text)
         failedTurns = 0
         stalledTurns = 0
         handle(.userMessage(text))
@@ -847,6 +944,281 @@ public actor AgentLoop {
         let w = speechWaiter
         speechWaiter = nil
         w?.resume(returning: utterance)
+    }
+
+    /// Words the user added to the request that runs (talking over the agent, or resuming it by
+    /// voice): the role prompts name them with the request.
+    private func foldIntoTask(_ text: String) {
+        task = task.isEmpty ? text : "\(task)\nThe user added: \(text)"
+    }
+
+    // MARK: - Conversation (`staysOpenAfterDone`)
+
+    /// The reason `ActionExecutor.abortAll` gets when a request ends in a session that stays
+    /// open: held input is let go and Hands stops watching for the user, as at the end of a run.
+    public static let requestDoneReason = "request done"
+
+    /// The user's next request, typed in the app or given by code (`source`). While the loop
+    /// waits for the next request it starts now; while a request runs (or before the run
+    /// starts) it waits its turn and starts right after the `done` before it, in the order
+    /// given. Spoken requests come through `userStartedSpeaking` and `userFinishedSpeaking`
+    /// instead. False, and nothing happens, without `staysOpenAfterDone`, for empty text, and
+    /// once the conversation is over or ending (`endConversation()`).
+    @discardableResult
+    public func submitRequest(_ text: String, source: AnswerSource = .programmatic) async -> Bool {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard settings.staysOpenAfterDone, !t.isEmpty, !conversationOver, !closing else { return false }
+        deliverNextRequest(NextRequest(text: t, source: source, arrivedAt: clock.now()))
+        return true
+    }
+
+    /// Ends the conversation. While the loop waits for the next request, `run` returns `.done`
+    /// with the last request's result now. While a request runs, or before the run starts, no
+    /// request is taken after the ones already given: `run` returns after the last of them,
+    /// with no wait for another. Nothing without `staysOpenAfterDone`.
+    public func endConversation() async {
+        guard settings.staysOpenAfterDone, !conversationOver else { return }
+        if state == .waitingForUser(.nextRequest), queuedRequests.isEmpty {
+            endConversationNow()
+        } else {
+            closing = true
+        }
+    }
+
+    /// Ends the conversation (as `endConversation()` does) if the loop waits for the next
+    /// request now, and says so; false, and nothing changes, in any other state. One step, so
+    /// a request that starts at the same moment is never cut short. The runtime's stop uses it:
+    /// a stop while waiting ends the session as done.
+    public func endIfWaitingForNextRequest() -> Bool {
+        guard state == .waitingForUser(.nextRequest), !conversationOver else { return false }
+        endConversationNow()
+        return true
+    }
+
+    /// Starts the idle limit (`nextRequestIdleMs`) again from zero while the loop waits for the
+    /// next request and the user is not speaking (the app calls it while the pointer rests on
+    /// the result or the command bar is open). Nothing in any other state.
+    public func restartIdleClock() {
+        guard state == .waitingForUser(.nextRequest), speech == nil, nextRequestWaiter != nil else { return }
+        startIdleClock()
+    }
+
+    /// The end words of a session waiting for the next request: a stop command ("stop",
+    /// "cancel"), or the whole utterance "that's all", "that is all" or "all done", in any case
+    /// and with any punctuation. Anything longer or different is a request ("stop the video").
+    public static func endsConversation(_ utterance: Utterance) -> Bool {
+        if utterance.isStopCommand { return true }
+        let kept = utterance.text.lowercased().filter { !$0.isPunctuation && !$0.isSymbol }
+        return endPhrases.contains(kept.split(whereSeparator: \.isWhitespace).joined(separator: " "))
+    }
+
+    /// The end words without case, punctuation or extra spaces.
+    static let endPhrases: Set<String> = ["thats all", "that is all", "all done"]
+
+    /// A `done` was taken in a session that stays open. The request is reported once; the end
+    /// of a run's input handling follows (no prompt or window, user input wins disarmed, held
+    /// input let go), with the model sessions, their history, capture and Hands kept; then the
+    /// loop waits for the next request. Nil once the next request has started (the turns go
+    /// on); else what `run` returns now: the conversation is over.
+    private func finishRequest(summary: String, verified: Bool?) async -> RunOutcome? {
+        lastFinished = (summary, verified)
+        handle(.requestDone)
+        updateContinuation.yield(.requestFinished(summary: summary, verified: verified))
+        earlierRequests.append(Self.oneLine(task))
+        await dependencies.latch?.closePrompt()
+        await releaseEverything(reason: Self.requestDoneReason)
+        clearRequestState()
+        guard let next = await waitForNextRequest() else {
+            endConversationNow()
+            closing = false
+            if state != .idle { handle(.stop) }
+            let last = lastFinished ?? (summary, verified)
+            return .done(summary: last.summary, verified: last.verified)
+        }
+        await beginRequest(next)
+        return nil
+    }
+
+    /// What one request leaves behind that the next one must not inherit: input around a
+    /// prompt, re-plans, refusals, held input, timing marks.
+    private func clearRequestState() {
+        unhandledInterrupt = nil
+        ignoredInterrupt = nil
+        lastAnswerAt = nil
+        handsJudgedTheAnswer = false
+        replanPending = nil
+        heldWhenReplanned = []
+        releasedForWait = []
+        answerHoldUntil = nil
+        windowOpenedAt = nil
+        carriedRecord = nil
+        lastChangedRefusal = nil
+        lastStaleDrop = nil
+        targetPause = nil
+        targetPauseNote = nil
+        heldSafetyVerdict = nil
+        settleSinceRequest = nil
+        lastInputBeforePicture = nil
+    }
+
+    /// The next request: one given earlier at once, else whatever comes first of a request, the
+    /// end of the conversation and the idle limit. Nil when the conversation ends.
+    private func waitForNextRequest() async -> NextRequest? {
+        if conversationOver || stopRequested { return nil }
+        if !queuedRequests.isEmpty { return queuedRequests.removeFirst() }
+        if closing { return nil }
+        updateContinuation.yield(.waitingForNextRequest)
+        if speech == nil { startIdleClock() } else if speechHoldTimer == nil { holdIdleClockForSpeech() }
+        let next = await withTaskCancellationHandler {
+            await withCheckedContinuation { nextRequestWaiter = $0 }
+        } onCancel: {
+            Task { await self.endConversationNow() } // the caller went away: the session ends
+        }
+        cancelIdleClock()
+        return next
+    }
+
+    private func deliverNextRequest(_ r: NextRequest) {
+        if let w = nextRequestWaiter {
+            nextRequestWaiter = nil
+            w.resume(returning: r)
+        } else {
+            queuedRequests.append(r)
+        }
+    }
+
+    /// The conversation ends now: the wait for the next request ends with nothing, and no
+    /// request is taken any more.
+    private func endConversationNow() {
+        conversationOver = true
+        queuedRequests = []
+        cancelIdleClock()
+        speechHoldTimer?.cancel()
+        speechHoldTimer = nil
+        if let w = nextRequestWaiter {
+            nextRequestWaiter = nil
+            w.resume(returning: nil)
+        }
+    }
+
+    /// An utterance that ended while the loop waits for the next request.
+    private func takeNextUtterance(_ u: Utterance) {
+        if Self.endsConversation(u) {
+            endConversationNow()
+            return
+        }
+        let text = u.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else {
+            if nextRequestWaiter != nil { startIdleClock() } // nothing to act on: the limit starts again
+            return
+        }
+        deliverNextRequest(NextRequest(text: text, source: .voice, arrivedAt: clock.now()))
+    }
+
+    /// The next request starts: per-request counters start again, and its first turn carries
+    /// its text, the next-request note and a picture taken after it arrived.
+    private func beginRequest(_ r: NextRequest) async {
+        requestNumber += 1
+        task = r.text
+        turnNumber = 0
+        pendingUserText = r.text
+        pendingReceipts = []
+        pendingNotes = [.nextRequest]
+        stalledTurns = 0
+        failedTurns = 0
+        turnsWithoutCommand = 0
+        doneRejections = 0
+        lastDoneRejection = ""
+        stuckVerdicts = 0
+        stuckFailure = nil
+        doneRejectedSinceInput = false
+        planned = false
+        speechHoldTimer?.cancel()
+        speechHoldTimer = nil
+        updateContinuation.yield(.requestStarted(number: requestNumber, text: r.text, source: r.source))
+        handle(.userMessage(r.text))
+        await waitForPicture(after: r.arrivedAt)
+    }
+
+    /// Before the next request's first turn: a picture taken after the request arrived, never
+    /// the one the model saw last. A settle wait from the newest frame makes live capture take
+    /// a still frame when nothing changes (`CaptureConfiguration.stillRefreshMs`); the first
+    /// frame that qualifies is taken, at most `turnSettleTimeoutMs` later, else the newest.
+    private func waitForPicture(after arrival: MonotonicInstant) async {
+        let frames = dependencies.frames
+        let seen = lastActorFrame
+        func fresh() -> Bool {
+            guard let latest = frames.latest() else { return true } // no frame at all: the turn says so
+            return latest.id != seen && latest.capturedAt >= arrival
+        }
+        if fresh() { return }
+        let limit = max(0, settings.turnSettleTimeoutMs)
+        let base = frames.latest()?.id
+        // Not awaited and never cancelled: it ends at its own timeout.
+        Task { [quiet = settings.settleQuietMs] in _ = await frames.waitForSettle(after: base, minQuietMs: quiet, timeoutMs: limit) }
+        let start = clock.now()
+        while !fresh(), !stopRequested, clock.now().seconds(since: start) * 1000 < Double(limit) {
+            await pause(ms: 20)
+        }
+    }
+
+    private func startIdleClock() {
+        cancelIdleClock()
+        let generation = idleGeneration
+        let ms = max(0, settings.nextRequestIdleMs)
+        idleTimer = Task { [weak self, clock = dependencies.clock] in
+            do { try await clock.agentSleep(ms: ms) } catch { return }
+            await self?.idleLimitPassed(generation)
+        }
+    }
+
+    private func cancelIdleClock() {
+        idleGeneration += 1
+        idleTimer?.cancel()
+        idleTimer = nil
+    }
+
+    private func idleLimitPassed(_ generation: Int) {
+        guard generation == idleGeneration, state == .waitingForUser(.nextRequest), speech == nil else { return }
+        endConversationNow()
+    }
+
+    /// The user started an utterance while the loop waits for the next request: the idle limit
+    /// holds until it ends, as `takeSpeech` waits for one (`maxSpeechWaitMs`, then it counts as
+    /// nothing said).
+    private func holdIdleClockForSpeech() {
+        cancelIdleClock()
+        speechHoldTimer?.cancel()
+        let generation = idleGeneration
+        let ms = max(0, settings.maxSpeechWaitMs)
+        speechHoldTimer = Task { [weak self, clock = dependencies.clock] in
+            do { try await clock.agentSleep(ms: ms) } catch { return }
+            await self?.speechWaitPassed(generation)
+        }
+    }
+
+    private func speechWaitPassed(_ generation: Int) {
+        guard generation == idleGeneration, state == .waitingForUser(.nextRequest), case .talking? = speech else { return }
+        speech = nil
+        speechHoldTimer = nil
+        if nextRequestWaiter != nil { startIdleClock() }
+    }
+
+    /// Context lines for the role prompts: the requests this session finished before the one
+    /// running, the newest few, one short line each. Empty for the first request.
+    private var earlierRequestLines: [String] {
+        earlierRequests.suffix(Self.earlierRequestsShown).map { "Earlier request (finished): \($0)" }
+    }
+
+    /// `earlierRequestLines`, each with its line break, to go before a prompt's "Task:" line.
+    private var earlierRequestPrefix: String { earlierRequestLines.map { "\($0)\n" }.joined() }
+
+    static let earlierRequestsShown = 5
+
+    /// `text` on one line, at most `limit` characters.
+    static func oneLine(_ text: String, limit: Int = 160) -> String {
+        let line = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return line.count > limit ? String(line.prefix(limit - 3)) + "..." : line
     }
 
     // MARK: - Speculative planning
@@ -970,6 +1342,7 @@ public actor AgentLoop {
         stopRequested = true
         resolveWait(.stop)
         resolveSpeech(nil)
+        if nextRequestWaiter != nil { endConversationNow() } // waiting for the next request: the session ends as done
         wakeInterruptWaiters()
         let waiters = stopWaiters.values
         stopWaiters = [:]
@@ -1021,6 +1394,10 @@ public actor AgentLoop {
         case .paused(.error), .paused(.targetChanged): await releaseEverything(reason: "run paused")
         case .done, .paused(.userInterrupt): if !heldInput.isEmpty { await releaseEverything(reason: "run ended") }
         case .stopped, .blockedByReadiness: break
+        }
+        if case .paused = outcome {} else {
+            endConversationNow() // the run is over: a request given now is not taken
+            closing = false
         }
         return outcome
     }
@@ -1124,9 +1501,14 @@ public actor AgentLoop {
                     }
                 }
                 if verdict.accepted {
-                    handle(.turnDrained(done: true))
                     // Not confirmed: the person reads the watcher's last reason with the summary.
                     let shown = verdict.verified == false ? CheckWording.doneNotConfirmed(summary: summary, reason: lastDoneRejection) : summary
+                    if settings.staysOpenAfterDone {
+                        // The session stays open: the next request, or the end of the conversation.
+                        if let ended = await finishRequest(summary: shown, verified: verdict.verified) { return ended }
+                        continue
+                    }
+                    handle(.turnDrained(done: true))
                     return .done(summary: shown, verified: verdict.verified)
                 }
                 pendingNotes.append(.text(verdict.note))
@@ -1272,7 +1654,8 @@ public actor AgentLoop {
                           sendToFirstTokenMs: ms(m.sentAt, m.firstTokenAt),
                           firstTokenToFirstCommandMs: m.firstCommandAt.flatMap { ms(m.firstTokenAt ?? $0, $0) },
                           turnTotalMs: ms(start, end) ?? 0, commands: m.commands, end: Self.endWord(r), pictureLongSide: m.pictureLongSide,
-                          requestsSent: m.requestsSent, elements: m.elementNumbers, lastInputToFrameMs: m.lastInputToFrameMs)
+                          requestsSent: m.requestsSent, elements: m.elementNumbers, lastInputToFrameMs: m.lastInputToFrameMs,
+                          request: settings.staysOpenAfterDone ? requestNumber : nil)
     }
 
     /// How a turn ended, in the timing log's one word.
@@ -1394,6 +1777,7 @@ public actor AgentLoop {
         pendingUserText = nil
         pendingReceipts = []
         pendingNotes = []
+        lastActorFrame = sent.info.id
 
         let (items, itemSink) = AsyncStream<TurnItem>.makeStream()
         let state = TurnState(number: number, sentFrame: sent.frame, items: itemSink)
@@ -3318,8 +3702,8 @@ public actor AgentLoop {
     /// Asks the safety role about a command the local policy flagged, with the turn's `frame`.
     /// The model may escalate to a block; it may only approve on its own when settings allow it.
     private func reviewWithSafetyModel(_ c: ParsedCommand, context: ActionContext, reason: String, frame: SentFrame) async -> SafetyVerdict {
-        var lines = ["The user's task: \(task)",
-                     "The assistant wants to run: \(AuditRecord.redactedLine(c.command))"]
+        var lines = earlierRequestLines + ["The user's task: \(task)",
+                                           "The assistant wants to run: \(AuditRecord.redactedLine(c.command))"]
         if let title = context.targetAXTitle { lines.append("Target: \"\(title)\" (\(context.targetAXRole ?? "unknown role")) in \(context.frontmostBundleID ?? "unknown app")") }
         lines.append("A local rule flagged it: \(reason)")
         lines.append("Reply ALLOW, CONFIRM or BLOCK on the first line, then one short reason.")
@@ -3415,7 +3799,7 @@ public actor AgentLoop {
             updateContinuation.yield(.activity(nil))
         }
         guard let frame = await encodeLatest(for: caps(.watcher)) else { return unchecked }
-        let q = """
+        let q = earlierRequestPrefix + """
         Task: \(task)
         The assistant says the task is done: \(summary.isEmpty ? "(no summary)" : summary)
         Look at the screen. Is the task complete? Reply YES or NO on the first line, then one short reason.
@@ -3464,7 +3848,7 @@ public actor AgentLoop {
         var reply: RoleReply?
         await during(.recovering) {
             guard let frame = await encodeLatest(for: caps(.watcher)) else { return }
-            let q = """
+            let q = earlierRequestPrefix + """
             Task: \(task)
             The screen has not changed for \(settings.stallTurns) turns. Recent receipts: \(pendingReceipts.map(\.description).joined(separator: ", "))
             Is the assistant making progress? Reply PROGRESSING, STUCK or BLOCKED on the first line, then one short reason.
@@ -3499,14 +3883,15 @@ public actor AgentLoop {
 
     private func plan(reason: String?) async {
         guard let frame = await encodeLatest(for: caps(.planner)) else { return }
-        let q = Self.planQuestion(task: task, reason: reason, receipts: pendingReceipts)
+        let q = Self.planQuestion(task: task, reason: reason, receipts: pendingReceipts, earlier: earlierRequestLines)
         guard let text = await callRole(.planner, TurnInput(userText: q, frames: [frame.frame])), !text.isEmpty else { return }
         usePlan(text.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    /// The planner's question. A speculative plan asks exactly this for the draft.
-    static func planQuestion(task: String, reason: String?, receipts: [Receipt]) -> String {
-        var q = "Task: \(task)"
+    /// The planner's question. A speculative plan asks exactly this for the draft. `earlier`:
+    /// context lines for the requests this session finished before (`earlierRequestLines`).
+    static func planQuestion(task: String, reason: String?, receipts: [Receipt], earlier: [String] = []) -> String {
+        var q = earlier.map { "\($0)\n" }.joined() + "Task: \(task)"
         if let reason { q += "\n\(reason) Recent receipts: \(receipts.map(\.description).joined(separator: ", "))" }
         return q + "\nWrite the plan."
     }
@@ -3570,6 +3955,12 @@ public actor AgentLoop {
         lastInterruptKind = i.kind
         interruptCount += 1
         defer { wakeInterruptWaiters() }
+        if state == .waitingForUser(.nextRequest) {
+            // The user's own mouse and keyboard do nothing to a session waiting for the next
+            // request (it posts nothing); a double Escape ends it.
+            if i.kind == .doubleEscape { endConversationNow() }
+            return
+        }
         if i.kind == .mouse || i.kind == .keyboard, state.isActive, let judged = judgedUntil, i.at <= judged,
            let latch = dependencies.latch, await !latch.isLatched() {
             // Hands' arbiter judged that input when the answer came (or a re-plan opened its

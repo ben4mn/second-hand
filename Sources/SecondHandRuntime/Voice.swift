@@ -26,8 +26,20 @@ public enum VoiceMode: Hashable, Sendable {
     case idle
     /// A task runs and the agent loop is in this state.
     case running(AgentState)
+    /// A session that stays open after `done` (`AgentSettings.staysOpenAfterDone`) runs, with
+    /// the agent loop in this state. Routed as `running`, except while it waits for the next
+    /// request (`UserWait.nextRequest`) and after the user took over (see `VoiceRouting`).
+    case conversation(AgentState)
     /// The session ended; voice forgets it.
     case over
+
+    /// The agent loop's state while a session runs (`running` or `conversation`); nil otherwise.
+    public var agentState: AgentState? {
+        switch self {
+        case .running(let s), .conversation(let s): s
+        case .idle, .over: nil
+        }
+    }
 }
 
 /// One thing to do about a voice event.
@@ -48,6 +60,15 @@ public enum VoiceAction: Hashable, Sendable {
     case pushAudio
     /// "Stop" or "cancel" with no task: forget the draft.
     case cancelDraft
+    /// The user started talking while the session waits for the next request: not a
+    /// barge-in; the idle limit holds until the utterance ends.
+    case listenForRequest
+    /// A stop command or the end words while the session waits for the next request: the
+    /// conversation ends, as done.
+    case endConversation
+    /// The user spoke after taking over (paused) in a session that stays open: resume with
+    /// these words as the user's new instruction.
+    case resumeWith(String)
 }
 
 /// The routing rules, as a pure function.
@@ -60,7 +81,18 @@ public enum VoiceRouting {
     ///   stops the task in any state.
     /// - A live model session that takes audio hears the microphone itself: raw audio
     ///   goes to it and transcripts are captions only, apart from the local stop command.
+    /// - A session that stays open after `done` (`conversation`), waiting for the next
+    ///   request: speech start holds the idle limit (no barge-in); the end of an utterance
+    ///   goes to the loop, which takes text as the next request and nothing as nothing said
+    ///   (its idle limit starts again); a stop command or the end words ("that's all", "that
+    ///   is all", "all done") end the conversation. This also holds for a live audio session,
+    ///   which is not in a turn then. Paused after the user took over: an utterance with words
+    ///   resumes the run with them. Otherwise as `running`. Voice never approves a
+    ///   confirmation.
     public static func actions(for event: VoiceEvent, mode: VoiceMode, liveAudio: Bool, options: VoiceOptions) -> [VoiceAction] {
+        if case .conversation(let s) = mode {
+            return conversationActions(for: event, state: s, liveAudio: liveAudio, options: options)
+        }
         switch (event, mode) {
         case (.audio, .running):
             return liveAudio ? [.pushAudio] : []
@@ -80,11 +112,28 @@ public enum VoiceRouting {
                 return [.finishSpeech(u)]
             case .waitingForUser(.question):
                 return u.isEmpty ? [] : [.answer(u.text.trimmingCharacters(in: .whitespacesAndNewlines))]
-            case .waitingForUser(.confirmation), .paused, .idle:
+            case .waitingForUser(.confirmation), .waitingForUser(.nextRequest), .paused, .idle:
                 return []
             }
         default:
             return []
+        }
+    }
+
+    /// The rules for a session that stays open after `done` (`VoiceMode.conversation`).
+    static func conversationActions(for event: VoiceEvent, state: AgentState, liveAudio: Bool, options: VoiceOptions) -> [VoiceAction] {
+        switch (event, state) {
+        case (.speechStarted, .waitingForUser(.nextRequest)):
+            return [.listenForRequest]
+        case (.stableDraft, .waitingForUser(.nextRequest)):
+            return []
+        case (.utteranceEnded(let u), .waitingForUser(.nextRequest)):
+            return AgentLoop.endsConversation(u) ? [.endConversation] : [.finishSpeech(u)]
+        case (.utteranceEnded(let u), .paused(.userInterrupt(.mouse))), (.utteranceEnded(let u), .paused(.userInterrupt(.keyboard))):
+            if u.isStopCommand { return [.stopTask] }
+            return u.isEmpty || liveAudio ? [] : [.resumeWith(u.text.trimmingCharacters(in: .whitespacesAndNewlines))]
+        default:
+            return actions(for: event, mode: .running(state), liveAudio: liveAudio, options: options)
         }
     }
 }
@@ -115,6 +164,18 @@ public protocol VoiceTarget: AnyObject, Sendable {
     func discard() async
     /// Shows a voice event in the session's events (the HUD).
     func noteVoice(_ event: VoiceEvent) async
+    /// Ends a conversation that waits for the next request (`VoiceAction.endConversation`).
+    func endConversation() async
+    /// Resumes a run paused after the user took over, with the user's words as the new
+    /// instruction (`VoiceAction.resumeWith`).
+    func resume(withSpeech text: String) async
+}
+
+extension VoiceTarget {
+    /// A target without conversations: the end words stop it, as "stop" does.
+    public func endConversation() async { await stop() }
+    /// A target without conversations: nothing resumes by voice.
+    public func resume(withSpeech text: String) async {}
 }
 
 /// What the app does for voice when no task runs.
@@ -221,9 +282,9 @@ public actor VoiceController {
                 live = await t.takesLiveAudio()
             }
         }
-        if case .running = mode, !event.isAudio { await target?.noteVoice(event) }
+        if mode.agentState != nil, !event.isAudio { await target?.noteVoice(event) }
         if case .speechStarted = event {
-            if case .running(.waitingForUser(.question)) = mode {
+            if case .waitingForUser(.question)? = mode.agentState {
                 questionAtSpeechStart = await target?.pendingQuestionID()
             } else {
                 questionAtSpeechStart = nil
@@ -239,8 +300,12 @@ public actor VoiceController {
         switch action {
         case .pushAudio:
             if case .audio(let chunk) = event { await target?.pushAudio(chunk) }
-        case .bargeIn:
+        case .bargeIn, .listenForRequest:
             await target?.userStartedSpeaking()
+        case .endConversation:
+            await target?.endConversation()
+        case .resumeWith(let text):
+            await target?.resume(withSpeech: text)
         case .finishSpeech(let u):
             await target?.userFinishedSpeaking(u)
         case .answer(let text):

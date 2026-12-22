@@ -32,6 +32,9 @@ public struct LiveConfiguration: Sendable {
     /// The actor's prompt tells the model `done` may follow keys and clicks on listed elements
     /// in the same reply. Set it with `AgentSettings.doneUnseen`, which makes the loop take it.
     public var doneUnseen = false
+    /// The actor's prompt tells the model the session stays open after `done` for the user's
+    /// next request. Set it with `AgentSettings.staysOpenAfterDone`, which makes the loop do it.
+    public var staysOpenAfterDone = false
 
     /// The capture settings of the live app and the CLI. The ring keeps every frame's luma
     /// thumbnail (about 10 KB) for 30 s at the stream's full rate (60 a second): the frame a
@@ -125,7 +128,7 @@ public struct LiveEnvironment: SessionEnvironment {
         let cfg = configuration
         let factory = cfg.sessionFactory
         try Self.checkKeys(setup, factory: factory, advice: cfg.missingKeyAdvice)
-        let sessions = try Self.roleSessions(for: setup, factory: factory, doneUnseen: cfg.doneUnseen)
+        let sessions = try Self.roleSessions(for: setup, factory: factory, doneUnseen: cfg.doneUnseen, staysOpen: cfg.staysOpenAfterDone)
 
         let policy = cfg.safetyPolicy
         let gate = ExecutionGate(policy: policy)
@@ -194,15 +197,17 @@ public struct LiveEnvironment: SessionEnvironment {
 
     /// One session per role: actor, watcher and safety always (classifier calls never
     /// share the actor's history); the planner only when the setup names one. `doneUnseen`: the
-    /// actor's prompt has that `done` rule (`AgentPrompts.system`).
-    public static func roleSessions(for setup: ModelSetup, factory: ProviderSessionFactory, doneUnseen: Bool = false) throws -> [ModelRole: RoleSession] {
+    /// actor's prompt has that `done` rule; `staysOpen`: it says the session stays open after
+    /// `done` (`AgentPrompts.system`).
+    public static func roleSessions(for setup: ModelSetup, factory: ProviderSessionFactory, doneUnseen: Bool = false,
+                                    staysOpen: Bool = false) throws -> [ModelRole: RoleSession] {
         var out: [ModelRole: RoleSession] = [:]
         for role in ModelRole.allCases {
             if role == .planner, setup.planner == nil { continue }
             let choice = setup.choice(for: role)
             let session = try factory.makeSession(for: choice)
             let prompt = try AgentPrompts.system(for: role, coordinateSpace: factory.capabilities(for: choice).preferredCoordinates,
-                                                 doneUnseen: doneUnseen)
+                                                 doneUnseen: doneUnseen, staysOpen: staysOpen)
             out[role] = RoleSession(session: session, config: factory.config(for: choice, role: role, systemPrompt: prompt))
         }
         return out

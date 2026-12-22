@@ -53,14 +53,16 @@ public struct CLIRunner: Sendable {
 
     /// The real components for `args` (keys from the environment, then the Keychain).
     /// `setup`: the `--setup` value, whose preset may carry its own server address.
-    /// `doneUnseen`: the actor's prompt has that `done` rule (`--done-unseen`).
+    /// `doneUnseen`: the actor's prompt has that `done` rule (`--done-unseen`). `staysOpen`: it
+    /// says the session stays open after `done` (`--then`).
     public func liveConfiguration(baseURL: String?, audit: String?, showOverlay: Bool, setup: String? = nil,
-                                  doneUnseen: Bool = false) -> LiveConfiguration {
+                                  doneUnseen: Bool = false, staysOpen: Bool = false) -> LiveConfiguration {
         var c = LiveConfiguration(catalog: catalog, keys: keys(baseURL: baseURL),
                                   compatibleBaseURL: try? compatibleServer(flag: baseURL, setup: setup).get().url, auditLocation: audit.map(Self.fileURL),
                                   showOverlay: showOverlay)
         c.missingKeyAdvice = .cli
         c.doneUnseen = doneUnseen
+        c.staysOpenAfterDone = staysOpen
         return c
     }
 
@@ -133,6 +135,7 @@ public struct CLIRunner: Sendable {
         }
         s.elementList = args.elementList
         s.doneUnseen = args.doneUnseen
+        s.staysOpenAfterDone = !args.then.isEmpty
         return s
     }
 
@@ -228,13 +231,18 @@ public struct CLIRunner: Sendable {
             }
         }
         let timeout = args.timeoutSeconds.map { Duration.milliseconds(Int64($0 * 1000)) }
+        // `--then`: the next requests wait in order, and the session ends after the last one's
+        // `done` (no wait for another).
+        for next in args.then { await session.submitRequest(next, source: .programmatic) }
+        if !args.then.isEmpty { await session.endConversation() }
         let outcome = await session.run(task: args.task, runAnyway: args.runAnyway, timeout: timeout)
         await follower.value
 
         if let path = args.latencyJSON, let latency = await session.latency {
-            let meta = ["task": args.task, "setup": resolved.name, "actor": resolved.setup.actor.description,
+            var meta = ["task": args.task, "setup": resolved.name, "actor": resolved.setup.actor.description,
                         "mode": args.classic ? "classic" : "streaming", "outcome": outcome.summary,
                         "exitCode": String(outcome.exitCode)]
+            if !args.then.isEmpty { meta["then"] = args.then.joined(separator: "\n") } // recorded as the task is
             do {
                 let url = Self.fileURL(path)
                 try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -271,6 +279,8 @@ public struct CLIRunner: Sendable {
             }
         case .preparing: return "preparing capture, input and models"
         case .started(let t): return "task: \(t)"
+        case .requestStarted(let n, let t, _): return "request \(n): \(t)"
+        case .requestFinished(let s, let v): return "result: \(SessionOutcome.done(summary: s, verified: v).summary)"
         case .turnStarted(let n): return "turn \(n)"
         case .command(let c): return c.sourceLine.isEmpty ? nil : "  > \(c.sourceLine)" // streamed type fragments have no line
         case .receipt(let r): return r.outcome == .ok ? nil : "  < \(r.modelText)"
@@ -284,7 +294,7 @@ public struct CLIRunner: Sendable {
         case .warning(let w): return "warning: \(w)"
         case .paused(let p): return "paused: \(p)"
         case .teardown(let issues): return issues.isEmpty ? "teardown ok" : "teardown issues: \(issues.joined(separator: "; "))"
-        case .state, .thought, .latency, .prompt, .promptRequest, .resumed, .finished, .voice: return nil
+        case .state, .thought, .latency, .prompt, .promptRequest, .resumed, .finished, .voice, .waitingForNextRequest: return nil
         }
     }
 

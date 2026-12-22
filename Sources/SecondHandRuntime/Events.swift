@@ -133,6 +133,15 @@ public enum SessionEvent: Hashable, Sendable {
     case latency([StageSummary])
     /// Teardown finished. `issues` lists components that threw while shutting down.
     case teardown(issues: [String])
+    /// In a session that stays open after `done` (`AgentSettings.staysOpenAfterDone`): a
+    /// request ended in `done` (the payload of `SessionOutcome.done`). The session goes on.
+    case requestFinished(summary: String, verified: Bool?)
+    /// The session waits for the user's next request (`UserWait.nextRequest`): `submitRequest`,
+    /// speech, `endConversation`, or the idle limit ends the wait.
+    case waitingForNextRequest
+    /// The next request started: its number in the session (2, 3, ...), its text (as
+    /// `.started(task:)` carries the first) and how it was given.
+    case requestStarted(number: Int, text: String, source: AnswerSource)
     case finished(SessionOutcome)
 }
 
@@ -163,6 +172,9 @@ extension SessionEvent {
         case .voice: "voice"
         case .latency: "latency"
         case .teardown: "teardown"
+        case .requestFinished: "requestFinished"
+        case .waitingForNextRequest: "waitingForNextRequest"
+        case .requestStarted: "requestStarted"
         case .finished: "finished"
         }
     }

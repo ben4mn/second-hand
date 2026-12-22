@@ -37,6 +37,13 @@ public struct SessionOptions: Sendable {
 ///
 /// One `Session` per task. Follow it on `events` (single consumer); `.finished` is
 /// always last and the stream ends after it.
+///
+/// With `AgentSettings.staysOpenAfterDone` (in `SessionOptions.agent`) one use is one
+/// conversation: after each `done` the session reports the request (`.requestFinished`)
+/// and waits for the next one (`.waitingForNextRequest`; give it with `submitRequest`, or by
+/// voice), with the same model sessions and capture. `run` returns once, at the end of the
+/// conversation (`endConversation`, `stop` while waiting, a double Escape, the end words or
+/// the idle limit), as `.done` with the last request's result; teardown runs once, then.
 public actor Session {
     public nonisolated let events: AsyncStream<SessionEvent>
     private nonisolated let continuation: AsyncStream<SessionEvent>.Continuation
@@ -71,7 +78,15 @@ public actor Session {
     private var stopCause: StopCause?
     private var pauseRequested = false
     private var pauseWait: CheckedContinuation<PauseDecision, Never>?
-    private enum PauseDecision { case resume(String?), stop }
+    /// Resume: the note for the model, and the user's own words (spoken) for its next turn.
+    private enum PauseDecision { case resume(String?, userText: String?), stop }
+    /// The timeout `run` was given, applied to each request in turn, and its timer.
+    private var requestTimeout: Duration?
+    private var requestTimer: Task<Void, Never>?
+    /// Requests and an end of the conversation given before the loop existed: handed to it
+    /// when it is built.
+    private var earlyRequests: [(text: String, source: AnswerSource)] = []
+    private var endRequestedEarly = false
 
     /// Latency of the run (empty until the loop exists).
     public private(set) var latency: AgentLatency?
@@ -97,21 +112,19 @@ public actor Session {
     // MARK: - Running
 
     /// Runs `task` to the end. `runAnyway` overrides a grade F block. `timeout` stops the
-    /// run and reports `.timedOut`. After `warmUp` it uses the components built then.
+    /// run and reports `.timedOut`. After `warmUp` it uses the components built then. In a
+    /// session that stays open after `done`, it runs the whole conversation, and `timeout`
+    /// applies to each request: it starts again with each one and does not run while the
+    /// session waits for the next.
     public func run(task: String, runAnyway: Bool = false, timeout: Duration? = nil) async -> SessionOutcome {
         guard !used else { return .failed("A session runs one task; create a new one") }
         used = true
         let requested = MonotonicInstant.now()
         requestedAt = requested
 
-        var timer: Task<Void, Never>?
-        if let timeout {
-            timer = Task { [weak self] in
-                try? await Task.sleep(for: timeout)
-                if !Task.isCancelled { await self?.stop(cause: .timeout) }
-            }
-        }
-        defer { timer?.cancel() }
+        requestTimeout = timeout
+        startRequestTimer()
+        defer { stopRequestTimer() }
 
         switch await warmTask(runAnyway: runAnyway).value {
         case .blocked(let reason):
@@ -226,10 +239,34 @@ public actor Session {
                                      launcher: (c.context as? any AppLauncher).map { ObservingLauncher(inner: $0, emit: emit) },
                                      elements: c.elements)
         let loop = AgentLoop(dependencies: deps, settings: options.agent)
+        // Requests and an end given while the session was being built, in order; the loop is
+        // published only once none is left, so a later one goes straight to it.
+        while !earlyRequests.isEmpty {
+            let r = earlyRequests.removeFirst()
+            await loop.submitRequest(r.text, source: r.source)
+        }
+        if endRequestedEarly { await loop.endConversation() }
         self.loop = loop
         latency = loop.latency
         startForwarding(loop)
         return .ready
+    }
+
+    /// True when one use of this session is a conversation (`AgentSettings.staysOpenAfterDone`).
+    public nonisolated var staysOpen: Bool { options.agent.staysOpenAfterDone }
+
+    private func startRequestTimer() {
+        requestTimer?.cancel()
+        guard let timeout = requestTimeout else { return }
+        requestTimer = Task { [weak self] in
+            try? await Task.sleep(for: timeout)
+            if !Task.isCancelled { await self?.stop(cause: .timeout) }
+        }
+    }
+
+    private func stopRequestTimer() {
+        requestTimer?.cancel()
+        requestTimer = nil
     }
 
     private func runLoop(task: String, runAnyway: Bool) async -> SessionOutcome {
@@ -277,11 +314,11 @@ public actor Session {
                 switch decision {
                 case .stop:
                     return .stopped
-                case .resume(let note):
+                case .resume(let note, let userText):
                     if let stopped = stoppedOutcome() { return stopped }
                     await hands.clearPause()
                     emit(.resumed)
-                    result = await loop.resume(note: note ?? Self.resumeNote(info))
+                    result = await loop.resume(note: note ?? Self.resumeNote(info), userText: userText)
                 }
             }
         }
@@ -355,6 +392,16 @@ public actor Session {
     }
 
     private func stop(cause: StopCause) async {
+        if staysOpen, let loop {
+            switch cause {
+            case .user:
+                // Waiting for the next request: the conversation ends, as done.
+                if await loop.endIfWaitingForNextRequest() { return }
+            case .timeout:
+                // The request it timed has ended in `done`; the wait for the next is not timed.
+                if await loop.state == .waitingForUser(.nextRequest) { return }
+            }
+        }
         if stopCause == nil { stopCause = cause }
         if let w = pauseWait {
             pauseWait = nil
@@ -392,7 +439,55 @@ public actor Session {
     public func resume(note: String? = nil) {
         guard let w = pauseWait else { return }
         pauseWait = nil
-        w.resume(returning: .resume(note))
+        w.resume(returning: .resume(note, userText: nil))
+    }
+
+    // MARK: - Conversation
+
+    /// The user's next request in a session that stays open after `done`, typed in the app
+    /// (`.userInterface`) or given by code (`.programmatic`). While the session waits for the
+    /// next request it starts now; while a request runs (or before `run`) it waits its turn and
+    /// starts right after the `done` before it, in order. False, and nothing happens, without
+    /// the option, for empty text, and once the conversation is over or ending.
+    @discardableResult
+    public func submitRequest(_ text: String, source: AnswerSource = .userInterface) async -> Bool {
+        guard staysOpen, outcome == nil, !teardownDone else { return false }
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return false }
+        guard let loop else {
+            guard !endRequestedEarly else { return false }
+            earlyRequests.append((t, source))
+            return true
+        }
+        return await loop.submitRequest(t, source: source)
+    }
+
+    /// Ends the conversation: while the session waits for the next request, `run` returns
+    /// `.done` with the last request's result now; while a request runs (or before `run`), the
+    /// session ends after the requests already given, without waiting for another.
+    public func endConversation() async {
+        guard staysOpen, outcome == nil else { return }
+        guard let loop else {
+            endRequestedEarly = true
+            return
+        }
+        await loop.endConversation()
+    }
+
+    /// Starts the wait for the next request (`AgentSettings.nextRequestIdleMs`) again from
+    /// zero: the app calls it while the pointer rests on the result or its command bar is open.
+    public func restartIdleClock() async {
+        await loop?.restartIdleClock()
+    }
+
+    /// In a session that stays open: resumes a run paused after the user took over, with the
+    /// user's spoken words as the next turn's user text. Nothing when not paused that way.
+    public func resume(withSpeech text: String) async {
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard staysOpen, !words.isEmpty, let loop, case .paused(.userInterrupt(let kind)) = await loop.state,
+              kind == .mouse || kind == .keyboard, let w = pauseWait else { return }
+        pauseWait = nil
+        w.resume(returning: .resume(nil, userText: words))
     }
 
     /// Approves or declines the confirmation `id` (from `.promptRequest`). Ignored unless
@@ -524,7 +619,7 @@ public actor Session {
                 if s == .idle { await self?.loopStoppedWhilePaused() }
             }
         })
-        forwarders.append(Task {
+        forwarders.append(Task { [weak self] in
             for await u in loop.updates {
                 switch u {
                 case .turnStarted(let n): emit(.turnStarted(n))
@@ -544,6 +639,13 @@ public actor Session {
                 case .turnFinished: emit(.latency(latency.recorder.summaries()))
                 case .noCommand(let r): emit(.noCommand(r))
                 case .parseIssue(let i): emit(.parseIssue(i))
+                case .requestFinished(let summary, let verified):
+                    await self?.stopRequestTimer()
+                    emit(.requestFinished(summary: summary, verified: verified))
+                case .waitingForNextRequest: emit(.waitingForNextRequest)
+                case .requestStarted(let n, let text, let source):
+                    await self?.startRequestTimer()
+                    emit(.requestStarted(number: n, text: text, source: source))
                 }
             }
         })
@@ -600,7 +702,8 @@ extension Session: VoiceTarget {
     public func voiceMode() async -> VoiceMode {
         if outcome != nil || teardownDone { return .over }
         guard used else { return .idle }
-        return .running(await loop?.state ?? .idle)
+        let state = await loop?.state ?? .idle
+        return staysOpen ? .conversation(state) : .running(state)
     }
 
     public func takesLiveAudio() async -> Bool { liveAudioSession() != nil }

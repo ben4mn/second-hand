@@ -309,7 +309,7 @@ func aLiveAudioActorGetsTheMicrophoneAndNoTranscript() async throws {
     await source.emit(.audio(chunk))
     await source.say("open mail instead")
     #expect(await eventually { await env.actor.pushedAudio == [chunk] })
-    #expect(await outcome == .done(summary: "heard", verified: true))
+    #expect(await outcome == .done(summary: "heard", verified: nil))
     #expect(await env.actor.sentInputs.allSatisfy { $0.userText != "open mail instead" }, "the transcript is not sent as text")
     #expect(await !rec.events.contains(.state(.waitingForUser(.speech))), "no local barge-in")
     await c.close()

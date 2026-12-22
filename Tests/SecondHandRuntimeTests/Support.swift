@@ -165,7 +165,7 @@ final class FakeEnvironment: SessionEnvironment, @unchecked Sendable {
                                                                            apiKey: APIKeyReference(keychainAccount: "test"), role: role))
         }
         if sessions[.watcher] == nil, overrides[.watcher] == nil {
-            // A `done` after input in the same turn is always checked: by default the watcher agrees.
+            // With `verifyDone`, a `done` after input in the same turn is always checked: by default the watcher agrees.
             sessions[.watcher] = RoleSession(session: defaultWatcher, config: SessionConfig(systemPrompt: "watcher", modelID: "m",
                                                                                            apiKey: APIKeyReference(keychainAccount: "test"), role: .watcher))
         }

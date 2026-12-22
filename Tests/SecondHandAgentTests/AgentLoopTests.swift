@@ -43,7 +43,7 @@ struct AgentLoopTests {
     func firstCommandRunsWhileTheModelIsStillStreaming() async throws {
         let rig = Rig(turns: [VM.turn(["Opening the menu.", "frame 1", "click 100,100", "say \"clicked\"", "key cmd+s", "wait-change", "done \"saved\""])])
         let outcome = await rig.loop.run(task: "save")
-        #expect(outcome == .done(summary: "saved", verified: true))
+        #expect(outcome == .done(summary: "saved", verified: nil))
         let records = await rig.hands.records
         #expect(cmds(records) == [.click(at: ActionPoint(100, 100), button: .left, count: 1), .key([KeyChord(.cmd, .character("s"))])])
         let finished = try #require(await rig.actor.finishedAt.first)
@@ -119,7 +119,7 @@ struct AgentLoopTests {
     func ownInputDoesNotMakeChainedCommandsStale() async throws {
         let rig = Rig(turns: [VM.turn(["click 100,100", "type \"Ada\"", "click 100,140", "type \"ada@example.com\"", "done \"filled\""])])
         let outcome = await rig.loop.run(task: "fill the form")
-        #expect(outcome == .done(summary: "filled", verified: true))
+        #expect(outcome == .done(summary: "filled", verified: nil))
         let ran = cmds(await rig.hands.records).filter { if case .click = $0 { true } else { false } }
         #expect(ran == [.click(at: ActionPoint(100, 100), button: .left, count: 1), .click(at: ActionPoint(100, 140), button: .left, count: 1)])
         #expect(rig.screen.reactions >= 2, "the screen did react to the first click and the typing")
@@ -406,12 +406,23 @@ struct AgentLoopTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
-    func theDoneCheckRunsByDefaultEvenWithoutInput() async throws {
-        #expect(AgentSettings().verifyDone && !AgentSettings().verifyDoneOnlyWhenUnseen)
+    func theDoneCheckRunsWhenTurnedOnEvenWithoutInput() async throws {
         var s = AgentSettings.testing
         s.verifyDone = true
         let rig = Rig(turns: [VM.turn(["done \"open\""])], roles: [.watcher: [VM.reply("YES\nopen")]], settings: s)
         #expect(await rig.loop.run(task: "x") == .done(summary: "open", verified: true))
+    }
+
+    /// Change 2: by default `done` is taken at once. No watcher call, not even for a `done`
+    /// written in the same turn as input.
+    @Test(.timeLimit(.minutes(1)))
+    func doneIsTakenAtOnceByDefaultEvenAfterInput() async throws {
+        #expect(!AgentSettings().verifyDone && !AgentSettings().verifyDoneOnlyWhenUnseen)
+        let rig = Rig(turns: [VM.turn(["click 10,10", "type \"milk\"", "done \"wrote milk\""])], roles: [.watcher: [VM.reply("NO\nnot there")]],
+                      settings: { var s = AgentSettings(); s.promptMinVisibleMs = 0; return s }())
+        #expect(await rig.loop.run(task: "write milk") == .done(summary: "wrote milk", verified: nil))
+        #expect(await rig.role(.watcher)?.sent.isEmpty == true, "no watcher call")
+        #expect(await rig.actor.sent.count == 1, "and no extra actor turn")
     }
 
     /// A slow local watcher timed out and an unfinished task was reported as plainly done.
@@ -602,11 +613,11 @@ struct AgentLoopTests {
         let outcome = await whileRunning(rig) { loop in
             let reason = await waitForConfirmation(loop)
             #expect(reason?.contains("send something") == true)
-            #expect(reason?.contains("sends an email") == true)
+            // The prompt opens before the safety model answers: it shows the local rule's reason.
             #expect(await rig.hands.records.isEmpty, "nothing runs before the user approves")
             await loop.confirmPending(true)
         }
-        #expect(outcome == .done(summary: "sent", verified: true))
+        #expect(outcome == .done(summary: "sent", verified: nil))
         #expect(await rig.hands.records.count == 1)
         let audit = await rig.audit.records
         #expect(audit.first { $0.command == "click 100,100" }?.verdict == "confirm")
@@ -622,7 +633,7 @@ struct AgentLoopTests {
             #expect(lookups.value == 2, "the review, and the keyboard focus when the prompt was raised")
             await loop.confirmPending(true)
         }
-        #expect(outcome == .done(summary: "sent", verified: true))
+        #expect(outcome == .done(summary: "sent", verified: nil))
         #expect(lookups.value == 3, "looked up again at the last moment: Hands' last check must not get a lookup from before the wait")
     }
 
@@ -666,7 +677,7 @@ struct AgentLoopTests {
         s.safetyModelMayAutoApprove = true
         let rig = Rig(turns: [VM.turn(["click 100,100", "done \"sent\""])], roles: [.safety: [VM.reply("ALLOW\nthe user asked to send")]],
                       settings: s, context: sendButton)
-        #expect(await rig.loop.run(task: "send the email") == .done(summary: "sent", verified: true))
+        #expect(await rig.loop.run(task: "send the email") == .done(summary: "sent", verified: nil))
         #expect(await rig.hands.records.count == 1)
     }
 
@@ -687,7 +698,7 @@ struct AgentLoopTests {
             #expect(await waitForConfirmation(loop) == "Delete 3 files?")
             await loop.confirmPending(true)
         }
-        #expect(outcome == .done(summary: "deleted", verified: true))
+        #expect(outcome == .done(summary: "deleted", verified: nil))
         #expect(await rig.hands.records.count == 1)
     }
 
@@ -709,7 +720,7 @@ struct AgentLoopTests {
             #expect(await waitForConfirmation(loop) == "The text looks like a password or key")
             await loop.confirmPending(true)
         }
-        #expect(outcome == .done(summary: "typed", verified: true))
+        #expect(outcome == .done(summary: "typed", verified: nil))
         let typed = await rig.hands.records.compactMap { r -> String? in if case .typeDelta(let t) = r.command.command { t } else { nil } }
         #expect(typed.joined() == "token: abc123")
     }
@@ -725,7 +736,7 @@ struct AgentLoopTests {
             #expect(await rig.hands.abortReasons == ["waiting for the user"], "nothing stays pressed while the user answers")
             await loop.confirmPending(true, source: .userInterface)
         }
-        #expect(outcome == .done(summary: "sent", verified: true))
+        #expect(outcome == .done(summary: "sent", verified: nil))
         let shift = Command.hold(.key(.named(.shift)))
         #expect(cmds(await rig.hands.records) == [shift, shift, .click(at: ActionPoint(100, 100), button: .left, count: 1)],
                 "shift is pressed again before the approved click, so it is still a shift-click")
@@ -738,7 +749,7 @@ struct AgentLoopTests {
             _ = await waitForState(loop) { if case .waitingForUser(.question) = $0 { true } else { nil } }
             await loop.answerPending("the first", source: .userInterface)
         }
-        #expect(outcome == .done(summary: "", verified: true))
+        #expect(outcome == .done(summary: "", verified: nil))
         let shift = Command.hold(.key(.named(.shift)))
         #expect(cmds(await rig.hands.records) == [shift, shift, .click(at: ActionPoint(1, 1), button: .left, count: 1)])
     }
@@ -793,7 +804,7 @@ struct AgentLoopTests {
         #expect(await { if case .waitingForUser(.confirmation) = await loop.state { true } else { false } }())
         #expect(await rig.hands.records.count == 1, "only the first click ran")
         await loop.confirm(id: second, approved: true)
-        #expect(await outcome == .done(summary: "sent", verified: true))
+        #expect(await outcome == .done(summary: "sent", verified: nil))
         #expect(await rig.hands.records.count == 2)
         #expect(await loop.pendingPromptID == nil)
     }
@@ -828,7 +839,7 @@ struct AgentLoopTests {
         _ = await waitForConfirmation(loop)
         #expect(await loop.pendingPromptID == id)
         await loop.confirm(id: id, approved: true)
-        #expect(await outcome == .done(summary: "", verified: true))
+        #expect(await outcome == .done(summary: "", verified: nil))
     }
 
     /// Voice answers questions only. Nothing said, and no answer to a question, approves.
@@ -883,7 +894,7 @@ struct AgentLoopTests {
 
     @Test(.timeLimit(.minutes(1)))
     func streamTimeoutsHaveTheirDefaults() {
-        #expect(AgentSettings().firstByteTimeoutMs == 20_000)
+        #expect(AgentSettings().firstByteTimeoutMs == 8000)
         #expect(AgentSettings().streamIdleTimeoutMs == 30_000)
     }
 
@@ -907,7 +918,7 @@ struct AgentLoopTests {
         #expect(await rig.hands.records.isEmpty, "the stalled turn's click never ran")
         let retryAt = try #require(await rig.actor.sentAt.last)
         let waited = retryAt.seconds(since: start) * 1000
-        #expect(waited >= 20_000 && waited < 21_000, "cut at the first-byte timeout, not URLSession's 60 s (\(waited) ms)")
+        #expect(waited >= 8000 && waited < 8400, "cut at the first-byte timeout, not URLSession's 60 s, and sent again at once (\(waited) ms)")
         #expect(await warned.value == "Model error (network); retrying")
     }
 
@@ -928,8 +939,8 @@ struct AgentLoopTests {
     @Test(.timeLimit(.minutes(1)))
     func backoffBeforeTheStreamOpensDoesNotCountTowardsTheFirstByteLimit() async throws {
         let rig = Rig(turns: [[.init(event: .retrying(rateLimited, afterSeconds: 8), afterMs: 500),
-                               .init(event: .actionText("done \"ok\"\n"), afterMs: 8000 + 15_000)]])
-        #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil), "23.5 s after send, but only 15 s on the wire")
+                               .init(event: .actionText("done \"ok\"\n"), afterMs: 8000 + 6000)]])
+        #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil), "14.5 s after send, but only 6 s on the wire")
         #expect(await rig.actor.interrupts == 0)
     }
 
@@ -950,7 +961,7 @@ struct AgentLoopTests {
         #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
         #expect(await warned.value == "Model error (rateLimited); retrying", "the real error, not a bare timeout")
         let retryAt = try #require(await rig.actor.sentAt.last)
-        #expect(retryAt.seconds(since: start) * 1000 >= 500 + 8000 + 20_000)
+        #expect(retryAt.seconds(since: start) * 1000 >= 500 + 8000 + 8000 + 500, "a provider error keeps its pause before the resend")
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -976,7 +987,7 @@ struct AgentLoopTests {
 
     @Test(.timeLimit(.minutes(1)))
     func aSlowButSteadyStreamIsNotCutShort() async throws {
-        let rig = Rig(turns: [VM.turn(ttftMs: 15_000, msPerLine: 50_000, ["say \"one\"", "say \"two\"", "done \"slow\""])])
+        let rig = Rig(turns: [VM.turn(ttftMs: 6000, msPerLine: 50_000, ["say \"one\"", "say \"two\"", "done \"slow\""])])
         #expect(await rig.loop.run(task: "x") == .done(summary: "slow", verified: nil))
         #expect(await rig.actor.interrupts == 0)
         #expect(await rig.actor.sent.count == 1)
@@ -1087,7 +1098,7 @@ struct AgentLoopTests {
                               VM.turn(["click 10,10", "done"])])
         #expect(await rig.loop.run(task: "x") == .paused(.error("bad key")))
         try await rig.clock.sleep(ms: 5000) // the user takes a while to resume
-        #expect(await rig.loop.resume() == .done(summary: "", verified: true))
+        #expect(await rig.loop.resume() == .done(summary: "", verified: nil))
         let task = try #require(rig.loop.latency.report().task)
         // Turn 1: encode 15 + 100 ms to the error. Turn 2: encode 15 + 700 ms to the click.
         #expect(task.firstActionMs == Double(15 + 100 + 15 + 700), "the 5 s pause is not time to the first action")

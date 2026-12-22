@@ -21,7 +21,7 @@ func fullLifecycleRunsTheTaskAndTearsDown() async throws {
     let rec = EventRecorder(session)
 
     let outcome = await session.run(task: "save the file")
-    #expect(outcome == .done(summary: "saved", verified: true))
+    #expect(outcome == .done(summary: "saved", verified: nil))
     #expect(outcome.exitCode == 0)
     #expect(await rec.waitUntilFinished())
 
@@ -295,7 +295,7 @@ func aStaleConfirmationIDIsIgnoredAndTheNewPromptStaysPending() async throws {
     #expect(await session.agentState == .waitingForUser(.confirmation(second.prompt.text)), "still waiting for an answer to the second prompt")
     #expect(await env.recording?.records.count == 1, "the second click waits for its own answer")
     await session.confirm(id: second.id, approved: true)
-    #expect(await outcome == .done(summary: "sent", verified: true))
+    #expect(await outcome == .done(summary: "sent", verified: nil))
     #expect(await env.recording?.records.count == 2)
 }
 
@@ -374,7 +374,7 @@ func confirmGateApproveRunsTheCommand() async throws {
     let request = try #require(await rec.waitFor { $0.promptRequest != nil }?.promptRequest)
     #expect(request.prompt == .confirm(reason), "the id travels with the prompt")
     await session.confirm(id: request.id, approved: true)
-    #expect(await outcome == .done(summary: "sent", verified: true))
+    #expect(await outcome == .done(summary: "sent", verified: nil))
     #expect(await env.recording?.commands.map(\.command) == [.click(at: ActionPoint(5, 5), button: .left, count: 1)])
     #expect(await safety.isClosed)
 }
@@ -460,7 +460,7 @@ func teardownRunsEveryStepEvenWhenComponentsThrow() async throws {
     let session = makeSession(env)
     let rec = EventRecorder(session)
     let outcome = await session.run(task: "x")
-    #expect(outcome == .done(summary: "ok", verified: true), "a teardown problem does not change the outcome")
+    #expect(outcome == .done(summary: "ok", verified: nil), "a teardown problem does not change the outcome")
     #expect(await env.log.calls == ["startCapture"] + teardownOrder)
     #expect(await env.actor.isClosed)
     #expect(await rec.waitUntilFinished())

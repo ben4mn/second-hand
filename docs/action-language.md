@@ -99,29 +99,39 @@ pointer and no keyboard.
 - `open-app` brings a running app to the front wherever it is, but starts an app only from
   an Applications folder, and never one that was downloaded and not yet opened by the
   person.
-- It waits until the app is in front with a window, up to 5 seconds. Afterwards no keys
-  or typing run in that turn.
+- It waits until the app is in front with a window, up to 5 seconds. Afterwards, in the
+  same turn, shortcuts run, typing runs only into an element that takes it, and Return,
+  Enter, Space and Escape wait for the next frame (nobody has seen that focus yet).
 - Protected apps and Second Hand itself are refused.
 - To open or switch to an app, use `open-app`, not the panel shortcut or the Dock.
 
 Rules the agent applies to keys and typing (the language itself is unchanged):
 
 - Typing and key presses go to the element with keyboard focus. Each turn names it
-  (`Keyboard focus: …`). A `type` or `key` runs only where the focus is the one at the
-  turn's frame, or where the agent's own click put it; otherwise it does not run (`Focus
-  moved, so I looked again.`) and the next turn starts from a fresh frame.
-- After any key other than characters, Space, the arrow keys, Delete, Forward Delete,
-  Home, End, Page Up, Page Down, Command-A, -C, -X, -V, -Z, -B, -I, -U, Command-Shift-Z
-  and Tab, no more keys or typing run in that turn.
+  (`Keyboard focus: …`). A `type` or `key` runs only where the focus is the one the agent
+  expects: the one at the turn's frame, where its own click or Tab put it, or where a
+  Return, a shortcut or `open-app` of the same turn left it (below), in the app in front;
+  otherwise it does not run (`Focus moved, so I looked again.`) and the next turn starts
+  from a fresh frame.
+- After Return, Enter, Space or Escape the turn goes on while the focus stays in the same
+  app and window (a sheet or dialog that appeared is another window).
+- After a shortcut with Command (Command-N, -L, -T, -F and so on) the turn goes on in the
+  same app, in a new window, tab or sheet too, once the focus has settled: typing only into
+  an element that takes it, and Return, Enter, Space or Escape only after text was typed or
+  pasted there, or in a text field or text area. Shortcuts the system or another app
+  handles (Command-Space, Command-Tab, Quit, Hide, Minimize, the screenshot tools) end the
+  keyboard part of the turn, as do function keys and shortcuts with Control or Option but
+  not Command.
 - Command or Option arrows, Delete, Forward Delete, Home, End, Page Up, Page Down, Space
-  and the edit shortcuts run in place only in a field that takes text; elsewhere no more
-  keys or typing run in that turn.
-- Return ends the keyboard part of a turn, except in a multi-line text area of a known
-  document editor that keeps focus. In `type`, `\n`, `\r`, `\r\n`, U+000B, U+000C,
-  U+0085, U+2028, U+2029 and U+0003 are Return, and `\t` is Tab.
+  and the edit shortcuts run in place only in a field that takes text; elsewhere they act,
+  and then the rules above apply (Delete and the others without Command end the keyboard
+  part of the turn).
+- In `type`, `\n`, `\r`, `\r\n`, U+000B, U+000C, U+0085, U+2028, U+2029 and U+0003 are
+  Return, and `\t` is Tab.
 - `type` never types other control characters (below U+0020 except Tab, and U+007F); such
   a command is refused.
-- A `done` in the same turn as input is checked against the screen before it is accepted.
+- `done` is taken at once by default. With the watcher's check turned on, a `done` in the
+  same turn as input is checked against the screen before it is accepted.
 - In a messaging or mail app, and in a browser's message box, Return asks the user first.
 
 ### Keys
@@ -175,9 +185,10 @@ Each command produces a `Receipt`; the next turn lists them as `#<seq> <outcome>
 `ok`, `stale` (screen changed near the target first), `blocked: reason`,
 `interrupted`, `failed: reason`, `needs-user`, and `not run: reason`.
 
-`not run` is not a failure. The command was held back, most often because an
-earlier command in the same turn ended the turn (`open-app`, Return, Escape, Tab
-or a shortcut) or because the keyboard focus moved. The reason says why and what
+`not run` is not a failure. The command was held back, most often because the
+keyboard focus after an earlier command of the same turn (`open-app`, Return,
+Escape, Tab or a shortcut) was not where it could go, or because the keyboard
+focus moved. The reason says why and what
 to do, which is usually to send the command again now that the new screen is
 visible. The turn text also sums it up in one line, for example: `#1 ran; #2 and
 #3 were not run because open-app ended this turn. Send them again if they still

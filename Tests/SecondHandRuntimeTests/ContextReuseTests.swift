@@ -82,7 +82,7 @@ private func run(_ turn: [ScriptStep], policy: any SafetyPolicy, lookups: Lookup
 @Test(.timeLimit(.minutes(1)))
 func anAnchoredCommandIsLookedUpOnce() async {
     let (outcome, lookups, sink) = await run([.action("click 100,100\n"), .action("done\n")], policy: AllowAllPolicy())
-    #expect(outcome == .done(summary: "", verified: true))
+    #expect(outcome == .done(summary: "", verified: nil))
     #expect(lookups.all == [CGPoint(x: 100, y: 100)], "the executor's gate reused the loop's lookup")
     #expect(sink.events.filter { $0.type == .leftMouseDown }.count == 1)
 }
@@ -90,7 +90,7 @@ func anAnchoredCommandIsLookedUpOnce() async {
 @Test(.timeLimit(.minutes(1)))
 func aConfirmedCommandIsLookedUpAgainAfterTheWait() async {
     let (outcome, lookups, sink) = await run([.action("click 100,100\n"), .action("done\n")], policy: ConfirmClicksPolicy(), answer: true)
-    #expect(outcome == .done(summary: "", verified: true))
+    #expect(outcome == .done(summary: "", verified: nil))
     #expect(lookups.all == [CGPoint(x: 100, y: 100), nil, CGPoint(x: 100, y: 100)],
             "the review, the focus when the prompt was raised, and one at the last moment (which Hands' gate reuses)")
     #expect(sink.events.filter { $0.type == .leftMouseDown }.count == 1)

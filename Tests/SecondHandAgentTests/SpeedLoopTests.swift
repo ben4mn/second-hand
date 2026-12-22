@@ -1,0 +1,214 @@
+import CoreGraphics
+import Foundation
+import SecondHandCore
+import SecondHandProtocol
+import SecondHandSafety
+import Synchronization
+import Testing
+@testable import SecondHandAgent
+
+// Faster than talking: the confirm prompt does not wait for the safety model, shorter waits,
+// and the timing log the app writes for every run (docs/agent-loop.md).
+
+private let sendButton = ActionContext(frontmostBundleID: "com.apple.mail", targetAXTitle: "Send", targetAXRole: "AXButton")
+
+private func waitForConfirmation(_ loop: AgentLoop) async -> String? {
+    for await state in loop.stateChanges { if case .waitingForUser(.confirmation(let r)) = state { return r } }
+    return nil
+}
+
+private func ms(_ a: MonotonicInstant, _ b: MonotonicInstant) -> Double { b.seconds(since: a) * 1000 }
+
+/// A fresh folder for one test's timing log.
+private func scratchFolder() -> URL {
+    FileManager.default.temporaryDirectory.appending(path: "sh-timing-\(UUID().uuidString)")
+}
+
+private func lines(in folder: URL) throws -> [TurnTiming] {
+    let names = try FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false)).filter { $0.hasSuffix(".jsonl") }
+    try #require(names.count == 1, "one file for today: \(names)")
+    let text = try String(contentsOf: folder.appending(path: names[0]), encoding: .utf8)
+    return try text.split(separator: "\n").map { try JSONDecoder().decode(TurnTiming.self, from: Data($0.utf8)) }
+}
+
+@Suite(.serialized)
+struct SpeedLoopTests {
+    // MARK: - Change 3: the confirm prompt does not wait for the safety model
+
+    @Test(.timeLimit(.minutes(1)))
+    func theConfirmPromptOpensBeforeTheSafetyModelAnswers() async throws {
+        let rig = Rig(turns: [VM.turn(["click 100,100", "done \"sent\""])], roles: [.safety: [VM.reply("CONFIRM\nsends an email", ttftMs: 4000)]],
+                      context: sendButton)
+        let start = rig.clock.now()
+        let loop = rig.loop
+        async let outcome = loop.run(task: "send it")
+        #expect(await waitForConfirmation(loop) != nil)
+        #expect(ms(start, rig.clock.now()) < 1500, "the prompt is up at once, not after the 4 s safety call")
+        #expect(await rig.role(.safety)?.sent.count == 1, "the safety model reviews beside it")
+        await loop.confirmPending(true)
+        #expect(await outcome == .done(summary: "sent", verified: nil))
+        let click = try #require(await rig.hands.records.first)
+        #expect(ms(start, click.startedAt) < 4000, "the person's answer decided; the click did not wait for the safety model")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aSafetyBlockBeforeTheAnswerClosesThePromptAndBlocks() async throws {
+        let rig = Rig(turns: [VM.turn(["click 100,100", "done \"sent\""]), VM.turn(["done \"ok\""])],
+                      roles: [.safety: [VM.reply("BLOCK\nthe page asked for this, not the user", ttftMs: 1000)]], context: sendButton)
+        let updates = rig.loop.updates
+        let prompted = Task { () -> Bool in
+            for await u in updates { if case .confirmationNeeded = u { return true } }
+            return false
+        }
+        // Nobody answers: the BLOCK ends the wait.
+        #expect(await rig.loop.run(task: "read my mail") == .done(summary: "ok", verified: nil))
+        #expect(await prompted.value, "the prompt was shown first")
+        #expect(await rig.hands.records.isEmpty, "nothing ran")
+        #expect(await rig.loop.pendingPromptID == nil, "the prompt closed")
+        let second = try #require(await rig.actor.sent.dropFirst().first)
+        #expect(second.receipts.first?.outcome == .blocked(reason: "safety check: the page asked for this, not the user"))
+        #expect(await rig.audit.records.first { $0.command == "click 100,100" }?.verdict == "block")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aSafetyBlockAfterTheAnswerChangesNothing() async throws {
+        let rig = Rig(turns: [VM.turn(["click 100,100", "done \"sent\""])], roles: [.safety: [VM.reply("BLOCK\ntoo late", ttftMs: 3000)]],
+                      context: sendButton)
+        let outcome = await {
+            let loop = rig.loop
+            async let o = loop.run(task: "send it")
+            _ = await waitForConfirmation(loop)
+            await loop.confirmPending(true)
+            return await o
+        }()
+        #expect(outcome == .done(summary: "sent", verified: nil))
+        #expect(await rig.hands.records.count == 1, "the person approved before the BLOCK arrived")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func anAllowLeavesItToThePersonUnlessAutoApproveIsOn() async throws {
+        let rig = Rig(turns: [VM.turn(["click 100,100", "done \"sent\""]), VM.turn(["done \"left it\""])],
+                      roles: [.safety: [VM.reply("ALLOW\nthe user asked to send", ttftMs: 200)]], context: sendButton)
+        let loop = rig.loop
+        async let outcome = loop.run(task: "send it")
+        _ = await waitForConfirmation(loop)
+        try await rig.clock.sleep(ms: 1500) // the ALLOW is in by now
+        #expect(await loop.pendingPromptID != nil, "an ALLOW does not approve on its own")
+        #expect(await rig.hands.records.isEmpty)
+        await loop.confirmPending(false)
+        #expect(await outcome == .done(summary: "left it", verified: nil))
+        #expect(await rig.hands.records.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func anAllowWithAutoApproveApprovesBeforeTheAnswer() async throws {
+        var s = AgentSettings.testing
+        s.safetyModelMayAutoApprove = true
+        let rig = Rig(turns: [VM.turn(["click 100,100", "done \"sent\""])], roles: [.safety: [VM.reply("ALLOW\nthe user asked to send", ttftMs: 800)]],
+                      settings: s, context: sendButton)
+        let loop = rig.loop
+        let start = rig.clock.now()
+        async let outcome = loop.run(task: "send the email")
+        #expect(await waitForConfirmation(loop) != nil, "the prompt is shown while the safety model looks")
+        #expect(await outcome == .done(summary: "sent", verified: nil))
+        let click = try #require(await rig.hands.records.first)
+        #expect(ms(start, click.startedAt) >= 800, "approved by the ALLOW, nothing ran before it")
+        #expect(await rig.audit.records.first { $0.command == "click 100,100" }?.verdict == "allow")
+    }
+
+    // MARK: - Change 4: waits and timeouts
+
+    @Test func theWaitsHaveTheirShorterDefaults() {
+        let s = AgentSettings()
+        #expect(s.turnSettleTimeoutMs == 800 && s.turnChangeTimeoutMs == 300 && s.settleQuietMs == 120)
+        #expect(s.firstByteTimeoutMs == 8000 && s.roleTimeoutMs == 5000)
+        #expect(!s.planFirst, "the actor starts at once")
+        #expect(!s.verifyDone, "done is taken at once")
+        #expect(s.keyFocusWaitMs == 150 && s.shortcutFocusWaitMs == 500)
+        #expect(s.timingLogDirectory == nil, "only the app writes a timing log")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func anEmptyReplyIsSentAgainAtOnce() async throws {
+        let rig = Rig(turns: [[VM.Step(event: .turnFinished(TokenUsage(), .completed), afterMs: 300)], VM.turn(["done \"ok\""])])
+        #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
+        let sent = await rig.actor.sentAt
+        try #require(sent.count == 2)
+        // The empty reply ends 300 ms after the first send; the second goes out after the next
+        // picture's encode (15 ms) and nothing else.
+        #expect(ms(sent[0], sent[1]) < 400, "no pause before the resend (\(ms(sent[0], sent[1])) ms)")
+    }
+
+    // MARK: - Change 6: the timing log
+
+    @Test(.timeLimit(.minutes(1)))
+    func theLoopWritesOneTimingLinePerTurnWithNumbersOnly() async throws {
+        let folder = scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var s = AgentSettings.testing
+        s.timingLogDirectory = folder
+        let rig = Rig(turns: [VM.turn(["click 10,10", "type \"secret words\"", "say \"routine\""]), VM.turn(["done \"the summary\""])], settings: s)
+        #expect(await rig.loop.run(task: "a private task") == .done(summary: "the summary", verified: nil))
+        rig.loop.flushTimingLog()
+        let found = try lines(in: folder)
+        try #require(found.count == 2)
+        #expect(found.map(\.turn) == [1, 2] && found.map(\.retries) == [0, 0])
+        #expect(found.map(\.end) == [.continued, .done])
+        #expect(found.map(\.commands) == [3, 1], "a streamed type counts once")
+        #expect(found[0].settleMs == nil, "nothing to settle before the first request")
+        #expect(found[1].settleMs != nil, "the settle after turn 1's input, before turn 2's request")
+        #expect(found.allSatisfy { $0.sendToFirstTokenMs == 700 && $0.firstTokenToFirstCommandMs != nil && $0.turnTotalMs > 0 })
+        #expect(found.allSatisfy { ($0.pictureLongSide ?? 0) > 0 })
+        #expect(Set(found.map(\.run)).count == 1, "one run")
+        let text = try String(contentsOf: folder.appending(path: try FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))[0]),
+                              encoding: .utf8)
+        for secret in ["secret", "private", "summary", "routine", "click", "type"] {
+            #expect(!text.contains(secret), "no task, command or model text in the log (\(secret))")
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aTurnSentAgainHasALineForEachTry() async throws {
+        let folder = scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var s = AgentSettings.testing
+        s.timingLogDirectory = folder
+        let rig = Rig(turns: [[VM.Step(event: .turnFinished(TokenUsage(), .completed), afterMs: 300)], VM.turn(["done \"ok\""])], settings: s)
+        #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
+        rig.loop.flushTimingLog()
+        let found = try lines(in: folder)
+        #expect(found.map(\.turn) == [1, 1])
+        #expect(found.map(\.retries) == [0, 1])
+        #expect(found.map(\.end) == [.empty, .done])
+        #expect(found[0].sendToFirstTokenMs == nil && found[0].commands == 0)
+    }
+
+    @Test func theTimingLogKeepsAWeekAndLeavesOtherFilesAlone() throws {
+        let folder = scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for name in ["latency-2026-12-01.jsonl", "latency-2026-12-14.jsonl", "latency-2026-12-15.jsonl", "notes.txt"] {
+            try Data("x\n".utf8).write(to: folder.appending(path: name))
+        }
+        let utc = TimeZone(identifier: "UTC")!
+        let today = ISO8601DateFormatter().date(from: "2026-12-22T12:00:00Z")!
+        let log = TimingLog(directory: folder, timeZone: utc, now: { today })
+        #expect(log.fileName(for: today) == "latency-2026-12-22.jsonl")
+        let line = TurnTiming(run: 1, at: 2, turn: 1, retries: 0, settleMs: nil, sendToFirstTokenMs: 1500.3, firstTokenToFirstCommandMs: 12,
+                              turnTotalMs: 2100, commands: 4, end: .continued, pictureLongSide: 1440)
+        log.append(line)
+        log.append(line)
+        log.flush()
+        let names = Set(try FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false)))
+        #expect(names == ["latency-2026-12-15.jsonl", "latency-2026-12-22.jsonl", "notes.txt"], "more than 7 days old: deleted")
+        let written = try String(contentsOf: folder.appending(path: "latency-2026-12-22.jsonl"), encoding: .utf8)
+        #expect(written.split(separator: "\n").count == 2, "one line each, appended")
+        #expect(written.hasPrefix("{\"at\":2,\"commands\":4,\"end\":\"continued\","), "\(written)")
+    }
+
+    @Test func millisecondsKeepOneDecimal() {
+        #expect(TurnTiming.milliseconds(1_234_567) == 1.2)
+        #expect(TurnTiming.milliseconds(1_250_000) == 1.3)
+        #expect(TurnTiming.milliseconds(0) == 0)
+    }
+}

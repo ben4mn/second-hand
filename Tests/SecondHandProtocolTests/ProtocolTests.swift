@@ -430,3 +430,21 @@ func run(_ chunks: [String], instantTyping: Bool) -> Normalized {
         #expect(px.contains(kw), "prompt mentions \(kw)")
     }
 }
+
+/// The prompt asks for whole steps in one reply, as the loop now keeps a turn going after
+/// open-app, shortcuts, Return and Tab; the confirm rule is unchanged.
+@Test func promptAsksForTheWholeStepInOneReply() throws {
+    let flat = try ActionLanguagePrompt.render(coordinateSpace: .pixels).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    for rule in ["Do the whole step in one reply: write every command you are sure of",
+                 "You may keep going after `open-app`, a shortcut, Return or Tab when you know where the keyboard focus will be",
+                 "`open-app \"Safari\"`, `key cmd+l`, `type \"example.com\"`, `key return` in one reply",
+                 "Second Hand checks the focus before each keyboard command and holds the rest back when the focus is not where it should be; a new frame follows.",
+                 "A new frame comes after every turn, taken when the screen has settled. Do not spend a turn on `wait-change` alone.",
+                 "When the last command plainly completes the task, write `done` in the same reply.",
+                 "Do not narrate routine steps with `say`.",
+                 "Use `confirm` before anything destructive, irreversible, or involving money, messages to other people, or account settings."] {
+        #expect(flat.contains(rule), "\(rule)")
+    }
+    #expect(!flat.contains("end your turn"), "open-app, Return, Escape, Tab and shortcuts no longer end the turn")
+    #expect(!flat.contains("stop and look"))
+}

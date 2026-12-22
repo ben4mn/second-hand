@@ -137,6 +137,17 @@ Waiting for the next request, transcripts drive it for a live audio session too:
 open to hear the audio. Without the option, an utterance while paused does nothing, as
 before. Voice never approves a confirmation in any mode.
 
+In the app the option is "Keep the session open after a task" (Settings > General > After a
+task, on by default; docs/app.md, "The session after a task"). The microphone is not turned
+off when a request ends in `done`: the pill says "Listening" with the result under it and
+"Say what's next, or say stop.", and the live caption shows while you speak. An utterance
+with words is the next request, whether or not "Run when I stop talking" is on (that switch
+is about starting a task from the command bar). The session ends with the end words, Close
+or Stop, a double Escape, or after the silence limit ("End after silence of", 2 minutes by
+default; the last 10 s are counted out in the pill), and the microphone goes off with it
+unless the command bar is open. With the microphone off the result shows for 15 s and the
+command bar goes on with the session. The microphone is never on with nothing on screen.
+
 ## Barge-in
 
 The user talks over the agent: `AgentLoop.userStartedSpeaking()` stops input at once,
@@ -194,6 +205,12 @@ nothing until the task is committed. Neither the
 source, the controller nor the session logs audio or recognized text; logs say only
 "Listening" and "Stopped listening". Transcripts reach a model provider only as the
 user's message, as typed text would.
+
+After a task, while the pill shows "Listening" (a session that stays open), the microphone
+is on. Its audio is still turned into text on the Mac and never saved, but it hears
+whatever is near the Mac: other people, or a video playing on it, and words it makes out
+become the next request. Close the result or say "stop" when you are done, or turn "Keep the
+session open after a task" off to have the microphone go off at the end of every task.
 
 ## CLI
 

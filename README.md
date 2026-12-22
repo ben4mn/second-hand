@@ -20,12 +20,12 @@ Small jobs you would do yourself with a mouse and keyboard. Type them the way yo
 
 Our test tasks also cover filling in forms, answering dialogs, scrolling, dragging and waiting for slow screens.
 
-It is early software, so short, clear jobs go best. Type the request, or on macOS 26 press the microphone in the command bar (Command-L) and say it. While it works you can talk over it to change course, or say "stop".
+It is early software, so short, clear jobs go best. Type the request, or on macOS 26 press the microphone in the command bar (Command-L) and say it. While it works you can talk over it to change course, or say "stop". When it is done the session stays open: say what's next while the result says "Listening", or press the shortcut and type it, and it carries on with what it already knows. Say "stop" or close the result to end it. It also ends by itself after two minutes of silence (Settings > General), or with the microphone off, when the result goes away.
 
 ## You stay in charge
 
 - **Your mouse and keyboard always win.** Touch either and the agent lets go at once, then waits until you say to carry on.
-- **Press Escape twice to stop.** It ends the task, including while it waits for an answer. With voice on, saying "stop" or "cancel" does the same, and talking over it makes it let go and listen.
+- **Press Escape twice to stop.** It ends the task, including while it waits for an answer. With voice on, saying "stop" or "cancel" does the same, and talking over it makes it let go and listen. After a task, while the result says "Listening", the microphone is still on until you say "stop", close the result, or the silence limit runs out.
 - **It asks before anything risky.** Clicking or pressing Return on a control labelled send, delete, pay, buy, post, publish, transfer and similar stops for your yes. Typing that looks like a credential asks too.
 - **Some places are off limits.** It will not type into password managers, terminals, secure text fields or the privacy and security panes of System Settings.
 - **It keeps a log.** Every input command is written to a JSON lines audit log in `~/Library/Application Support/SecondHand/Audit/`, with credential-looking text replaced by `[redacted]`.
@@ -52,7 +52,7 @@ Second Hand does the looking and the clicking. The thinking comes from a model y
 
 Second Hand sends pictures of your screen to the model provider you pick, using your key. Nowhere else. If the model runs on your own machine, they go nowhere. Your provider's data policy applies to what you send. API keys live in the macOS Keychain and are never logged.
 
-Voice is turned into text on your Mac by the system's on-device speech model. The audio never leaves the Mac and is never saved; what you said goes to the model only as your request, the same as typed text. Neither audio nor transcripts are logged.
+Voice is turned into text on your Mac by the system's on-device speech model. The audio never leaves the Mac and is never saved; what you said goes to the model only as your request, the same as typed text. Neither audio nor transcripts are logged. While the result of a task says "Listening", the microphone is on: it can also hear other people, or a video playing on the Mac, and what it makes out becomes your next request. Close the result or say "stop" when you are done, or turn off "Keep the session open after a task" in Settings.
 
 ## Install
 

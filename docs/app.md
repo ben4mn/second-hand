@@ -85,8 +85,12 @@ Also in the runtime:
   list may ask a Chromium-based app once per run to build its web tree; `LiveConfiguration`,
   docs/hands.md), and one more, off: `doneUnseen` (a `done` is taken at once after keys and
   clicks on listed elements; `AgentSettings.doneUnseen` and `LiveConfiguration.doneUnseen`;
-  faster by one model call, but a wrong result can be reported as done).
-  Missing or bad fields decode as their defaults. API keys are never in settings: Keychain
+  faster by one model call, but a wrong result can be reported as done). "Keep the session
+  open after a task" (`keepsSessionOpen`, on) sets both `AgentSettings.staysOpenAfterDone` and
+  `LiveConfiguration.staysOpenAfterDone`, and its silence limit (`silenceLimitSeconds`, 30,
+  60, 120 or 300, default 120) sets `AgentSettings.nextRequestIdleMs` to the limit plus 10 s
+  (`NextRequestClock.loopIdleMs`): the app's own clock ends the wait, and the loop's limit is
+  a backstop after it. Missing or bad fields decode as their defaults. API keys are never in settings: Keychain
   only.
 - `LiveEnvironment` gives each live run its own `AXElementSource`
   (`SessionComponents.elements`), which the session hands the loop
@@ -98,7 +102,9 @@ Also in the runtime:
   `CommandBarLogic`, `HUDState` (folds session events into what the pill shows),
   `RunResult` and `ProviderProblem` (results and provider failures in plain words),
   `ConfirmationGate`, `PermissionFlow`, `RecentRuns`, `VoiceCaption` (the orb and the live
-  caption), `HotkeySpec`.
+  caption), `HotkeySpec`, and for a session that stays open after a task `NextRequestClock`
+  (when the wait for the next request ends), `RunRecorder` (each request into recent runs
+  once) and `MicrophoneRule`.
 - Keys: `EnvironmentKeyResolver` (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
   `GEMINI_API_KEY`, `SH_OPENAI_COMPAT_API_KEY`) chained before the Keychain. The
   OpenAI-compatible key belongs to one server (`ServerBinding`: scheme, host and port) and
@@ -115,8 +121,11 @@ The app's view logic lives in the runtime (`Presentation.swift`, `PermissionFlow
 
 ### Menu bar
 
-`hand.point.up.left`, filled while a task runs. While running: the HUD's headline and
-Stop. Otherwise: a status line ("Ready · Anthropic Fast", "3 permissions needed…",
+`hand.point.up.left`, filled while a task runs, and while a session that stays open after a
+task listens for the next request. While running: the HUD's headline and Stop. While the
+session waits for the next request: "Listening" (the microphone on) or the result's
+headline, and Stop, which ends the session; New Task and Recent stay on and go on with it.
+Otherwise: a status line ("Ready · Anthropic Fast", "3 permissions needed…",
 "Restart to finish…"; the permission lines open the Permissions window). Then where the screen goes ("Screen is
 sent to Anthropic while a task runs", "Screen stays on this Mac"), a line when the
 shortcut did not register, New Task (with its shortcut), a Recent submenu, Settings,
@@ -143,6 +152,14 @@ setup" for a setup that is not tested yet, and the Settings gear.
   says "Took 6 seconds" and shows the whole task). A click puts the task back in the
   field; Up and Down step through earlier tasks like a shell history. Recent runs are
   kept in memory only (at most 20): task text never goes to disk.
+- **After a task**, while the session waits for the next request ("Keep the session open
+  after a task"), the bar asks "What's next?" and Run gives it to the same session
+  (`Session.submitRequest`, source `.userInterface`), with what the agent already knows.
+  Opening the bar, from the menu or the shortcut, does not end the session or turn the
+  microphone off, and holds its clock while it is open; with "Listen when the command bar
+  opens" on, the microphone turns on, and what you say there is the next request when you
+  stop talking. A request typed just as the session ended starts as a new task once it has
+  ended. While a request runs, the bar is as before.
 - **Before Run** the bar checks the permissions a run needs (Screen Recording,
   Accessibility, Input Monitoring). Missing ones show "Turn on 3 permissions first." (or
   "1 permission") with "Open Permissions"; one that is on in System Settings but needs a
@@ -222,6 +239,39 @@ a model problem; Second Hand's own failures before the task starts (input, scree
 are shown as they are too. Any other result hides after 15 s, and the count stops while
 the pointer is over the pill.
 
+**The session after a task.** With "Keep the session open after a task" on (the default),
+every task, typed or spoken, runs as one session that can take more requests
+(docs/agent-loop.md, "A session that stays open"). When a request ends in `done`, its
+result goes into the recent runs, as a finished task's does, and the pill shows it while
+the session waits for the next request. The microphone stays as it was.
+
+| Microphone | Headline | Under it | Buttons |
+|---|---|---|---|
+| on | Listening, with the orb | the result's headline ("Done, not checked"), the note and the summary, then "Say what's next, or say stop." | Stop listening, Close |
+| off | the result's headline | the task, the note and the summary, then "Press ⌥Space to type what's next." (the shortcut in Settings; "Choose New Task in the menu bar to type what's next." when it did not register) | Listen, Close |
+
+While you speak, the live caption shows under the result. The next request, typed or
+spoken, takes the pill back to its running look with that request as the task and its own
+elapsed time. The session ends when you say "stop", "cancel", "that's all", "that is all"
+or "all done", press Close or Stop (`Session.endConversation()`), press Esc twice, or when
+its time runs out: the silence limit with the microphone on, the 15 s of a result with it
+off. Turning the microphone on or off starts the new limit; the pointer resting on the pill,
+the open command bar and speech hold the count (speech at most 30 s, and an utterance with
+nothing to act on starts the limit again, as the loop does), and a wait lasts at most twice
+the limit, whatever holds it. In the last 10 s the hint reads "Ends in 8 s". The app's clock
+(`NextRequestClock`) ends the session when it shows 0; it restarts the loop's own limit when
+the wait starts and every 5 s, and that limit lies 10 s past the longest count, so the loop
+never ends the session while the pill shows time left. When the session ends while it waits,
+the pill goes away at once (its result was on screen); a request that fails, times out or is
+stopped ends the session and stays on screen as before. When the session ends the
+microphone goes off, unless the command bar is open.
+
+While "Listening" shows, the microphone is on. What it hears is still turned into text on
+the Mac and never saved, but it can hear other people in the room, or a video playing on the
+Mac, and the words it makes out become the next request. Close the result or say "stop" when
+you are done. The microphone is never on with nothing on screen: the app turns it off
+whenever neither the pill nor the command bar shows (`MicrophoneRule`).
+
 ### Settings
 
 The window opens at the top with no field focused, is resizable down to 560 x 440, and
@@ -288,7 +338,13 @@ while the page is longer than the window.
   The footnote: "Saved keys are stored only in your macOS Keychain. Each
   is sent only to its provider; an OpenAI-compatible key only to the server it was saved
   for." (and "A key from a command is kept in memory only." while one is active).
-- **General**: the shortcut recorder (with a notice when another app owns it); Voice
+- **General**: the shortcut recorder (with a notice when another app owns it); After a
+  task: "Keep the session open after a task" (on; "The next thing you say or type continues
+  the same session. While the pill shows Listening, the microphone is on: it can also hear
+  other people, or a video playing on this Mac. The session ends when you say "stop", close
+  the result, or after the silence below. With the microphone off, it ends when the result
+  goes away.") and "End after silence of" (30 seconds, 1 minute, 2 minutes, 5 minutes; off
+  while the switch is off); turning the switch off ends a session that waits; Voice
   (listen when the bar opens, run when I stop talking, plan while I talk, end-of-speech
   pause, and a status line such as "Needs macOS 26"; where voice cannot be used the voice
   controls are off and dimmed, and how to talk is not shown); cursor speed, overlay,

@@ -359,10 +359,11 @@ public struct AppSettings: Codable, Hashable, Sendable {
     }
 
     /// The agent's settings for a run of `setup`: "Plan before acting" only when the
-    /// setup has a planner to wait for.
+    /// setup has a planner to wait for, and a timing line per turn in `TimingLogLocation`.
     public func agentSettings(for setup: ModelSetup) -> AgentSettings {
         var a = AgentSettings()
         a.planFirst = planFirst && setup.planner != nil
+        a.timingLogDirectory = TimingLogLocation.defaultDirectory
         return a
     }
 
@@ -432,6 +433,15 @@ public enum AuditLogLocation {
     /// to the real app's.
     public static var defaultDirectory: URL {
         AppIdentity.supportFolder(bundleID: Bundle.main.bundleIdentifier).appending(path: "Audit")
+    }
+}
+
+/// Where the app's timing log goes (`TimingLog`: `latency-YYYY-MM-DD.jsonl`, one line per turn,
+/// a week kept). Beside the audit log, under the same rules: this copy's own Application
+/// Support folder, which follows the home folder the process was started with.
+public enum TimingLogLocation {
+    public static var defaultDirectory: URL {
+        AppIdentity.supportFolder(bundleID: Bundle.main.bundleIdentifier).appending(path: "Latency")
     }
 }
 

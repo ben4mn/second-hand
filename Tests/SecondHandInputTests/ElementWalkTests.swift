@@ -289,11 +289,13 @@ private func walk(_ tree: FakeTree, roots: [Int] = [1], budgetNs: UInt64 = 1_000
 // MARK: - Hands
 
 @Suite struct ElementClickExecutorTests {
-    /// Until the agent loop resolves element clicks, Hands refuses one and posts nothing.
-    @Test func anUnresolvedElementClickIsHeldBack() async {
+    /// The agent loop resolves a click by id to a point first; one that reaches Hands as written
+    /// is refused and posts nothing (it has no point: it must never click where the pointer is).
+    @Test func anUnresolvedElementClickIsRefused() async {
         let rig = Rig()
         let r = await rig.run(.clickElement(ElementID(7), button: .left, count: 1))
-        #expect(r.outcome == .failed(reason: "not run: clicking by element is not wired yet"))
+        #expect(r.outcome == .failed(reason: "unsupported: the agent loop clicks an element by id at the point it finds"))
+        #expect(InputExecutor.unresolvedElementClick == "unsupported: the agent loop clicks an element by id at the point it finds")
         #expect(rig.events.isEmpty)
     }
 }

@@ -1847,8 +1847,10 @@ public actor AgentLoop {
         }
         watchdog.cancel()
         // After a stop or a stall a silent model may never end its turn; the reader then ends
-        // (and frees the session) when the session ends the turn or closes.
-        if finishedFlag.value || (!stopRequested && state.abort != .stalled) { await reader.value }
+        // (and frees the session) when the session ends the turn or closes. `stalled` is read
+        // first: Swift 6.2 refuses `state` inside the nested right-hand side of `||` and `&&`.
+        let stalled = state.abort == .stalled
+        if finishedFlag.value || (!stopRequested && !stalled) { await reader.value }
         turn = nil
         updateContinuation.yield(.turnFinished(number, usage))
 
@@ -3252,19 +3254,8 @@ public actor AgentLoop {
         guard case .openApp(let name) = c.command else { return }
         endKeyboard(t, by: c.command)
         let start = clock.now()
-        var launchedBundleID: String?
-        func finish(_ outcome: ReceiptOutcome, verdict: SafetyVerdict? = nil, context: ActionContext? = nil, note: String? = nil) async {
-            let r = Receipt(seq: c.seq, outcome: outcome, startedAt: start, finishedAt: clock.now(), frameAfter: dependencies.frames.latest()?.id)
-            addReceipt(r, t)
-            await audit(c, verdict: verdict, context: context, receipt: r)
-            if let note { pendingNotes.append(.text(note)) }
-            if outcome == .ok, dependencies.targets != nil, t.abort == nil {
-                // Rule 3: this app is the working app now; its focus is read at the next key.
-                t.expectedFocus = .afterOpenApp(bundleID: launchedBundleID, at: clock.now())
-            }
-        }
         guard let launcher = dependencies.launcher else {
-            await finish(.failed(reason: "open-app is not available here"))
+            await finishOpenApp(c, .failed(reason: "open-app is not available here"), startedAt: start, bundleID: nil, turn: t)
             return
         }
         let candidates = await untilStopped { await launcher.apps(named: name) } ?? []
@@ -3272,14 +3263,15 @@ public actor AgentLoop {
         let found = candidates.filter { $0.refusal == nil }
         guard let app = found.first else {
             // Only copies it may not start: say why.
-            await finish(.failed(reason: candidates.first?.refusal.map { Self.refusedApp(candidates[0].name, $0) } ?? Self.noSuchApp(name)))
+            await finishOpenApp(c, .failed(reason: candidates.first?.refusal.map { Self.refusedApp(candidates[0].name, $0) } ?? Self.noSuchApp(name)),
+                                startedAt: start, bundleID: nil, turn: t)
             return
         }
         let context = ActionContext(frontmostBundleID: app.bundleID)
-        launchedBundleID = app.bundleID
         if app.isOwn {
             let verdict = SafetyVerdict.block(reason: Self.protectedApp(app.bundleID ?? app.name))
-            await finish(.blocked(reason: Self.protectedApp(app.bundleID ?? app.name)), verdict: verdict, context: context)
+            await finishOpenApp(c, .blocked(reason: Self.protectedApp(app.bundleID ?? app.name)), verdict: verdict, context: context,
+                                startedAt: start, bundleID: app.bundleID, turn: t)
             await abortTurn(.blocked)
             return
         }
@@ -3295,12 +3287,14 @@ public actor AgentLoop {
             switch await askUserToConfirm(reason, turn: t, record: nil) {
             case .approved: verdict = .allow
             case let answer:
-                await finish(answer.receiptOutcome(turn: t, replan: replanPending), verdict: verdict, context: context)
+                await finishOpenApp(c, answer.receiptOutcome(turn: t, replan: replanPending), verdict: verdict, context: context,
+                                    startedAt: start, bundleID: app.bundleID, turn: t)
                 return
             }
         }
         if case .block(let reason) = verdict {
-            await finish(.blocked(reason: reason), verdict: verdict, context: context)
+            await finishOpenApp(c, .blocked(reason: reason), verdict: verdict, context: context,
+                                startedAt: start, bundleID: app.bundleID, turn: t)
             await abortTurn(.blocked)
             return
         }
@@ -3310,11 +3304,13 @@ public actor AgentLoop {
             if await latch.windowActed() != nil {
                 switch await waitOutWindow() {
                 case .acted:
-                    await finish(Self.usedTheMac, verdict: verdict, context: context)
+                    await finishOpenApp(c, Self.usedTheMac, verdict: verdict, context: context,
+                                        startedAt: start, bundleID: app.bundleID, turn: t)
                     await replan(.afterAnswer)
                     return
                 case .neverQuiet:
-                    await finish(.interrupted, verdict: verdict, context: context)
+                    await finishOpenApp(c, .interrupted, verdict: verdict, context: context,
+                                        startedAt: start, bundleID: app.bundleID, turn: t)
                     await abortTurn(.userInterrupt(lastInterruptKind ?? .mouse))
                     return
                 case .stopped:
@@ -3323,7 +3319,8 @@ public actor AgentLoop {
                     break
                 }
                 guard await latch.beginCommand() else {
-                    await finish(Self.usedTheMac, verdict: verdict, context: context)
+                    await finishOpenApp(c, Self.usedTheMac, verdict: verdict, context: context,
+                                        startedAt: start, bundleID: app.bundleID, turn: t)
                     await replan(.afterAnswer)
                     return
                 }
@@ -3332,7 +3329,8 @@ public actor AgentLoop {
                 let quiet = await untilStopped(cancel: true) { await latch.waitForQuiet() } ?? false
                 if stopRequested || t.abort != nil { return }
                 guard quiet else {
-                    await finish(.interrupted, verdict: verdict, context: context)
+                    await finishOpenApp(c, .interrupted, verdict: verdict, context: context,
+                                        startedAt: start, bundleID: app.bundleID, turn: t)
                     await abortTurn(.userInterrupt(lastInterruptKind ?? .mouse))
                     return
                 }
@@ -3349,12 +3347,14 @@ public actor AgentLoop {
         }
         if await launcher.isInFront(app) {
             t.inputOK += 1
-            await finish(.ok, verdict: verdict, context: context, note: Self.alreadyInFront(app.name) + several)
+            await finishOpenApp(c, .ok, verdict: verdict, context: context, note: Self.alreadyInFront(app.name) + several,
+                                startedAt: start, bundleID: app.bundleID, turn: t)
             return
         }
         guard await untilStopped({ await launcher.open(app) }) ?? false else {
             if stopRequested || t.abort != nil { return }
-            await finish(.failed(reason: Self.couldNotOpen(app.name)), verdict: verdict, context: context)
+            await finishOpenApp(c, .failed(reason: Self.couldNotOpen(app.name)), verdict: verdict, context: context,
+                                startedAt: start, bundleID: app.bundleID, turn: t)
             return
         }
         let deadline = start.nanoseconds &+ UInt64(max(0, settings.openAppWaitMs)) * 1_000_000
@@ -3365,16 +3365,18 @@ public actor AgentLoop {
             if stopRequested { return }
             if t.abort != nil {
                 // The person took over during the wait: it ends here.
-                await finish(.interrupted, verdict: verdict, context: context)
+                await finishOpenApp(c, .interrupted, verdict: verdict, context: context, startedAt: start, bundleID: app.bundleID, turn: t)
                 return
             }
             if await launcher.isInFront(app) {
                 t.inputOK += 1
-                await finish(.ok, verdict: verdict, context: context, note: Self.opened(app.name) + several)
+                await finishOpenApp(c, .ok, verdict: verdict, context: context, note: Self.opened(app.name) + several,
+                                    startedAt: start, bundleID: app.bundleID, turn: t)
                 return
             }
             if clock.now().nanoseconds >= deadline {
-                await finish(.failed(reason: Self.didNotComeToFront(app.name)), verdict: verdict, context: context)
+                await finishOpenApp(c, .failed(reason: Self.didNotComeToFront(app.name)), verdict: verdict, context: context,
+                                    startedAt: start, bundleID: app.bundleID, turn: t)
                 return
             }
             if let at = activateAt, clock.now().nanoseconds >= at {
@@ -3382,6 +3384,21 @@ public actor AgentLoop {
                 continue
             }
             await pause(ms: 50)
+        }
+    }
+
+    /// The end of one `open-app`: its receipt (from `start`), audit entry and note. An actor
+    /// method, not a local function: Swift 6.2 takes a local async function for a nonisolated
+    /// one and refuses to send it the turn, which `runOpenApp`'s `defer` uses as well.
+    private func finishOpenApp(_ c: ParsedCommand, _ outcome: ReceiptOutcome, verdict: SafetyVerdict? = nil, context: ActionContext? = nil,
+                               note: String? = nil, startedAt start: MonotonicInstant, bundleID: String?, turn t: TurnState) async {
+        let r = Receipt(seq: c.seq, outcome: outcome, startedAt: start, finishedAt: clock.now(), frameAfter: dependencies.frames.latest()?.id)
+        addReceipt(r, t)
+        await audit(c, verdict: verdict, context: context, receipt: r)
+        if let note { pendingNotes.append(.text(note)) }
+        if outcome == .ok, dependencies.targets != nil, t.abort == nil {
+            // Rule 3: this app is the working app now; its focus is read at the next key.
+            t.expectedFocus = .afterOpenApp(bundleID: bundleID, at: clock.now())
         }
     }
 

@@ -44,7 +44,9 @@ struct SpeedLoopTests {
         async let outcome = loop.run(task: "send it")
         #expect(await waitForConfirmation(loop) != nil)
         #expect(ms(start, rig.clock.now()) < 1500, "the prompt is up at once, not after the 4 s safety call")
-        #expect(await rig.role(.safety)?.sent.count == 1, "the safety model reviews beside it")
+        // The review starts before the prompt opens, but its request reaches the safety model
+        // a few hops later than the prompt reaches this test: wait for it, do not race it.
+        #expect(await eventually(5) { await rig.role(.safety)?.sent.count == 1 }, "the safety model reviews beside it")
         await loop.confirmPending(true)
         #expect(await outcome == .done(summary: "sent", verified: nil))
         let click = try #require(await rig.hands.records.first)

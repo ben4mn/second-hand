@@ -74,6 +74,8 @@ model.events:
         type/key: each chord or piece only if the focus read right before it is the expected
                   focus and its mark lets it through (see "See before you type") ─► else not
                   run, rest of the turn dropped
+        click:    just outside the working app's window, on another app ─► not run, rest of
+                  the turn dropped (see "A click just outside the working window")
         overlay.showIntent(cmd); executor.execute(cmd, mapper) ─► Receipt         [command→executed]
      .timing:  wait ─► sleep (capped);  wait-change ─► frames.waitForSettle(after: latest)  [action→settle]
      .app:     open-app ─► launcher: resolve, safety, the person's input, open, wait until in front
@@ -332,6 +334,11 @@ turn. Send them again if they still apply." The causes and their words:
 | Hands saw the focus move between pieces of a `type` | `not run in full: the keyboard focus moved while typing; you now see where it is. Check what was typed, then send the rest again if it still applies.` |
 | Written for a frame the model was never sent | `not run: frame N was never sent to you; frames come only with a new turn, and you now see the newest one. Send this again if it still applies.` |
 | After a stale command, the rest of the turn | `not run: #4 was stale, so the rest of the turn did not run; you now see the newest screen. Send this again if it still applies.` |
+| A click just outside the working app's window, on another app (and the rest of the turn) | `not run: that point is just outside Calculator's window, on Finder; aim inside the window, or use open-app to switch apps.` |
+
+The next turn's line ends with "Send it again if it still applies." except for that last
+cause, where sending the same click again would not help: there it ends with the receipt's
+advice ("Aim inside the window, or use open-app to switch apps.").
 
 Hands' own reason when it sees the focus move (`InputExecutor.focusMovedReason`, "Focus
 moved, so I looked again.") stays as it is; the loop turns it into the words above.
@@ -495,6 +502,28 @@ Cost, in actor turns, for a model that looks:
 | `open-app "TextEdit"`, Command-N, type (the new window's text area focused 600 ms after Command-N) | 1 |
 
 With `verifyDone`, the flows with a `done` after input add one watcher check.
+
+## A click just outside the working window
+
+A click that misses the working app's window by a few points lands on whatever lies behind
+it. When that is another app's window, that app comes to the front and covers the target, and
+the rest of the run goes wrong. So before a click (any button, any count) is posted, the loop
+reads the element under the point (the same lookup as rule C), and holds the click back when
+all of these hold:
+
+- the element belongs to another app than the turn's working app (and not to Second Hand);
+- that app is a regular app, one with a Dock icon (not the Dock, the menu bar, Control Centre
+  or another system UI process): `AppFacts.isRegular`;
+- the point lies outside the frame of the working app's focused window
+  (`AppFacts.focusedWindowFrame`), by no more than `nearMissPoints` (40 points).
+
+The receipt reads `not run: that point is just outside Calculator's window, on Finder; aim
+inside the window, or use open-app to switch apps.`; the rest of the turn is held back with
+the same words, the screen settles and the next turn starts from a fresh frame. A click
+farther than 40 points from that window runs as before (a deliberate switch to another
+visible window). If any of the facts cannot be read (no element identities, no app facts,
+no focused window), the click runs as before. The facts come from
+`TargetIdentifying.appFacts(pid:)`, whose default answers nil (docs/hands.md).
 
 ## Opening apps (`open-app`)
 
@@ -742,7 +771,8 @@ Enter, Space or Escape the next keyboard command reads it `keyFocusWaitMs` after
 After a shortcut with Command, and after `open-app`, the next keyboard command waits up to
 `shortcutFocusWaitMs` (500 ms) for the focus to settle or arrive; after such a shortcut a
 `type` waits up to `shortcutTypeWaitMs` (1000 ms) from the shortcut for an element that takes
-typing. `open-app` waits up to `openAppWaitMs` (5 s) for the app to be in
+typing. A click within `nearMissPoints` (40 points) outside the working app's focused window,
+on another regular app, is held back. `open-app` waits up to `openAppWaitMs` (5 s) for the app to be in
 front with a window, and brings it forward through Accessibility after `openAppActivateMs`
 (500 ms). An answer by pointer, keyboard or terminal sooner than
 `promptMinVisibleMs` (500 ms) after its prompt appeared is refused. A watcher, safety or

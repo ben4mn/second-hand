@@ -94,10 +94,35 @@ public protocol TargetIdentifying: Sendable {
     /// True if one element is the other or one of its ancestors; false if not; nil if that
     /// cannot be read.
     func related(_ a: TargetToken, _ b: TargetToken) async -> Bool?
+    /// What the near-miss check of a click reads about the app with process id `pid`
+    /// (docs/agent-loop.md, "A click just outside the working window"). Nil if nothing can be
+    /// read; then every click runs as before.
+    func appFacts(pid: Int32) async -> AppFacts?
 }
 
 extension TargetIdentifying {
     public func related(_ a: TargetToken, _ b: TargetToken) async -> Bool? { nil }
+    public func appFacts(pid: Int32) async -> AppFacts? { nil }
+}
+
+/// One app, as the near-miss check of a click sees it (`TargetIdentifying.appFacts(pid:)`).
+/// Every field may be unknown (nil); the check then lets the click run.
+public struct AppFacts: Hashable, Sendable {
+    /// The app's name, as people see it.
+    public var name: String?
+    /// A regular app: one with a Dock icon (its activation policy is regular). False for the
+    /// Dock, the menu bar, Control Centre and the other system UI processes, and for agents
+    /// without a Dock icon.
+    public var isRegular: Bool?
+    /// The frame of the app's focused window, in screen points (the space of
+    /// `TargetIdentity.frame`). Nil: it has no focused window, or that cannot be read.
+    public var focusedWindowFrame: CGRect?
+
+    public init(name: String? = nil, isRegular: Bool? = nil, focusedWindowFrame: CGRect? = nil) {
+        self.name = name
+        self.isRegular = isRegular
+        self.focusedWindowFrame = focusedWindowFrame
+    }
 }
 
 /// What Hands' arbiter decided about an answer (`InterruptLatch.answered`).
@@ -239,6 +264,9 @@ struct HeldBack: Hashable, Sendable {
     var why: String
     /// What the model sees now and what to do, as the end of the receipt.
     var then: String
+    /// The end of the next turn's line, when sending the same command again would not help.
+    /// Nil: "Send it again if it still applies."
+    var advice: String? = nil
 
     var receipt: ReceiptOutcome { .failed(reason: "\(Receipt.notRunPrefix)\(why); \(then)") }
 
@@ -266,12 +294,22 @@ struct HeldBack: Hashable, Sendable {
     static let focusMovedWhileTyping = HeldBack(why: "the keyboard focus moved while typing",
                                                 then: "you now see where it is. Check what was typed, then send the rest again if it still applies.")
 
+    /// A click just outside the working app's focused window, on another app's window
+    /// (`AgentSettings.nearMissPoints`). Nil names: not known.
+    static func nearMiss(app: String?, other: String?) -> HeldBack {
+        let window = app.map { "\($0)'s window" } ?? "the window you are working in"
+        return HeldBack(why: "that point is just outside \(window), on \(other ?? "another app")",
+                        then: "aim inside the window, or use open-app to switch apps.",
+                        advice: "Aim inside the window, or use open-app to switch apps.")
+    }
+
     /// The receipt of a keyboard command that ran in part (its steps before the cause).
     var partly: ReceiptOutcome {
         .failed(reason: "not run in full: \(why); \(then.replacingOccurrences(of: "Send this again", with: "Send the rest again"))")
     }
 
-    /// The next turn's line: which commands ran, and that the held-back ones may be sent again.
+    /// The next turn's line: which commands ran, and that the held-back ones may be sent again
+    /// (or `advice`, when sending them again would not help).
     static func note(_ receipts: [Receipt], _ h: HeldBack) -> String? {
         let partly = receipts.filter { if case .failed(let r) = $0.outcome { r.hasPrefix("not run in full") } else { false } }.map(\.seq)
         let held = receipts.filter { $0.isHeldBack && !partly.contains($0.seq) }.map(\.seq)
@@ -282,8 +320,9 @@ struct HeldBack: Hashable, Sendable {
         if !partly.isEmpty { did.append("\(list(partly)) ran in part") }
         let notRun = (partly.isEmpty ? [] : ["the rest of \(list(partly))"]) + (held.isEmpty ? [] : [list(held)])
         let one = held.count + partly.count == 1
+        let advice = h.advice ?? "Send \(one ? "it" : "them") again if \(one ? "it still applies" : "they still apply")."
         return "\(did.isEmpty ? "Nothing ran" : did.joined(separator: " and ")); \(notRun.joined(separator: " and ")) \(one ? "was" : "were") "
-            + "not run because \(h.why). Send \(one ? "it" : "them") again if \(one ? "it still applies" : "they still apply")."
+            + "not run because \(h.why). \(advice)"
     }
 
     private static func list(_ seqs: [Int]) -> String {

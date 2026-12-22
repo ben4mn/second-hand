@@ -363,6 +363,10 @@ public struct AgentSettings: Hashable, Sendable {
     /// focus every 30 ms until an element that takes typing has it in the working app, up to
     /// this long after the shortcut, then decides as rule 2 says.
     public var shortcutTypeWaitMs: Int = 1000
+    /// A click is held back when the element under it belongs to another regular app and the
+    /// point lies outside the working app's focused window, by no more than this many points
+    /// (a near miss that would bring the other app to the front). Farther away it runs.
+    public var nearMissPoints: Double = 40
     /// `open-app`: the longest wait for the app to be in front with a window on screen.
     public var openAppWaitMs: Int = 5000
     /// `open-app`: if the app is not in front this long after the workspace was asked, the
@@ -1777,6 +1781,13 @@ public actor AgentLoop {
         } else if let targets = dependencies.targets, case .click(let at, _, _) = c.command, at != nil, let p = points.first {
             clicked = await untilStopped { await targets.identity(at: p) } ?? nil // where the click should put the focus
             if stopRequested || t.abort != nil { return }
+            // Just outside the working app's window, on another app: it would come to the front.
+            if let h = await nearMiss(under: clicked, at: p, turn: t, targets) {
+                if stopRequested || t.abort != nil { return }
+                await refuseUnseen(c, h, verdict: verdict, context: context, turn: t)
+                return
+            }
+            if stopRequested || t.abort != nil { return }
         }
 
         // Execute.
@@ -2405,6 +2416,21 @@ public actor AgentLoop {
     private func refuseUnseen(_ c: ParsedCommand, _ h: HeldBack, verdict: SafetyVerdict?, context: ActionContext, turn t: TurnState) async {
         await refuse(c, h.receipt, verdict: verdict, context: context, turn: t)
         await abortTurn(.unseen(h))
+    }
+
+    /// A click that just misses the working app's window (docs/agent-loop.md, "A click just
+    /// outside the working window"): the element under `p` belongs to another app, that app is
+    /// a regular one, and `p` lies outside the working app's focused window by no more than
+    /// `nearMissPoints`. Then it is held back: the other app would come to the front and cover
+    /// the target. Nil when any of that is not so, or cannot be read: the click runs.
+    private func nearMiss(under: TargetIdentity?, at p: CGPoint, turn t: TurnState, _ targets: any TargetIdentifying) async -> HeldBack? {
+        guard let working = t.workingApp, let under, !under.isOwnProcess, let other = under.pid, other != working else { return nil }
+        guard let otherFacts = await untilStopped({ await targets.appFacts(pid: other) }) ?? nil, otherFacts.isRegular == true else { return nil }
+        guard let workingFacts = await untilStopped({ await targets.appFacts(pid: working) }) ?? nil,
+              let window = workingFacts.focusedWindowFrame else { return nil }
+        let margin = CGFloat(max(0, settings.nearMissPoints))
+        guard !window.contains(p), window.insetBy(dx: -margin, dy: -margin).contains(p) else { return nil }
+        return .nearMiss(app: workingFacts.name, other: under.appName ?? otherFacts.name)
     }
 
     /// Input after which keyboard focus is where the agent put it: a click, a drag, keys.

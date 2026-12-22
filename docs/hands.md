@@ -169,6 +169,15 @@ number never compare equal). The agent uses it for the last-moment check of appr
 commands and for the keyboard-focus rules: keys and typing run only where the one expected
 focus is (docs/agent-loop.md, "See before you type").
 
+`TargetIdentifying.appFacts(pid:)` gives the agent three facts about one app (`AppFacts`)
+for the near-miss check of a click (docs/agent-loop.md, "A click just outside the working
+window"): its name, whether it is a regular app (a Dock icon: its activation policy is
+regular; the Dock, the menu bar, Control Centre and other system UI processes are not), and
+the frame of its focused window in screen points (the app's `AXFocusedWindow`, its position
+and size, in the space of `AXTarget.frame`). Each may be nil when it cannot be read. The
+protocol's default answers nil for all of them, and then every click runs as before: the
+runtime's `LiveContext` has to read them for the check to work in the app.
+
 ### Context handoff
 
 The agent looks up the element under each input command for its safety review, and

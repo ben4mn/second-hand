@@ -43,14 +43,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         watchPermissions()
-        // A restart (ours, or macOS's "Quit & Reopen" after a grant) comes back to the
-        // window it left, with fresh state.
+        // Our own restart comes back to the window it left; macOS's "Quit & Reopen" during
+        // a grant (the return flag) comes back to the permission list. Both with fresh state.
         let resume = ResumeStore()
         let point = resume.load()
         if point != nil { resume.clear() }
-        switch LaunchWindow.decide(resume: point, onboardingDone: model.settings.onboardingDone) {
+        switch LaunchWindow.decide(resume: point, grantPending: model.permissions.launchedWithGrantPending,
+                                   onboardingDone: model.settings.onboardingDone) {
         case .permissions?: showPermissions()
         case .onboarding(let step)?: showOnboarding(step: step) // opens by itself while the guide is not done
+        case .settingsPermissions?: showSettings(tab: .permissions)
         case nil: break
         }
         // Which keys are saved, by name only, once: after the first window, off the main
@@ -63,13 +65,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return .terminateNow
     }
 
-    /// Permission state is checked when the app becomes active and when the menu bar
-    /// menu opens (opening it does not activate the app), on top of the center's polls.
+    /// Permission state is checked when the app becomes active (with the live probe, so a
+    /// switch turned on in System Settings shows) and when the menu bar menu opens (opening
+    /// it does not activate the app), on top of the center's polls.
     private func watchPermissions() {
         let center = NotificationCenter.default
         let permissions = model.permissions
         center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { permissions.refresh() }
+            MainActor.assumeIsolated {
+                _ = Task { await permissions.appBecameActive() }
+            }
         }
         let model = self.model
         center.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { _ in
@@ -80,7 +85,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         permissions.onStatusChange = { _, status in
             WindowManager.shared.permissionStatusChanged(status, center: permissions)
-            if permissions.allNeededGranted { ResumeStore().clear() } // nothing left to come back for
         }
     }
 
@@ -173,6 +177,7 @@ struct MenuContent: View {
         Button("Quit Second Hand") {
             model.stop()
             ResumeStore().clear() // a quit by hand reopens nothing next time
+            model.permissions.forgetPendingGrant()
             NSApp.terminate(nil)
         }
         .keyboardShortcut("q")

@@ -11,8 +11,9 @@ import SecondHandRuntime
 /// `AXIsProcessTrustedWithOptions` with the prompt option and
 /// `AVCaptureDevice.requestAccess` show the system's own request; the `CGPreflight*`
 /// calls answer without prompting. The owner must check on a real build that a grant
-/// made while the app runs shows as "restart needed" (the live probe below) and that
-/// the restart brings the window back.
+/// made while the app runs shows as "restart needed" (the live probe below), that the
+/// restart brings the window back, and that after `tccutil reset` the request calls show
+/// the system's request again in the same process.
 @MainActor
 final class SystemPermissions: PermissionSystem {
     /// What the calling process can use. Also the answer of `--permission-probe`.

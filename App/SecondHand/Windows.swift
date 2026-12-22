@@ -327,7 +327,9 @@ final class WindowManager {
     var isTerminating = false
 
     func showSettings(model: AppModel) {
-        show("settings", title: "Second Hand Settings", visible: { model.settingsWindowVisible($0) }) { SettingsView(model: model) }
+        let permissions = model.permissions
+        show("settings", title: "Second Hand Settings", visible: { model.settingsWindowVisible($0) },
+             closedByHand: { permissions.closedByHand("settings") }) { SettingsView(model: model) }
         model.permissions.refresh() // the app becoming active checks again
     }
 
@@ -337,7 +339,7 @@ final class WindowManager {
         model.refreshKeys() // names only, off the main thread: the window does not wait on it
         model.noteKeyEditorOpened()
         show("onboarding", title: "Set up Second Hand", fresh: true, resumes: true,
-             visible: { permissions.setLive($0, for: "onboarding") }) {
+             visible: { permissions.setLive($0, for: "onboarding") }, closedByHand: { permissions.closedByHand("onboarding") }) {
             OnboardingView(model: model, onFinish: { [weak self] in self?.close("onboarding") },
                            onTestRun: { [weak self] task in
                                self?.close("onboarding")
@@ -349,10 +351,9 @@ final class WindowManager {
 
     func showPermissions(model: AppModel) {
         let permissions = model.permissions
-        let point = ResumePoint(window: .permissions, step: 0)
-        show("permissions", title: "Permissions", resumes: true, visible: { permissions.setLive($0, for: "permissions") }) {
-            PermissionsView(center: permissions, onGrantStarted: { ResumeStore().save(point) },
-                            onRestart: { AppRestart.relaunch(resume: point) })
+        show("permissions", title: "Permissions", resumes: true, visible: { permissions.setLive($0, for: "permissions") },
+             closedByHand: { permissions.closedByHand("permissions") }) {
+            PermissionsView(center: permissions, onRestart: { AppRestart.relaunch(resume: ResumePoint(window: .permissions, step: 0)) })
         }
     }
 
@@ -415,9 +416,11 @@ final class WindowManager {
 
     /// `visible` hears true each time the window is shown and false when it closes.
     /// `fresh` rebuilds the window (a new start step). `resumes`: closing it by hand
-    /// drops the resume point (a restart then opens nothing).
+    /// drops the resume point (a restart then opens nothing). `closedByHand` hears a close
+    /// that is not part of quitting (the permission return flag is dropped then).
     private func show<V: View>(_ id: String, title: String, fresh: Bool = false, resumes: Bool = false,
-                               visible: (@MainActor @Sendable (Bool) -> Void)? = nil, @ViewBuilder content: () -> V) {
+                               visible: (@MainActor @Sendable (Bool) -> Void)? = nil,
+                               closedByHand: (@MainActor @Sendable () -> Void)? = nil, @ViewBuilder content: () -> V) {
         if fresh, let old = windows[id] {
             if let o = closeObservers[id] { NotificationCenter.default.removeObserver(o) }
             closeObservers[id] = nil
@@ -436,7 +439,9 @@ final class WindowManager {
             MainActor.assumeIsolated {
                 visible?(false)
                 w.level = .normal
-                if resumes, self?.isTerminating == false { ResumeStore().clear() }
+                guard self?.isTerminating == false else { return }
+                if resumes { ResumeStore().clear() }
+                closedByHand?()
             }
         }
         w.makeKeyAndOrderFront(nil)

@@ -273,7 +273,7 @@ public struct PermissionRowLook: Hashable, Sendable {
             tone = .green
             state = "on"
         }
-        accessibilityLabel = "\(p.title), \(state)"
+        accessibilityLabel = isOptional ? "\(p.title), optional, \(state)" : "\(p.title), \(state)"
     }
 }
 
@@ -526,8 +526,13 @@ public final class PermissionCenter {
     /// launch opens nothing for a grant.
     public func closedByHand(_ viewer: String) {
         viewers.remove(viewer)
-        if viewers.isEmpty, asked.grantPending { asked.setGrantPending(false) }
+        if viewers.isEmpty { forgetPendingGrant() }
         updatePolling()
+    }
+
+    /// The user quit the app by hand: the next launch opens nothing for a grant.
+    public func forgetPendingGrant() {
+        if asked.grantPending { asked.setGrantPending(false) }
     }
 
     private func update(_ p: AppPermission, _ change: (inout PermissionFlow) -> Void) {

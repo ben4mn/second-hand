@@ -237,6 +237,10 @@ private func makeCenter(_ sys: FakePermissionSystem, _ asked: MemoryAsked = Memo
     #expect(asked.grantPending, "another window still shows the list")
     center.closedByHand("permissions")
     #expect(!asked.grantPending, "closed by hand: nothing opens at the next launch")
+    await center.grant(.inputMonitoring)
+    #expect(asked.grantPending)
+    center.forgetPendingGrant()
+    #expect(!asked.grantPending, "quit by hand: the same")
 }
 
 @MainActor
@@ -362,7 +366,8 @@ private func makeCenter(_ sys: FakePermissionSystem, _ asked: MemoryAsked = Memo
     #expect(look.trailing == .on && look.statusText == "On" && look.tone == .green && look.symbol == "checkmark.circle.fill")
     #expect(look.accessibilityLabel == "Screen Recording, on")
 
-    #expect(PermissionRowLook(PermissionFlow(.microphone, asked: false), now: at(0)).isOptional)
+    let mic = PermissionRowLook(PermissionFlow(.microphone, asked: false), now: at(0))
+    #expect(mic.isOptional && mic.accessibilityLabel == "Microphone, optional, off")
     #expect(!look.isOptional)
 }
 

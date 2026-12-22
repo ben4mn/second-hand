@@ -27,8 +27,7 @@ struct SettingsView: View {
                 .tag(SettingsTab.general)
             ScrollView {
                 PermissionsView(center: model.permissions, embedded: true,
-                                onGrantStarted: { ResumeStore().save(ResumePoint(window: .permissions, step: 0)) },
-                                onRestart: { AppRestart.relaunch(resume: ResumePoint(window: .permissions, step: 0)) })
+                                onRestart: { AppRestart.relaunch(resume: ResumePoint(window: .settings, step: 0)) })
                     .padding(20)
             }
             // As every tab: room under the last row, and a page longer than the window shows that it scrolls.

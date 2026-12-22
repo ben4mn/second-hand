@@ -119,12 +119,6 @@ struct OnboardingView: View {
                     Button("Back") { step -= 1 }
                         .accessibilityLabel("Back")
                 }
-                if step == 0, let off = PermissionSummary.stillOff(model.permissions) {
-                    // Seen without scrolling, next to Continue.
-                    Text(off).font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: 260, alignment: .leading)
-                }
                 Spacer()
                 if step < titles.count - 1 {
                     Button("Skip setup") { finish() }
@@ -132,13 +126,15 @@ struct OnboardingView: View {
                         .accessibilityLabel("Skip setup")
                     // Step 3 waits for an address that can run and a key (or none needed).
                     let held = step == 2 && continueHold != nil
+                    // Step 1 with a grant waiting for a restart: Restart Second Hand is the main button.
+                    let restartFirst = step == 0 && model.permissions.showsRestart
                     Button("Continue") {
                         if step == 1 { applyChoice() } // the setup changes here, not on a click
                         step += 1
                     }
                     .accessibilityLabel("Continue")
                     // Off, it looks off: the plain grey button, not a dimmed blue one.
-                    .mainAction(!held)
+                    .mainAction(!held && !restartFirst)
                     .disabled(held)
                     .help(step == 2 ? continueHold ?? "" : "")
                 } else {
@@ -160,11 +156,8 @@ struct OnboardingView: View {
     }
 
     private var permissionsStep: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            PermissionsView(center: model.permissions, embedded: true,
-                            onGrantStarted: { ResumeStore().save(ResumePoint(window: .onboarding, step: 0)) },
-                            onRestart: { AppRestart.relaunch(resume: ResumePoint(window: .onboarding, step: 0)) })
-        }
+        PermissionsView(center: model.permissions, embedded: true,
+                        onRestart: { AppRestart.relaunch(resume: ResumePoint(window: .onboarding, step: 0)) })
     }
 
     private nonisolated static let stepSpace = "onboarding.step"

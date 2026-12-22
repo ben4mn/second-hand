@@ -205,7 +205,8 @@ final class AppModel {
         }
         snapshot = SetupSnapshot(settings: loaded, catalog: catalog)
         presetOptions = SetupPicker.presets(catalog, settings: loaded)
-        permissions = preview?.permissions ?? PermissionCenter(system: SystemPermissions(), asked: UserDefaultsAskedStore())
+        permissions = preview?.permissions ?? PermissionCenter(system: SystemPermissions(), asked: UserDefaultsAskedStore(),
+                                                               build: RunningBuildIdentity(), bundleID: Bundle.main.bundleIdentifier)
         if let preview {
             environmentKeys = []
             keyEnvironment = [:]

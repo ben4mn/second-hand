@@ -27,16 +27,26 @@ error).
   `textDelta`.
 - **Pictures.** Frames go inline as base64 (Anthropic `image` blocks, OpenAI
   `input_image` / `image_url` data URIs) with a `Frame N (WxH pixels):` label.
-  History keeps the newest `maxHistoryImages` (2) earlier pictures; older ones are
-  replaced by `Frame N (picture no longer shown).` in batches, so the cached prefix
-  changes rarely. History is trimmed to half once it passes `maxHistoryTurns`.
-  Watcher and safety sessions are stateless (no history).
+  Each actor and planner request carries the current picture only
+  (`maxHistoryImages` 0): earlier turns stay in the history as text, with their
+  commands, receipts and `Frame N (picture no longer shown).` Measured on a fast vision
+  model (85 streamed calls), 2 earlier pictures took the median first command from 1.7 s
+  to 1.9 s and 4 to 2.8 s, and they moved its clicks about 37 points sideways (hits fell
+  from 20 of 20 to 8 of 20). A model that does better with earlier pictures can ask for
+  0 to 4 in the catalog (`historyImages`); then older ones are replaced by the same line
+  in batches, so the cached prefix changes rarely. History is trimmed to half once it
+  passes `maxHistoryTurns`. Watcher and safety sessions are stateless (no history).
 - **Prompt caching.** Request JSON is built with sorted keys so the prefix is
-  byte-stable. Anthropic: `cache_control` on the system prompt and on the last block
-  of the newest user message (2 of the 4 allowed breakpoints). OpenAI: automatic
-  prefix caching with a stable `prompt_cache_key` per role and system prompt;
-  explicit breakpoints are opt-in. Cache reads and writes are reported in
-  `TokenUsage.cachedInputTokens` / `cacheWriteInputTokens`.
+  byte-stable. Anthropic: `cache_control` on the system prompt and on one more block
+  (2 of the 4 allowed breakpoints). With a text history that block is the last earlier
+  reply: the newest turn's picture is gone from the next request, so caching it would
+  only cost a cache write, while everything up to the last reply is repeated byte for
+  byte. With `historyImages` above 0 it is the last block of the newest user message, as
+  before. OpenAI: automatic prefix caching with a stable `prompt_cache_key` per role
+  and system prompt; explicit breakpoints are opt-in and follow the same rule (on the
+  newest earlier user turn for a text history). Cache reads and writes are reported in
+  `TokenUsage.cachedInputTokens` / `cacheWriteInputTokens`. On the server measured
+  above, cache hits were not faster.
 - **Retries.** 408, 429, 5xx (including Anthropic 529 overloaded) and network
   errors are retried before the stream starts: exponential backoff from 0.5 s,
   capped at 8 s, honoring `retry-after`, up to 3 retries. A stream that fails after
@@ -52,7 +62,27 @@ error).
   before (a 429), the turn fails with that error rather than a bare timeout. Nothing ran
   yet: the same input is resent (`maxTurnRetries`), after at least the server's
   `retry-after`. Input ran: the loop pauses with the error.
-- **Interrupt.** `interrupt()` cancels the HTTP task and emits
+- **Hedged requests.** On that server 9 of 85 calls waited more than 3 s for the first
+  byte (one 10.3 s), while the rest of a reply takes 0.2 to 0.3 s once it starts. So when
+  a streamed call of any role has said nothing after `hedgeAfterMs` (1200 ms), an
+  identical copy of the request goes out, and a third at 2.5 times as long (3000 ms):
+  never more than 3. The first copy whose stream carries text or reasoning (or a whole,
+  empty reply) wins; an event with only a role, usage or an empty delta does not. The
+  others are cancelled at that moment and only the winner's events reach the caller, so
+  there is one reply and its token counts. Before a winner, a failed copy fails the call
+  only when no other copy is still out, and then with the first error; a copy's own
+  retries work as before, but its backoff is announced (`retrying`) only when no other
+  copy is out. A 429 or a `retry-after` answer starts no more copies. `interrupt()` and
+  `close()` cancel every copy. The first copy goes out on the shared connection (no new
+  handshake); the third on the client's spare connection, so a half-open shared
+  connection cannot hold all three. If that third copy wins while the others heard
+  nothing at all, not even headers, the shared connection is replaced. Off for a server
+  on this machine or the local network (`ProviderSessionFactory.isLocalNetwork`: one
+  machine would only do the work twice), for a catalog model with `streaming: false`,
+  and with `hedgeAfterMs: 0` in the catalog. Live sessions do not use the HTTP core.
+  `TokenUsage.requestsSent` (1 to 3) says how many copies a turn sent. The timer is
+  `ProviderEnvironment.hedgeSleep`, so tests decide when it fires.
+- **Interrupt.** `interrupt()` cancels every HTTP request of the turn and emits
   `turnFinished(.interrupted)` at once; the partial reply stays in history.
 - **Connections.** Ephemeral `URLSession`s (HTTP/2 reuse). A factory from
   `sharingConnections()` (the runtime makes one per task) gives every session it builds
@@ -61,10 +91,12 @@ error).
   open the connection early (`prewarm`), once per client. Without sharing each session
   has its own `URLSession`, as before. A shared connection must not become a shared
   failure: when a request times out or loses its connection, or is interrupted after
-  making no progress for `staleConnectionSeconds` (15 s; the agent's stall limits are
-  longer), the client's `URLSession` is replaced (the old one finishes its requests and
+  making no progress for `staleConnectionSeconds` (8 s, below the agent's 10 s role-call
+  timeout), the client's `URLSession` is replaced (the old one finishes its requests and
   takes no new ones), so the resend and every other role on that host start a fresh
-  connection.
+  connection. Otherwise one `URLSession` serves every turn and every role of a run on
+  that host, so later requests pay no new TLS handshake; the runtime makes the factory
+  once per run (`LiveEnvironment.makeComponents`).
 - **Keys.** Read from the Keychain by account (`KeychainKeyResolver`) at `start`,
   kept in memory only for the session. The runtime's factory for a task wraps its
   resolver in `OnceKeyResolver`, which keeps a key after its first read. The key check
@@ -308,9 +340,10 @@ counted, never thrown into the loop.
 
 ## Contract changes (additive)
 
-- `TokenUsage.cacheWriteInputTokens` (default 0).
+- `TokenUsage.cacheWriteInputTokens` (default 0), `TokenUsage.requestsSent` (default 1).
 - `CatalogModel.coordinateSpace` (`pixels`/`norm1000`/`resizedPixels`), `imageResize`,
-  `maxImageLongSide`, `liveOnly`, `extraParams`, `turnReminder` (all optional, default nil).
+  `maxImageLongSide`, `liveOnly`, `extraParams`, `turnReminder`, `historyImages`,
+  `hedgeAfterMs` (all optional, default nil).
 - `ProviderCapabilities.modelImageResize` (default nil) and
   `modelPictureSize(for:)`: the agent maps `resizedPixels` answers against the size
   the model saw. New Protocol types `ImageResizeRule`, `ModelCoordinateSpace`,

@@ -59,15 +59,15 @@ func anthropicRequestIsExact() async throws {
     Receipts: #3 stale
     Note: The user moved or clicked the mouse, so your remaining commands were dropped. Look at the new frame before acting.
     """)
-    #expect((content[2]["cache_control"] as? [String: Any])?["type"] as? String == "ephemeral", "breakpoint on the newest block")
-    #expect(content[0]["cache_control"] == nil && content[1]["cache_control"] == nil)
+    #expect(content.allSatisfy { $0["cache_control"] == nil }, "the current picture leaves the history next turn, so it is not cached")
     #expect(!String(decoding: req.body, as: UTF8.self).contains("\\/"), "no escaped slashes")
 }
 
+/// A model that keeps earlier pictures (catalog `historyImages`): the newest turn is cached.
 @Test(.timeLimit(.minutes(1)))
 func anthropicHistoryIsByteStableAndCached() async throws {
     let stub = StubHost([.sse(try fixture("anthropic-stream")), .sse(try fixture("anthropic-stream"))])
-    let s = anthropic(stub)
+    let s = anthropic(stub, options: SessionOptions(maxHistoryImages: 2))
     var reader = EventReader(s)
     try await s.start(config())
     let first = TurnInput(userText: "Save", frames: [sentFrame(1)])
@@ -430,7 +430,7 @@ func openAIExplicitCacheBreakpoints() async throws {
     let stub = StubHost([.sse(try fixture("openai-responses-incomplete"))])
     let s = OpenAIResponsesSession(options: OpenAIResponsesOptions(baseURL: stub.url("v1"), imageDetail: nil, explicitCacheBreakpoints: true,
                                                                    promptCacheKey: "fixed"),
-                                   keys: keys, environment: stub.environment())
+                                   keys: keys, environment: stub.environment(), sessionOptions: SessionOptions(maxHistoryImages: 2))
     var reader = EventReader(s)
     try await s.start(config(account: "apikey.openAI"))
     try await s.send(TurnInput(userText: "x", frames: [sentFrame()]))

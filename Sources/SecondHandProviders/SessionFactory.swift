@@ -123,6 +123,11 @@ public struct ProviderSessionFactory: Sendable {
         if let m = catalog.model(choice) {
             sessionOptions.extraBody.merge(m.extraParams ?? [:]) { _, model in model }
             sessionOptions.turnReminder = m.turnReminder ?? sessionOptions.turnReminder
+            if let n = m.historyImages { sessionOptions.maxHistoryImages = min(4, max(0, n)) }
+            if let ms = m.hedgeAfterMs { sessionOptions.hedgeAfterMs = max(0, ms) }
+            // A model that does not stream says nothing until its whole reply is ready, so it
+            // would always look stalled: no copies.
+            if !m.streaming { sessionOptions.hedgeAfterMs = 0 }
         }
         sessionOptions.imageResize = caps.modelImageResize
         switch choice.provider {

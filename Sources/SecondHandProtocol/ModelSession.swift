@@ -194,11 +194,16 @@ public struct TokenUsage: Hashable, Sendable {
     public var cachedInputTokens: Int
     /// Input tokens written to the prompt cache (0 when the provider does not say).
     public var cacheWriteInputTokens: Int
-    public init(inputTokens: Int = 0, outputTokens: Int = 0, cachedInputTokens: Int = 0, cacheWriteInputTokens: Int = 0) {
+    /// Copies of the request sent for this turn: 1, or 2 to 3 when the first was slow to
+    /// answer and identical copies went out (hedged requests; the token counts are the
+    /// winner's). A resend after an error answer is not counted.
+    public var requestsSent: Int
+    public init(inputTokens: Int = 0, outputTokens: Int = 0, cachedInputTokens: Int = 0, cacheWriteInputTokens: Int = 0, requestsSent: Int = 1) {
         self.inputTokens = inputTokens
         self.outputTokens = outputTokens
         self.cachedInputTokens = cachedInputTokens
         self.cacheWriteInputTokens = cacheWriteInputTokens
+        self.requestsSent = requestsSent
     }
 }
 

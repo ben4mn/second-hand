@@ -53,6 +53,13 @@ public struct CatalogModel: Hashable, Sendable, Codable {
     /// Text added to the end of the newest actor turn only, never kept in history. For
     /// small models that drift from the system prompt's reply format.
     public var turnReminder: String?
+    /// Earlier pictures kept in actor and planner requests, 0 to 4 (nil: 0, the current
+    /// picture only). For a model that works better seeing a few earlier screens.
+    public var historyImages: Int?
+    /// Milliseconds without output before an identical copy of a request goes out (a third
+    /// at 2.5 times as long); 0 switches copies off for this model (nil: 1200). Never on a
+    /// local server.
+    public var hedgeAfterMs: Int?
 
     public var choice: ModelChoice { ModelChoice(provider: provider, modelID: modelID) }
 
@@ -60,7 +67,10 @@ public struct CatalogModel: Hashable, Sendable, Codable {
                 liveAudio: Bool = false, streaming: Bool = true, firstTokenMs: Int? = nil, grounding: GroundingTier? = nil,
                 recommendedRoles: [ModelRole] = [], cost: CostHint = .medium, notes: String = "", verified: Bool = false,
                 coordinateSpace: ModelCoordinateSpace? = nil, imageResize: ImageResizeRule? = nil, maxImageLongSide: Int? = nil,
-                liveOnly: Bool? = nil, extraParams: [String: JSONValue]? = nil, turnReminder: String? = nil) {
+                liveOnly: Bool? = nil, extraParams: [String: JSONValue]? = nil, turnReminder: String? = nil,
+                historyImages: Int? = nil, hedgeAfterMs: Int? = nil) {
+        self.historyImages = historyImages
+        self.hedgeAfterMs = hedgeAfterMs
         self.provider = provider
         self.modelID = modelID
         self.displayName = displayName

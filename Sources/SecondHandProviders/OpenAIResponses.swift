@@ -75,12 +75,17 @@ struct OpenAIResponsesWire: WireAdapter {
         var system: [String: Any] = ["type": "input_text", "text": ctx.config.systemPrompt]
         if explicit { system["prompt_cache_breakpoint"] = breakpoint }
         var input: [[String: Any]] = [["role": "developer", "content": [system]]]
-        for h in ctx.history {
-            input.append(["role": "user", "content": content(TurnRenderer.parts(h.input, includeImages: h.includeImages, space: space, resize: ctx.imageResize))])
+        // A text history marks its newest earlier user turn (replies are plain strings here);
+        // with earlier pictures kept, the newest turn is marked.
+        let markHistoryEnd = explicit && ctx.stateful && ctx.cacheHistoryEnd
+        for (i, h) in ctx.history.enumerated() {
+            var user = content(TurnRenderer.parts(h.input, includeImages: h.includeImages, space: space, resize: ctx.imageResize))
+            if markHistoryEnd, i == ctx.history.count - 1, !user.isEmpty { user[user.count - 1]["prompt_cache_breakpoint"] = breakpoint }
+            input.append(["role": "user", "content": user])
             input.append(["role": "assistant", "content": h.output])
         }
         var current = content(TurnRenderer.parts(ctx.input, includeImages: true, space: space, resize: ctx.imageResize))
-        if explicit, ctx.stateful, !current.isEmpty { current[current.count - 1]["prompt_cache_breakpoint"] = breakpoint }
+        if explicit, ctx.stateful, !ctx.cacheHistoryEnd, !current.isEmpty { current[current.count - 1]["prompt_cache_breakpoint"] = breakpoint }
         input.append(["role": "user", "content": current])
 
         var body: [String: Any] = [

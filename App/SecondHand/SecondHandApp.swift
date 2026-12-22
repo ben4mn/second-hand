@@ -11,9 +11,10 @@ struct SecondHandApp: App {
         MenuBarExtra {
             MenuContent(model: delegate.model, delegate: delegate)
         } label: {
-            // A QA copy has its own icon, so it is never taken for the real app.
+            // A QA copy has its own icon, so it is never taken for the real app. Filled while a
+            // task runs, and while a session that stays open listens for the next request.
             Image(systemName: AppIdentity.isTestCopy(bundleID: Bundle.main.bundleIdentifier) ? "testtube.2"
-                : delegate.model.isRunning ? "hand.point.up.left.fill" : "hand.point.up.left")
+                : delegate.model.isRunning || delegate.model.listensForNextRequest ? "hand.point.up.left.fill" : "hand.point.up.left")
         }
     }
 }
@@ -128,6 +129,12 @@ struct MenuContent: View {
     var body: some View {
         if model.isRunning {
             Text(model.hud.title)
+            Button("Stop") { model.stop() }
+            Divider()
+        } else if model.waitsForNextRequest {
+            // The session waits for the next request: "Listening" while the microphone is on,
+            // else the result's headline, as the pill says. Stop ends the session.
+            Text(model.listensForNextRequest ? NextRequestCopy.listeningTitle : model.hud.title)
             Button("Stop") { model.stop() }
             Divider()
         } else {

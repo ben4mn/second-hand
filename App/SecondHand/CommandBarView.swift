@@ -42,7 +42,8 @@ struct CommandBarView: View {
                 }
                 ZStack(alignment: .leading) {
                     // Grows to four lines, then scrolls: the user can read what Run will do.
-                    TextField(voice.isListening ? "Listening…" : "What should I do?", text: $model.commandText, axis: .vertical)
+                    TextField(voice.isListening ? "Listening…" : model.waitsForNextRequest ? "What's next?" : "What should I do?",
+                              text: $model.commandText, axis: .vertical)
                         .lineLimit(1...4)
                         .textFieldStyle(.plain)
                         .font(.title2)
@@ -254,6 +255,10 @@ struct CommandBarView: View {
         }
         if let e = voice.error { return (e, "waveform") }
         if case .preparing = voice.availability, let s = voice.availability?.summary { return (s, "waveform") }
+        if voice.isListening, model.waitsForNextRequest {
+            // The session takes what is said as its next request when the utterance ends.
+            return ("Listening. What you say next runs when you stop talking.", "waveform")
+        }
         if voice.isListening {
             return (model.settings.voice.runWhenUserStopsTalking ? "Listening. The task runs when you stop talking." : "Listening. Press Run when you are done.",
                     "waveform")

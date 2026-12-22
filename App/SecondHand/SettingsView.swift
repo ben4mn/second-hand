@@ -456,6 +456,33 @@ private struct KeyRow: View {
     }
 }
 
+// MARK: - After a task
+
+/// "Keep the session open after a task" (`AppSettings.keepsSessionOpen`) and its silence
+/// limit. For typed and spoken tasks alike, so it has its own section, not Voice's.
+private struct SessionSection: View {
+    let model: AppModel
+
+    var body: some View {
+        Section(SessionSettingCopy.header) {
+            VStack(alignment: .leading, spacing: 2) {
+                Toggle(SessionSettingCopy.title, isOn: Binding(get: { model.settings.keepsSessionOpen },
+                                                               set: { v in model.update { $0.keepsSessionOpen = v } }))
+                Text(SessionSettingCopy.caption)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Picker(SessionSettingCopy.silenceTitle, selection: Binding(get: { model.settings.silenceLimitSeconds },
+                                                                       set: { v in model.update { $0.silenceLimitSeconds = v } })) {
+                ForEach(AppSettings.silenceChoices, id: \.self) { s in
+                    Text(SessionSettingCopy.choice(s)).tag(s)
+                }
+            }
+            .disabled(!model.settings.keepsSessionOpen)
+        }
+    }
+}
+
 // MARK: - Voice
 
 /// Microphone and speech preferences, with a line saying whether voice can run here.
@@ -499,7 +526,8 @@ private struct VoiceSection: View {
             Text("Voice")
         } footer: {
             // How to talk only where talking works.
-            Text((available ? "Press ⌘L in the command bar to talk. While a task runs, talk over the agent to redirect it, or say \"stop\". " : "")
+            Text((available ? "Press ⌘L in the command bar to talk. While a task runs, talk over the agent to redirect it, or say \"stop\". "
+                    + (model.settings.keepsSessionOpen ? "After it, while the pill shows Listening, say what's next. " : "") : "")
                  + "Speech is turned into text on this Mac: audio never leaves it, and neither audio nor what you said is saved or logged.")
                 .font(.caption).foregroundStyle(.secondary)
         }
@@ -559,6 +587,8 @@ struct GeneralPane: View {
                     NoticeLabel(text: HotkeyNotice.settingsMessage(model.settings.hotkey), symbol: "exclamationmark.triangle.fill", tint: .attention)
                 }
             }
+
+            SessionSection(model: model)
 
             VoiceSection(model: model)
 

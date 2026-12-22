@@ -411,6 +411,18 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
         add("settings-general-full", "Settings", "General, voice ready, whole page") {
             Self.settings(Fixtures.gatewayModel(), tab: .general, height: 1500)
         }
+        add("settings-general-session", "Settings", "General, default size, voice ready: Keep the session open after a task (on) and End after silence of, under the shortcut") {
+            Self.settings(Fixtures.gatewayModel(), tab: .general)
+        }
+        add("settings-general-session-min-size", "Settings", "General, smallest window: the session switch, its caption and the silence picker fit") {
+            Self.settings(Fixtures.gatewayModel(), tab: .general, size: WindowManager.settingsMinSize)
+        }
+        add("settings-general-session-off", "Settings", "General, default size, Keep the session open after a task off: the silence picker off") {
+            var s = Fixtures.gatewaySettings()
+            s.keepsSessionOpen = false
+            s.silenceLimitSeconds = 30
+            return Self.settings(Fixtures.gatewayModel(settings: s), tab: .general)
+        }
         add("settings-permissions", "Settings", "Permissions, two on, one restart needed") {
             Self.settings(Fixtures.gatewayModel(permissions: await Fixtures.center(usable: [.accessibility, .microphone, .inputMonitoring], restart: [.screenRecording])),
                           tab: .permissions)
@@ -492,6 +504,15 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
                 // Built when drawn, so every pill's clock reads about 0:14.
                 let model = Fixtures.model()
                 model.loadPreview(hud: Fixtures.huds().first { $0.0 == name }?.2 ?? HUDState())
+                return Self.hudPanel(model)
+            }
+        }
+        // A session that stays open after a task, between requests.
+        for w in Fixtures.waitingHuds() {
+            add(w.name, "HUD", w.state) {
+                let model = Fixtures.model()
+                let fresh = Fixtures.waitingHuds().first { $0.name == w.name } ?? w // built when drawn: the clock reads 0:14
+                model.loadPreview(hud: fresh.hud, voice: fresh.voice, nextRequestEndsIn: fresh.endsIn)
                 return Self.hudPanel(model)
             }
         }
@@ -837,6 +858,55 @@ private enum Fixtures {
             MenuSetupState(missingPermissions: none, restartNeeded: none, missingKeys: [], cannotRun: nil, unknownSetup: nil, keysKnown: false),
         ]
         return states.map { $0.line(setupName: "My Gateway Fast") }
+    }
+
+    /// A pill between requests of a session that stays open, with the microphone (the
+    /// command bar's, as `AppModel.voice`) and the last seconds.
+    struct WaitingHUD {
+        var name: String
+        var state: String
+        var hud: HUDState
+        var voice: VoiceCaption
+        var endsIn: Int?
+    }
+
+    static func waitingHuds() -> [WaitingHUD] {
+        let start = Date().addingTimeInterval(-14) // the result's time reads 0:14
+        let summary = "Renamed IMG_0412, IMG_0413 and IMG_0415 to 2026-12-01, 2026-12-03 and 2026-12-03-2."
+        func voice(_ events: [VoiceEvent]) -> VoiceCaption {
+            var v = VoiceCaption()
+            v.apply(.availability(.ready))
+            for e in events { v.apply(e) }
+            return v
+        }
+        let on: [VoiceEvent] = [.listening(true), .level(0.2)]
+        let speaking: [VoiceEvent] = on + [.speechStarted, .level(0.6),
+                                           .draft(VoiceDraft(finalized: "now sort the folder by name", volatile: "and open the newest"))]
+        func waiting(_ events: [VoiceEvent], verified: Bool? = nil) -> HUDState {
+            var h = HUDState(task: longTask, startedAt: start)
+            h.apply(.started(task: longTask), now: start)
+            h.apply(.state(.acting), now: start)
+            h.apply(.requestFinished(summary: summary, verified: verified), now: start.addingTimeInterval(14))
+            h.apply(.state(.waitingForUser(.nextRequest)))
+            h.apply(.waitingForNextRequest)
+            for e in events { h.apply(.voice(e)) }
+            return h
+        }
+        var next = waiting(on)
+        next.apply(.requestStarted(number: 2, text: "Now sort the folder by name and open the newest photo in Preview", source: .voice), now: start)
+        next.apply(.state(.thinking), now: start)
+        return [
+            WaitingHUD(name: "hud-listening-after-result", state: "Session open after a task: Listening, the result (not checked) under it, say what's next",
+                       hud: waiting(on), voice: voice(on)),
+            WaitingHUD(name: "hud-listening-caption", state: "Session open after a task: Listening, the person speaks, the live caption under the result",
+                       hud: waiting(speaking), voice: voice(speaking)),
+            WaitingHUD(name: "hud-listening-ends-in", state: "Session open after a task: the last 10 seconds counted out (Ends in 8 s)",
+                       hud: waiting(on, verified: true), voice: voice(on), endsIn: 8),
+            WaitingHUD(name: "hud-waiting-microphone-off", state: "Session open after a task, microphone off: the result, the command bar goes on, a Listen button",
+                       hud: waiting([]), voice: voice([])),
+            WaitingHUD(name: "hud-next-request", state: "The next request started by voice: the running look with its own text and clock",
+                       hud: next, voice: voice(on)),
+        ]
     }
 
     static func huds() -> [(String, String, HUDState)] {

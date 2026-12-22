@@ -149,6 +149,27 @@ final class AppModel {
     /// Called when the HUD's mode changes (the pill decides whether it takes the mouse).
     @ObservationIgnored var onHUDModeChange: ((HUDState.Mode) -> Void)?
 
+    // A session that stays open after a task (`AppSettings.keepsSessionOpen`).
+
+    /// The clock that ends the wait for the next request (`NextRequestClock`), its tick, and
+    /// when the loop's own limit was last restarted.
+    @ObservationIgnored private var waitClock: NextRequestClock?
+    @ObservationIgnored private var waitTask: Task<Void, Never>?
+    @ObservationIgnored private var lastHeartbeat = Date.distantPast
+    /// "Ends in N s" in the last seconds of the wait, nil otherwise.
+    private(set) var nextRequestEndsIn: Int?
+    /// The silence limit the running session started with.
+    @ObservationIgnored private var sessionSilenceLimit = TimeInterval(AppSettings().silenceLimitSeconds)
+    /// Which of the session's results go into recent runs: each request's own.
+    @ObservationIgnored private var recorder = RunRecorder()
+    /// The pill's panel is on screen (`onHUDVisibility`).
+    @ObservationIgnored private var pillShown = false
+    /// The conversation was ended from the wait and the pill hidden at once, before the
+    /// session's end arrived.
+    @ObservationIgnored private var pillHiddenEarly = false
+    /// A task typed while the session was ending: it starts once the session has ended.
+    @ObservationIgnored private var pendingTask: String?
+
     /// Fixed state for `--render-screens`: the model then touches no Keychain, starts no
     /// voice and makes no permission calls.
     struct Preview {
@@ -233,8 +254,10 @@ final class AppModel {
     func loadPreview(hud: HUDState = HUDState(), recent: RecentRuns = RecentRuns(), commandText: String = "",
                      hotkeyAvailable: Bool = true, allowArmed: Bool = true, keyTest: KeyTestStatus = .idle,
                      emptyKeyCommand: Bool = false, unsavedKeyCommand: String? = nil, check: CheckStatus = .idle,
-                     addressDraft: String? = nil) {
+                     addressDraft: String? = nil, voice: VoiceCaption? = nil, nextRequestEndsIn: Int? = nil) {
         guard isPreview else { return }
+        if let voice { self.voice = voice }
+        self.nextRequestEndsIn = nextRequestEndsIn
         self.check = check
         previewAddressDraft = addressDraft
         self.hud = hud
@@ -271,6 +294,8 @@ final class AppModel {
         if hotkeyChanged { onHotkeyChange?(s.hotkey) }
         if voiceChanged { applyVoiceSettings() }
         if case .done = check { check = .idle }
+        // Turned off while a session waits for the next request: that session ends now.
+        if previous.keepsSessionOpen, !s.keepsSessionOpen { endConversation() }
     }
 
     /// The result of registering the shortcut.
@@ -609,6 +634,12 @@ final class AppModel {
 
     var isRunning: Bool { hud.isActive }
 
+    /// A session that stays open after a task waits for the next request: what is said or
+    /// typed next goes on in it (`HUDState.waitsForNextRequest`).
+    var waitsForNextRequest: Bool { hud.waitsForNextRequest }
+    /// It waits with the microphone on: the pill and the menu say "Listening".
+    var listensForNextRequest: Bool { hud.waitsForNextRequest && voice.isListening }
+
     func canRun(_ task: String) -> Bool {
         serverProblem == nil
             && CommandBarLogic.canRun(task: task, isRunning: isRunning, banner: banner, runAnyway: runAnyway, missingKeys: missingKeys)
@@ -664,9 +695,14 @@ final class AppModel {
     /// Starts a task on the real screen. Only the user starts runs (command bar, its
     /// microphone, onboarding test); nothing in the app starts one on its own. False if
     /// it did not start: the setup cannot run, or a permission is missing (checked now).
+    /// While a session waits for the next request, the task is that request.
     @discardableResult
     func start(_ task: String) -> Bool {
-        guard session == nil, serverProblem == nil else { return false }
+        if let s = session {
+            guard hud.waitsForNextRequest else { return false } // a task runs: as before
+            return submitNext(task, to: s)
+        }
+        guard serverProblem == nil else { return false }
         permissions.refresh()
         switch RunStartCheck.decide(task: task, isRunning: isRunning, banner: banner, runAnyway: runAnyway,
                                     missingKeys: missingKeys, missingPermissions: missingRunPermissions) {
@@ -684,10 +720,13 @@ final class AppModel {
         warmKeyFailure = nil
         session = s
         sessionKeyFailure = failure
+        sessionSilenceLimit = TimeInterval(settings.silenceLimitSeconds)
+        recorder = RunRecorder()
+        pillHiddenEarly = false
         setHUD(HUDState(task: task)) // the pill names the task at once
         confirmationGate = ConfirmationGate()
         updateAllowArming()
-        onHUDVisibility?(true)
+        setPill(true)
         onTaskStarted?()
         commandText = ""
         let anyway = runAnyway
@@ -726,10 +765,12 @@ final class AppModel {
         if a.endRun { Task { [session] in await session?.stop() } }
     }
 
-    /// Folds a batch of events into the HUD with one change, so it redraws once.
+    /// Folds a batch of events into the HUD with one change, so it redraws once. Each
+    /// request of a session that stays open goes into recent runs as it ends (`RunRecorder`).
     private func apply(_ batch: [SessionEvent]) {
         var h = hud
         var outcome: SessionOutcome?
+        var nextStarted = false
         let gateBefore = confirmationGate
         let now = Date()
         for e in batch {
@@ -737,10 +778,30 @@ final class AppModel {
             noteKeyRefusal(e, in: &h)
             h.apply(e, now: now)
             confirmationGate.observe(e, now: now)
+            if let entry = recorder.entry(after: e, hud: h, now: now) {
+                recent.record(task: entry.task, result: entry.result, duration: entry.duration, finishedAt: entry.finishedAt)
+            }
+            if case .requestFinished = e {
+                // The kind only, as at the end of a run.
+                Log.app.info("Request finished: \(h.result?.headline ?? "", privacy: .public)")
+            }
+            if case .requestStarted = e { nextStarted = true }
             if case .finished(let o) = e { outcome = o }
         }
         setHUD(h)
         if confirmationGate != gateBefore { updateAllowArming() }
+        if nextStarted {
+            // The agent acts again: the pill gives up the keyboard (a click on its result may
+            // have made it key), and a spoken next request closes the bar, as a spoken task does.
+            onPromptAnswered?()
+            if commandBarOpen { onTaskStarted?() }
+        }
+        if pillHiddenEarly, h.isActive {
+            // The session was ended from the wait, but a request had already started: show it.
+            pillHiddenEarly = false
+            setPill(true)
+        }
+        syncWait()
         if let outcome { finished(outcome) }
     }
 
@@ -772,15 +833,121 @@ final class AppModel {
     private func finished(_ outcome: SessionOutcome) {
         session = nil
         sessionKeyFailure = nil
-        if let result = hud.result {
-            recent.record(task: hud.task, result: result, duration: hud.elapsed(), finishedAt: hud.finishedAt ?? Date())
-        }
+        endWait()
         Task { [voiceController] in await voiceController?.attach(nil) }
         if !commandBarOpen { stopListening() } // speech after a run never starts another one
         // The kind only: a summary can describe what was on screen, and the log is kept on disk.
         let headline = hud.result?.headline ?? ""
         Log.app.info("Run finished: \(headline, privacy: .public) (exit code \(outcome.exitCode))")
-        scheduleHide()
+        // Ended while it waited for the next request: that result was on screen already, so
+        // the pill goes away now. Any other end shows its result as before.
+        if hud.hidesAtOnce || pillHiddenEarly { dismissHUD() } else { scheduleHide() }
+        if let task = pendingTask {
+            pendingTask = nil
+            if !start(task) { commandText = task } // not ready: the bar shows why
+        }
+    }
+
+    // MARK: A session that stays open
+
+    /// The next request, typed in the command bar while the session waits for it.
+    private func submitNext(_ task: String, to s: Session) -> Bool {
+        let text = task.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return false }
+        onTaskStarted?() // the bar closes, as when a task starts
+        commandText = ""
+        Task { [weak self] in
+            guard await !s.submitRequest(text, source: .userInterface), let self else { return }
+            // The session was ending (its limit, the end words): the task starts once it has ended.
+            if self.session === s {
+                self.pendingTask = text
+            } else if !self.start(text) {
+                self.commandText = text
+            }
+        }
+        return true
+    }
+
+    /// Ends a session that waits for the next request: the pill's close button, Stop, the
+    /// end of its clock. The pill goes away at once (its result was on screen), and the
+    /// microphone with it unless the command bar is open. Nothing in any other state.
+    func endConversation() {
+        guard hud.waitsForNextRequest, let s = session else { return }
+        endWait()
+        pillHiddenEarly = true
+        setPill(false)
+        Task { await s.endConversation() }
+    }
+
+    /// Starts or stops the wait's clock as the HUD says the session waits.
+    private func syncWait() {
+        if hud.waitsForNextRequest, session != nil {
+            if waitClock == nil { beginWait() }
+        } else if waitClock != nil {
+            endWait()
+        }
+    }
+
+    private func beginWait() {
+        let now = Date()
+        hideTask?.cancel()
+        waitClock = NextRequestClock(listeningLimit: sessionSilenceLimit, listening: voice.isListening, now: now)
+        heartbeat(now)
+        waitTask?.cancel()
+        waitTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard let self, !Task.isCancelled else { return }
+                self.tickWait()
+            }
+        }
+    }
+
+    private func endWait() {
+        waitTask?.cancel()
+        waitTask = nil
+        waitClock = nil
+        if nextRequestEndsIn != nil { nextRequestEndsIn = nil }
+    }
+
+    /// Moves the wait's clock on: the pointer over the pill, the open command bar and speech
+    /// hold it; the microphone picks its limit. At the end the conversation ends; until then
+    /// the loop's own limit is restarted every `NextRequestClock.heartbeat` seconds.
+    private func tickWait() {
+        guard var c = waitClock else { return }
+        let now = Date()
+        c.update(NextRequestClock.Facts(listening: voice.isListening, pointerOver: isPointerOverHUD?() ?? false,
+                                        commandBarOpen: commandBarOpen, speaking: voice.isListening && voice.isSpeaking), now: now)
+        waitClock = c
+        let endsIn = c.endsIn(now: now)
+        if endsIn != nextRequestEndsIn { nextRequestEndsIn = endsIn }
+        if c.isOver(now: now) {
+            Log.app.info("Session ended: no next request within its limit")
+            endConversation()
+            return
+        }
+        if now.timeIntervalSince(lastHeartbeat) >= NextRequestClock.heartbeat { heartbeat(now) }
+    }
+
+    /// Restarts the loop's own limit (`Session.restartIdleClock`), a backstop past the app's.
+    private func heartbeat(_ now: Date) {
+        lastHeartbeat = now
+        Task { [session] in await session?.restartIdleClock() }
+    }
+
+    /// Shows or hides the pill's panel.
+    private func setPill(_ visible: Bool) {
+        pillShown = visible
+        onHUDVisibility?(visible)
+        if !visible { enforceMicrophoneRule() }
+    }
+
+    /// The microphone is never on with nothing on screen (`MicrophoneRule`): checked when
+    /// the pill hides, the command bar closes and the microphone turns on.
+    private func enforceMicrophoneRule() {
+        guard !isPreview, MicrophoneRule.mustStop(listening: voice.isListening, pillShown: pillShown, commandBarOpen: commandBarOpen) else { return }
+        Log.app.info("Microphone turned off: nothing on screen showed it")
+        stopListening()
     }
 
     /// A finished result hides after `RunResult.hideAfterSeconds`, counted only while the
@@ -801,10 +968,15 @@ final class AppModel {
     }
 
     func dismissHUD() {
+        if hud.waitsForNextRequest { // closing the result ends the session that waits
+            endConversation()
+            return
+        }
         guard !hud.isActive else { return }
         hideTask?.cancel()
+        pillHiddenEarly = false
         setHUD(HUDState())
-        onHUDVisibility?(false)
+        setPill(false)
         if !commandBarOpen { stopListening() } // the microphone is never on with nothing on screen
     }
 
@@ -849,7 +1021,14 @@ final class AppModel {
         NSPasteboard.general.setString(text, forType: .string)
     }
 
-    func stop() { Task { await session?.stop() } }
+    /// Stop: ends the task, or a session that waits for the next request.
+    func stop() {
+        if hud.waitsForNextRequest {
+            endConversation()
+            return
+        }
+        Task { await session?.stop() }
+    }
     /// A pill button was pressed: the ones after which the agent goes on typing give the
     /// keyboard back (`HUDAction.givesFocusBack`).
     func pillPressed(_ action: HUDAction) {
@@ -995,12 +1174,16 @@ final class AppModel {
         historyCursor = TaskHistoryCursor()
         permissions.refresh() // the bar names a missing permission before Run is pressed
         refreshVoiceAvailability()
-        if settings.voice.listenOnOpen, session == nil { startListening() }
+        // While a session waits for the next request, the bar goes on with it: what is said
+        // there is that request.
+        if settings.voice.listenOnOpen, session == nil || hud.waitsForNextRequest { startListening() }
     }
 
     /// The bar closed without a run: the microphone goes off and a warm session is dropped.
+    /// A session that waits for the next request keeps it (the pill shows it).
     func commandBarClosed() {
         commandBarOpen = false
+        enforceMicrophoneRule()
         guard session == nil else { return }
         stopListening()
         discardWarmSession()
@@ -1031,6 +1214,10 @@ final class AppModel {
     private func applyVoice(_ e: VoiceEvent) {
         voice.apply(e)
         if case .availability(let a) = e { voiceAvailability = a }
+        if case .listening = e {
+            enforceMicrophoneRule()
+            tickWait() // the wait's limit follows the microphone at once
+        }
         if case .utteranceEnded(let u) = e, session == nil, commandBarOpen, !u.isEmpty, !u.isStopCommand {
             commandText = u.text // stays in the bar when "Run when I stop talking" is off
         }

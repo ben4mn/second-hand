@@ -5,7 +5,9 @@ import SwiftUI
 
 /// The pill shown near the top of the screen while the agent works: state, the
 /// current command, elapsed time, Pause/Stop, inline prompts (no modal dialogs) and,
-/// while voice is on, a listening orb with the live caption and a mic toggle.
+/// while voice is on, a listening orb with the live caption and a mic toggle. In a session
+/// that stays open after a task it shows the result while the session waits for the next
+/// request: "Listening" with the microphone on, with a mic toggle and Close.
 struct HUDView: View {
     let model: AppModel
 
@@ -13,6 +15,11 @@ struct HUDView: View {
     /// The HUD's voice state comes from the session's events; before the first one
     /// arrives, the command bar's.
     private var voice: VoiceCaption { hud.voice.isListening || !model.voice.isListening ? hud.voice : model.voice }
+    /// While the session waits for the next request: what the pill says (nil otherwise).
+    private var look: NextRequestLook? {
+        hud.nextRequestLook(listening: model.isListening, endsIn: model.nextRequestEndsIn, hotkey: model.settings.hotkey,
+                            hotkeyAvailable: model.hotkeyAvailable)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -35,6 +42,13 @@ struct HUDView: View {
                     .lineLimit(8)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
+            }
+            if let look {
+                // What the person says now, under the result it follows; then what to do.
+                if voice.isListening, voice.isSpeaking, !voice.draft.isEmpty {
+                    captionRow
+                }
+                hintRow(look)
             }
             if let result = hud.result, result.staysUntilClosed {
                 // Their own row, so the header keeps room for the task. A key problem is
@@ -91,7 +105,7 @@ struct HUDView: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            if voice.isListening, hud.isActive {
+            if voice.isListening, hud.isActive || (look != nil && model.isListening) {
                 VoiceOrb(level: voice.level, speaking: voice.isSpeaking)
                     .frame(width: 24, height: 24)
             } else {
@@ -101,10 +115,18 @@ struct HUDView: View {
                     .frame(width: 24)
             }
             VStack(alignment: .leading, spacing: 1) {
-                Text(hud.title)
+                Text(look?.title ?? hud.title)
                     .font(.callout.weight(.semibold))
                     .lineLimit(1)
-                if hud.subtitleIsCommand {
+                if let look {
+                    // The result's headline (listening) or the task: it wraps, never cut.
+                    Text(look.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .help(look.subtitle)
+                } else if hud.subtitleIsCommand {
                     Text(hud.subtitle) // what it is doing, in plain words
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -125,7 +147,24 @@ struct HUDView: View {
                     .font(.callout.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
-            if hud.isActive {
+            if look != nil {
+                // Waiting for the next request: the microphone, and Close, which ends the session.
+                if model.canUseVoice {
+                    Button {
+                        model.pillPressed(.toggleMicrophone)
+                        model.toggleListening()
+                    } label: {
+                        Image(systemName: model.isListening ? "mic.fill" : "mic")
+                    }
+                    .tint(model.isListening ? .red : nil)
+                    .help(model.isListening ? NextRequestCopy.stopListeningHelp : NextRequestCopy.listenHelp)
+                    .accessibilityLabel(model.isListening ? "Stop listening" : "Listen")
+                }
+                Button { model.endConversation() } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.borderless)
+                    .help(NextRequestCopy.closeHelp)
+                    .accessibilityLabel("Close")
+            } else if hud.isActive {
                 if model.canUseVoice {
                     Button {
                         model.pillPressed(.toggleMicrophone)
@@ -170,6 +209,20 @@ struct HUDView: View {
             }
         default: .primary // the state symbols in the label colour: the accent was near 2:1 on the pill
         }
+    }
+
+    /// While the session waits for the next request: what to do, or the last seconds.
+    private func hintRow(_ look: NextRequestLook) -> some View {
+        Label {
+            Text(look.hint)
+                .font(look.endsSoon ? .callout.monospacedDigit().weight(.medium) : .callout)
+                .foregroundStyle(look.endsSoon ? .primary : .secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: look.endsSoon ? "timer" : model.isListening ? "waveform" : "keyboard")
+                .foregroundStyle(.secondary)
+        }
+        .font(.callout)
     }
 
     /// What the agent last said to the user.

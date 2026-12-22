@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import CoreGraphics
 import Foundation
 
@@ -189,13 +190,68 @@ public struct AppOpener: Sendable {
         }
     }
 
-    /// True while the app is the frontmost one and has a window on screen.
+    /// True while the app is the frontmost one and has a window on screen. Read live: the
+    /// frontmost app from Accessibility (`frontmostPID`), the windows from the window list.
     public func isInFront(_ app: InstalledApp) -> Bool {
-        guard let front = NSWorkspace.shared.frontmostApplication,
-              front.bundleURL?.standardizedFileURL == app.url.standardizedFileURL || (app.bundleID != nil && front.bundleIdentifier == app.bundleID)
-        else { return false }
-        let pid = front.processIdentifier
-        guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return false }
-        return windows.contains { ($0[kCGWindowOwnerPID as String] as? Int32) == pid && ($0[kCGWindowLayer as String] as? Int) == 0 }
+        guard let pid = Self.frontmostPID(), let front = NSRunningApplication(processIdentifier: pid),
+              Self.isSame(app, url: front.bundleURL, bundleID: front.bundleIdentifier) else { return false }
+        return Self.windowOwners().contains(pid)
+    }
+
+    /// Brings a running copy of the app to the front through Accessibility (its frontmost
+    /// attribute; Second Hand holds that permission), for when the workspace's request was not
+    /// honoured. False if no copy runs or Accessibility refused.
+    public func activate(_ app: InstalledApp) -> Bool {
+        for pid in Self.runningPIDs(of: app) {
+            let element = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(element, 0.5)
+            if AXUIElementSetAttributeValue(element, kAXFrontmostAttribute as CFString, kCFBooleanTrue) == .success { return true }
+        }
+        return false
+    }
+
+    /// True if a running app with this bundle location or bundle id is `app`. Fixed facts only.
+    public static func isSame(_ app: InstalledApp, url: URL?, bundleID: String?) -> Bool {
+        if let url, url.standardizedFileURL.path == app.url.standardizedFileURL.path { return true }
+        return app.bundleID != nil && bundleID == app.bundleID
+    }
+
+    /// The frontmost app's pid, read live: the Accessibility focused application (where
+    /// keyboard input goes: the same source as the focus rules). Only if that cannot be read,
+    /// the workspace's frontmost app, which refreshes only when the main run loop turns.
+    public static func frontmostPID() -> pid_t? {
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.25)
+        var value: CFTypeRef?
+        if AXUIElementCopyAttributeValue(system, kAXFocusedApplicationAttribute as CFString, &value) == .success, let value,
+           CFGetTypeID(value) == AXUIElementGetTypeID() {
+            var pid: pid_t = 0
+            if AXUIElementGetPid(value as! AXUIElement, &pid) == .success, pid > 0 { return pid } // swiftlint:disable:this force_cast
+        }
+        return NSWorkspace.shared.frontmostApplication?.processIdentifier
+    }
+
+    /// The owners of on-screen, normal-layer windows (the live window list).
+    static func windowOwners() -> Set<pid_t> {
+        guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return [] }
+        return Set(windows.compactMap { ($0[kCGWindowLayer as String] as? Int) == 0 ? $0[kCGWindowOwnerPID as String] as? Int32 : nil })
+    }
+
+    /// The pids of running copies of `app`: by bundle id from LaunchServices, and the owners of
+    /// windows in the live window list (a copy started after this process).
+    static func runningPIDs(of app: InstalledApp) -> [pid_t] {
+        var pids: [pid_t] = []
+        for running in app.bundleID.map(NSRunningApplication.runningApplications(withBundleIdentifier:)) ?? []
+        where isSame(app, url: running.bundleURL, bundleID: running.bundleIdentifier) {
+            pids.append(running.processIdentifier)
+        }
+        let all = (CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? [])
+            .compactMap { $0[kCGWindowOwnerPID as String] as? Int32 }
+        for pid in Set(all) where !pids.contains(pid) {
+            if let running = NSRunningApplication(processIdentifier: pid), isSame(app, url: running.bundleURL, bundleID: running.bundleIdentifier) {
+                pids.append(pid)
+            }
+        }
+        return pids
     }
 }

@@ -1536,6 +1536,8 @@ private final class FakeWorkspace: AppLauncher, @unchecked Sendable {
     private var opens: [String] = []
     private var paths: [String] = []
     private var delays: [String: Int?] = [:]
+    private var activateDelays: [String: Int] = [:]
+    private var activations: [String] = []
     /// Called when an app comes to the front (a test moves the keyboard focus there).
     var cameToFront: (@Sendable (LaunchableApp) -> Void)?
 
@@ -1546,8 +1548,27 @@ private final class FakeWorkspace: AppLauncher, @unchecked Sendable {
     }
 
     func comesToFront(_ bundleID: String, afterMs ms: Int?) { lock.withLock { delays[bundleID] = ms } }
+    /// The Accessibility fallback brings the app forward `ms` after `activate` (unset: never).
+    func comesToFrontOnActivate(_ bundleID: String, afterMs ms: Int) { lock.withLock { activateDelays[bundleID] = ms } }
     var opened: [String] { lock.withLock { opens } }
     var openedPaths: [String] { lock.withLock { paths } }
+    var activated: [String] { lock.withLock { activations } }
+
+    func activate(_ app: LaunchableApp) async -> Bool {
+        guard let id = app.bundleID else { return false }
+        let delay: Int? = lock.withLock {
+            activations.append(id)
+            return activateDelays[id]
+        }
+        if let delay {
+            Task { [self] in
+                try? await clock.sleep(ms: delay)
+                lock.withLock { frontID = id }
+                cameToFront?(app)
+            }
+        }
+        return true
+    }
 
     func apps(named name: String) async -> [LaunchableApp] {
         lock.withLock {
@@ -1620,6 +1641,55 @@ func openAppBringsARunningAppToTheFront() async throws {
     #expect(notes(sent[1]).contains("Opened Calculator."))
 }
 
+/// L1: a running app behind another one, and the workspace does not bring it forward (seen
+/// live): after `openAppActivateMs` the Accessibility fallback does, once.
+@Test(.timeLimit(.minutes(1)))
+func openAppFallsBackToAccessibilityWhenTheWorkspaceDoesNotActivate() async throws {
+    var running = calculatorApp
+    running.isRunning = true
+    let clock = VirtualClock()
+    let workspace = FakeWorkspace(clock: clock, installed: [running], front: "com.apple.TextEdit")
+    workspace.comesToFront("com.apple.calculator", afterMs: nil)
+    workspace.comesToFrontOnActivate("com.apple.calculator", afterMs: 30)
+    let rig = WindowRig(turns: [VM.turn(["open-app \"Calculator\""]), VM.turn(["done \"ok\""])], clock: clock, policy: AllowAllPolicy(), launcher: workspace)
+    #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
+    #expect(workspace.opened == ["com.apple.calculator"], "the workspace is asked first")
+    #expect(workspace.activated == ["com.apple.calculator"], "then Accessibility, once")
+    let r = try #require(await rig.actor.sent[1].receipts.first)
+    let waited = r.finishedAt.seconds(since: r.startedAt) * 1000
+    #expect(r.outcome == .ok && waited >= 500 && waited < 700, "ok soon after the fallback, waited \(waited) ms")
+    #expect(notes(await rig.actor.sent[1]).contains("Opened Calculator."))
+}
+
+/// L1: neither the workspace nor Accessibility brings it forward: one fallback, then the limit.
+@Test(.timeLimit(.minutes(1)))
+func openAppThatNeverComesForwardFailsAtTheLimit() async throws {
+    var running = calculatorApp
+    running.isRunning = true
+    let clock = VirtualClock()
+    let workspace = FakeWorkspace(clock: clock, installed: [running], front: "com.apple.TextEdit")
+    workspace.comesToFront("com.apple.calculator", afterMs: nil)
+    let rig = WindowRig(turns: [VM.turn(["open-app \"Calculator\""]), VM.turn(["done \"ok\""])], clock: clock, policy: AllowAllPolicy(), launcher: workspace)
+    #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
+    #expect(workspace.activated == ["com.apple.calculator"], "asked once, not every poll")
+    let r = try #require(await rig.actor.sent[1].receipts.first)
+    #expect(r.outcome == .failed(reason: "Calculator did not come to the front."))
+    #expect(r.finishedAt.seconds(since: r.startedAt) * 1000 >= 5000)
+}
+
+/// L1: not running, and slow to start: the fallback waits until it runs (it reports false
+/// until then), and the workspace's own activation still wins.
+@Test(.timeLimit(.minutes(1)))
+func openAppOnAnAppThatDoesNotRunUsesTheWorkspace() async throws {
+    let clock = VirtualClock()
+    let workspace = FakeWorkspace(clock: clock, installed: [calculatorApp], front: "com.apple.TextEdit")
+    workspace.comesToFront("com.apple.calculator", afterMs: 300)
+    let rig = WindowRig(turns: [VM.turn(["open-app \"Calculator\""]), VM.turn(["done \"ok\""])], clock: clock, policy: AllowAllPolicy(), launcher: workspace)
+    #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
+    #expect(workspace.activated.isEmpty, "in front before the fallback was due")
+    #expect(await rig.actor.sent[1].receipts.first?.outcome == .ok)
+}
+
 /// Already in front: nothing to open or wait for. The keyboard part of the turn still ends.
 @Test(.timeLimit(.minutes(1)))
 func openAppOnTheAppInFrontDoesNotWait() async throws {
@@ -1630,7 +1700,7 @@ func openAppOnTheAppInFrontDoesNotWait() async throws {
                         policy: AllowAllPolicy(), targets: desktop, launcher: workspace)
     desktop.watch(rig.sink)
     #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
-    #expect(workspace.opened.isEmpty, "nothing to open")
+    #expect(workspace.opened.isEmpty && workspace.activated.isEmpty, "nothing to open or activate")
     #expect(desktop.typed.isEmpty, "success or not, typing waits for the next frame")
     let sent = await rig.actor.sent
     try #require(sent.count == 2)

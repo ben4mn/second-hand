@@ -245,6 +245,15 @@ public protocol AppLauncher: Sendable {
     func apps(named name: String) async -> [LaunchableApp]
     /// Starts the app, or brings it to the front if it runs. False if that failed at once.
     func open(_ app: LaunchableApp) async -> Bool
-    /// True while the app is the frontmost one and has a window on screen.
+    /// True while the app is the frontmost one and has a window on screen, read live (not
+    /// from a cache that refreshes only when the main run loop turns).
     func isInFront(_ app: LaunchableApp) async -> Bool
+    /// Brings a running app to the front another way, for when the request `open` made was
+    /// not honoured (the live app: the Accessibility frontmost attribute). False if it does not
+    /// run (yet) or that was refused.
+    func activate(_ app: LaunchableApp) async -> Bool
+}
+
+extension AppLauncher {
+    public func activate(_ app: LaunchableApp) async -> Bool { false }
 }

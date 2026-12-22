@@ -146,6 +146,9 @@ case .run(let args):
         app.setActivationPolicy(.accessory)
         app.run()
     } else {
-        dispatchMain()
+        // The main run loop, not `dispatchMain()`: the workspace's facts (the frontmost app,
+        // the running apps) refresh only when it turns. The port keeps it from returning.
+        RunLoop.main.add(Port(), forMode: .default)
+        RunLoop.main.run()
     }
 }

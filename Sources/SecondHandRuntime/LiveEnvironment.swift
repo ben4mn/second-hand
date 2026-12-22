@@ -254,6 +254,10 @@ public struct LiveContext: ActionContextProvider, TargetIdentifying, AppLauncher
         installed(app).map(apps.isInFront) ?? false
     }
 
+    public func activate(_ app: LaunchableApp) async -> Bool {
+        installed(app).map(apps.activate) ?? false
+    }
+
     private func installed(_ app: LaunchableApp) -> InstalledApp? {
         guard let path = app.path else { return nil }
         return InstalledApp(name: app.name, bundleID: app.bundleID, url: URL(fileURLWithPath: path), isRunning: app.isRunning, isOwn: app.isOwn,

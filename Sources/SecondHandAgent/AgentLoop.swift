@@ -341,6 +341,9 @@ public struct AgentSettings: Hashable, Sendable {
     public var keyFocusWaitMs: Int = 150
     /// `open-app`: the longest wait for the app to be in front with a window on screen.
     public var openAppWaitMs: Int = 5000
+    /// `open-app`: if the app is not in front this long after the workspace was asked, the
+    /// loop brings it forward another way (`AppLauncher.activate`), until that is done once.
+    public var openAppActivateMs: Int = 500
     /// An answer given with the pointer or keyboard (in the app or at a terminal) that arrives
     /// sooner than this after the prompt appeared is refused (`AnswerResult.tooSoon`): nobody
     /// reads a prompt that fast. Spoken and programmatic answers are exempt.
@@ -1997,7 +2000,8 @@ public actor AgentLoop {
     }
 
     /// `open-app "Name"`: starts the named app, or brings it to the front, and waits (up to
-    /// `openAppWaitMs`) until it is frontmost with a window on screen. No pointer, no keyboard,
+    /// `openAppWaitMs`) until it is frontmost with a window on screen; if the workspace has not
+    /// brought it forward after `openAppActivateMs`, `AppLauncher.activate` does. No pointer, no keyboard,
     /// and no stale check (nothing on the screen is its target). It is a command like any
     /// other for the person's input: in the window after an answer it waits out the hold and
     /// begins in one locked step (an action re-plans); otherwise Hands watches from before it
@@ -2108,6 +2112,9 @@ public actor AgentLoop {
             return
         }
         let deadline = start.nanoseconds &+ UInt64(max(0, settings.openAppWaitMs)) * 1_000_000
+        // The workspace's request to come forward may not be honoured (an app behind another
+        // one): then bring it forward another way, until that is done once.
+        var activateAt: UInt64? = clock.now().nanoseconds &+ UInt64(max(0, settings.openAppActivateMs)) * 1_000_000
         while true {
             if stopRequested { return }
             if t.abort != nil {
@@ -2123,6 +2130,10 @@ public actor AgentLoop {
             if clock.now().nanoseconds >= deadline {
                 await finish(.failed(reason: "\(app.name) did not come to the front."), verdict: verdict, context: context)
                 return
+            }
+            if let at = activateAt, clock.now().nanoseconds >= at {
+                activateAt = await launcher.activate(app) ? nil : at &+ UInt64(max(50, settings.openAppActivateMs)) * 1_000_000
+                continue
             }
             await pause(ms: 50)
         }

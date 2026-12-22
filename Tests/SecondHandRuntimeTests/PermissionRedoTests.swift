@@ -343,6 +343,51 @@ private func makeCenter(_ sys: FakePermissionSystem, _ asked: MemoryAsked = Memo
     #expect(PermissionCopy.updateCaption == "macOS asks again after an update.")
 }
 
+/// Live: "Turn on" for Screen Recording makes macOS show its own prompt (Open System Settings,
+/// Deny); System Settings does not open by itself. The row says so on the request path, and
+/// "the list that opened" only once the app itself opened System Settings.
+@MainActor
+@Test func theWaitingLineSaysWhetherThePromptOrTheListIsUp() async {
+    let sys = FakePermissionSystem()
+    let asked = MemoryAsked()
+    let center = makeCenter(sys, asked)
+    let prompt = "Choose Open System Settings in the prompt, then switch on Second Hand."
+    let list = "Switch on Second Hand in the list that opened."
+    #expect(PermissionRowLook.waitingOnRequestDetail == prompt && PermissionRowLook.waitingDetail == list)
+    for p in [AppPermission.screenRecording, .accessibility, .inputMonitoring] {
+        await center.grant(p)
+        #expect(sys.events.last == "request \(p.rawValue)")
+        #expect(center.look(p).detail == prompt, "\(p): the system's request is up")
+        await center.grant(p) // asked by this build: the Settings pane
+        #expect(sys.events.last == "settings \(p.rawValue)")
+        #expect(center.look(p).detail == list, "\(p): the app opened the list")
+    }
+    // The microphone's request has Allow: its line stays as it was.
+    await center.grant(.microphone)
+    #expect(sys.events.last == "request microphone")
+    #expect(center.look(.microphone).detail == list)
+}
+
+/// The reset path ends in the system's request when the entry was cleared, and in the
+/// Settings pane when it could not be.
+@MainActor
+@Test func theWaitingLineFollowsTheResetPath() async {
+    for works in [true, false] {
+        let sys = FakePermissionSystem()
+        sys.resetSucceeds = works
+        let asked = MemoryAsked()
+        asked.asked = [.accessibility]
+        asked.builds[.accessibility] = "build-old"
+        let center = makeCenter(sys, asked)
+        await center.grant(.accessibility)
+        #expect(sys.events.last == (works ? "request accessibility" : "settings accessibility"))
+        #expect(center.look(.accessibility).detail == (works ? PermissionRowLook.waitingOnRequestDetail : PermissionRowLook.waitingDetail), "\(works)")
+        await center.fix(.accessibility)
+        #expect(center.look(.accessibility).detail == (works ? PermissionRowLook.waitingOnRequestDetail : PermissionRowLook.waitingDetail),
+                "Fix: \(works)")
+    }
+}
+
 @Test func eachStateHasOneThingOnTheRight() {
     var f = PermissionFlow(.screenRecording, asked: false)
     var look = PermissionRowLook(f, now: at(0))
@@ -353,7 +398,8 @@ private func makeCenter(_ sys: FakePermissionSystem, _ asked: MemoryAsked = Memo
     _ = f.grant(now: at(0), build: "b")
     look = PermissionRowLook(f, now: at(1))
     #expect(look.trailing == .waiting && look.statusText == "Waiting…")
-    #expect(look.detail == "Switch on Second Hand in the list that opened.", "the row's line says what to do")
+    #expect(look.detail == "Choose Open System Settings in the prompt, then switch on Second Hand.",
+            "the row's line says what to do: macOS shows its own prompt, System Settings is not open yet")
     #expect(look.accessibilityLabel == "Screen Recording, waiting")
 
     f.observe(usable: false, live: true, now: at(2))

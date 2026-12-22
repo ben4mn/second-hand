@@ -203,6 +203,10 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
         add("onboarding-step1-waiting", "Onboarding", "Step 1, Screen Recording waiting") {
             Self.onboarding(Fixtures.gatewayModel(permissions: await Fixtures.center(usable: [.accessibility, .microphone], waiting: .screenRecording)), step: 0)
         }
+        add("onboarding-step1-waiting-prompt", "Onboarding", "Step 1, first press of Turn on for Screen Recording: macOS shows its own prompt") {
+            Self.onboarding(Fixtures.gatewayModel(permissions: await Fixtures.center(usable: [.accessibility, .microphone], waiting: .screenRecording,
+                                                                                   asked: false)), step: 0)
+        }
         add("onboarding-step1-waiting-fix", "Onboarding", "Step 1, Input Monitoring waiting 16 s: Fix beside the spinner") {
             Self.onboarding(Fixtures.gatewayModel(permissions: await Fixtures.center(usable: [.screenRecording, .accessibility, .microphone],
                                                                                    waiting: .inputMonitoring, waitedSeconds: 16)), step: 0)
@@ -224,6 +228,9 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
             ("permissions-two-left", "Accessibility on, two left", { await Fixtures.center(usable: [.accessibility, .microphone]) }),
             ("permissions-one-left", "One needed permission left", { await Fixtures.center(usable: [.accessibility, .microphone, .inputMonitoring]) }),
             ("permissions-waiting", "Screen Recording waiting", { await Fixtures.center(usable: [.accessibility, .microphone, .inputMonitoring], waiting: .screenRecording) }),
+            ("permissions-waiting-prompt", "Screen Recording waiting on macOS's own prompt (first press of Turn on)", {
+                await Fixtures.center(usable: [.accessibility, .microphone, .inputMonitoring], waiting: .screenRecording, asked: false)
+            }),
             ("permissions-waiting-fix", "Input Monitoring waiting 16 s: Fix beside the spinner", {
                 await Fixtures.center(usable: [.accessibility, .microphone, .screenRecording], waiting: .inputMonitoring, waitedSeconds: 16)
             }),

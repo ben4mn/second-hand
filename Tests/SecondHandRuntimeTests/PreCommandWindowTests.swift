@@ -2426,3 +2426,50 @@ func afterAShortcutReturnOnAButtonIsHeldBack() async throws {
     #expect(desktop.returns.isEmpty, "Return would press a button nobody has seen")
     #expect(await rig.actor.sent[1].receipts.map(\.outcome) == [.ok, heldBack(after: "key cmd+k")])
 }
+
+// MARK: - Speed B, change 2: a `type` after a shortcut waits for a field that takes it
+
+private let textEditApp = LaunchableApp(name: "TextEdit", bundleID: "com.apple.TextEdit", path: "/System/Applications/TextEdit.app")
+/// TextEdit just opened: its open panel has the focus, on a file list that takes no typing.
+private let openPanelFiles = focus("TextEdit", pid: 41, bundle: "com.apple.TextEdit", window: "open-panel", element: "files", role: "AXOutline",
+                                   says: "outline")
+/// The window cmd+n opens: first the window itself has the focus, later its text area.
+private let untitledWindow = focus("TextEdit", pid: 41, bundle: "com.apple.TextEdit", window: "untitled", element: "window", role: "AXWindow",
+                                   says: "standard window")
+private let untitledText = focus("TextEdit, Untitled", pid: 41, bundle: "com.apple.TextEdit", window: "untitled", element: "text", role: "AXTextArea",
+                                 says: "text area")
+
+/// Live: `open-app "TextEdit"`, `key cmd+n`, `type`: the new window was there, but its text area
+/// had no keyboard focus yet at the first settled focus read, so the text was held back. The
+/// `type` now waits for a field that takes typing, up to `shortcutTypeWaitMs` (1000 ms) after
+/// the shortcut. With the text area focused 600 ms after cmd+n, all of it runs in one turn;
+/// when no such field ever has the focus, the text is held back as before, after that wait.
+@Test(.timeLimit(.minutes(1)), arguments: [600, nil])
+func aTypeAfterANewWindowShortcutWaitsForItsTextArea(textAreaAfterMs: Int?) async throws {
+    let clock = VirtualClock()
+    let desktop = Desktop(clock: clock, focus: chatPrompt)
+    let workspace = FakeWorkspace(clock: clock, installed: [textEditApp], front: "com.anthropic.claudefordesktop")
+    workspace.cameToFront = { _ in desktop.setFocus(openPanelFiles) }
+    desktop.react = { d, code, flags in
+        guard code == 45, flags.contains(.maskCommand) else { return } // cmd+n
+        d.later(40) { $0.setFocus(untitledWindow) }
+        if let ms = textAreaAfterMs { d.later(ms) { $0.setFocus(untitledText) } }
+    }
+    let rig = WindowRig(turns: [VM.turn(["open-app \"TextEdit\"", "key cmd+n", "type \"Groceries\"", "done \"written\""]), VM.turn(["done \"written\""])],
+                        clock: clock, policy: AllowAllPolicy(), targets: desktop, launcher: workspace)
+    desktop.watch(rig.sink)
+    #expect(await rig.loop.run(task: "Write Groceries in a new TextEdit document.") == .done(summary: "written", verified: nil))
+    let sent = await rig.actor.sent
+    if textAreaAfterMs != nil {
+        #expect(desktop.typed == [.init(app: "TextEdit, Untitled", text: "Groceries")], "into the new window's text area")
+        #expect(sent.count == 1, "one turn")
+    } else {
+        #expect(desktop.typed.isEmpty)
+        try #require(sent.count == 2)
+        #expect(sent[1].receipts.map(\.outcome) == [.ok, .ok, heldBack(after: "key cmd+n")])
+        let n = try #require(rig.sink.events.first { $0.type == .keyDown && $0.isTagged && $0.keyCode == 45 })
+        let held = try #require(sent[1].receipts.last)
+        let waited = ms(MonotonicInstant(nanoseconds: n.time), held.startedAt.nanoseconds)
+        #expect(waited >= 1000 && waited < 1200, "held back once the 1000 ms after the shortcut had passed (\(waited) ms)")
+    }
+}

@@ -405,14 +405,18 @@ turn's latest successful `open-app` brought to the front. *Takes typing* is
    this turn`).
 2. After a shortcut with Command (class 4), the next keyboard command reads the focus once
    it settled: it moved and two reads 30 ms apart agree, or `shortcutFocusWaitMs` (500 ms;
-   `keyFocusWaitMs` for an edit shortcut outside text) passed since the key. If the same
-   app is still in front with the focus, that focus becomes the expected one, even in a new
-   window, tab or sheet, marked `afterShortcut`. Then a `type` runs only into an element
-   that takes typing, and Return, Enter, Space or Escape only if a command of this turn
-   after the shortcut put text into the focused element (typed text, a character key, or
-   Command-V there) or the focused element is a text field or text area (`AXTextField`,
-   `AXTextArea`, `AXSearchField`, `AXComboBox`). Otherwise the command is held back (`key
-   cmd+t ended this turn`).
+   `keyFocusWaitMs` for an edit shortcut outside text) passed since the key. When that
+   command is `type` and the focus read takes no typing (a new window whose text area gets
+   the focus a moment later), the loop keeps reading every 30 ms until an element that takes
+   typing has the focus in the working app, or until `shortcutTypeWaitMs` (1000 ms) after
+   the shortcut (not after an edit shortcut outside text), and goes on with the newest
+   reading. If the same app is still in front with the focus, that focus becomes the
+   expected one, even in a new window, tab or sheet, marked `afterShortcut`. Then a `type`
+   runs only into an element that takes typing, and Return, Enter, Space or Escape only if a
+   command of this turn after the shortcut put text into the focused element (typed text, a
+   character key, or Command-V there) or the focused element is a text field or text area
+   (`AXTextField`, `AXTextArea`, `AXSearchField`, `AXComboBox`). Otherwise the command is
+   held back (`key cmd+t ended this turn`).
 3. After a successful `open-app`, once the app is in front, the next keyboard command reads
    the app's focus (up to `shortcutFocusWaitMs` for it to arrive in the app with that bundle
    id), marked `notSeen`, and that app is the working app. While it is not seen, a shortcut
@@ -429,13 +433,16 @@ turn's latest successful `open-app` brought to the front. *Takes typing* is
 So these run in one turn: `open-app "Safari"`, `key cmd+l`, `type "example.com"`, `key
 return`; a click on a field, `type`, `key return`, `wait-change`; `type` and `key return` on
 web content that does not move the focus; `key cmd+n` and `type` into the new window's text
-area; `key cmd+a cmd+c cmd+t cmd+v return`; `key tab`, `type`, `key tab`, `type`. And these
-are held back, with a receipt and a fresh frame: `open-app` then `key return`; `open-app`
-then `type` into an element that takes no typing; anything after a Return that opened a
-sheet or dialog; `type` after Command-Space; any keyboard command after another app came to
-the front. What the loop cannot see: a window that takes the focus later than
-`shortcutFocusWaitMs` after its shortcut. Then the loop reads the old focus; a `type` goes
-there if it takes typing, unless the focus moves before it is posted (A).
+area; `open-app "TextEdit"`, `key cmd+n` and `type`, when the new window's text area gets the
+focus within `shortcutTypeWaitMs` of the shortcut; `key cmd+a cmd+c cmd+t cmd+v return`;
+`key tab`, `type`, `key tab`, `type`. And these are held back, with a receipt and a fresh
+frame: `open-app` then `key return`; `open-app` then `type` into an element that takes no
+typing; a `type` after a shortcut when no element that takes typing has the focus by
+`shortcutTypeWaitMs` after it; anything after a Return that opened a sheet or dialog; `type`
+after Command-Space; any keyboard command after another app came to the front. What the loop
+cannot see: a window that takes the focus later than `shortcutFocusWaitMs` after its shortcut
+while the old focus stays where it was. Then the loop reads the old focus; a `type` goes there
+if it takes typing, unless the focus moves before it is posted (A).
 
 **E. Return.** Return, keypad Enter (U+0003 in typed text) and every line terminator in
 `type` (`\n`, `\r`, `\r\n`, U+000B, U+000C, U+0085, U+2028, U+2029) are Return. Other
@@ -485,6 +492,7 @@ Cost, in actor turns, for a model that looks:
 | A form filled with Tab | 1 |
 | Three lines into a document (TextEdit) | 1 |
 | Three lines into a browser text area | 1 |
+| `open-app "TextEdit"`, Command-N, type (the new window's text area focused 600 ms after Command-N) | 1 |
 
 With `verifyDone`, the flows with a `done` after input add one watcher check.
 
@@ -732,7 +740,9 @@ the next keyboard command waits up to `clickFocusWaitMs` (500 ms) for the focus 
 after Tab the loop reads the focus again within `keyFocusWaitMs` (150 ms), and after Return,
 Enter, Space or Escape the next keyboard command reads it `keyFocusWaitMs` after the key.
 After a shortcut with Command, and after `open-app`, the next keyboard command waits up to
-`shortcutFocusWaitMs` (500 ms) for the focus to settle or arrive. `open-app` waits up to `openAppWaitMs` (5 s) for the app to be in
+`shortcutFocusWaitMs` (500 ms) for the focus to settle or arrive; after such a shortcut a
+`type` waits up to `shortcutTypeWaitMs` (1000 ms) from the shortcut for an element that takes
+typing. `open-app` waits up to `openAppWaitMs` (5 s) for the app to be in
 front with a window, and brings it forward through Accessibility after `openAppActivateMs`
 (500 ms). An answer by pointer, keyboard or terminal sooner than
 `promptMinVisibleMs` (500 ms) after its prompt appeared is refused. A watcher, safety or

@@ -358,6 +358,11 @@ public struct AgentSettings: Hashable, Sendable {
     /// the next keyboard command; after `open-app` (rule 3), the longest wait for the app's
     /// focus. Both end as soon as the focus is there.
     public var shortcutFocusWaitMs: Int = 500
+    /// After such a shortcut, when the next command is `type` and the settled focus takes no
+    /// typing (a new window whose text area is not focused yet): the loop keeps reading the
+    /// focus every 30 ms until an element that takes typing has it in the working app, up to
+    /// this long after the shortcut, then decides as rule 2 says.
+    public var shortcutTypeWaitMs: Int = 1000
     /// `open-app`: the longest wait for the app to be in front with a window on screen.
     public var openAppWaitMs: Int = 5000
     /// `open-app`: if the app is not in front this long after the workspace was asked, the
@@ -1777,7 +1782,7 @@ public actor AgentLoop {
         // Execute.
         await dependencies.overlay.showIntent(c, mapper: mapper)
         if t.abort != nil || stopRequested { return } // stopped or interrupted while drawing
-        if steps != nil, await !focusIsExpected(t) {
+        if let steps, await !focusIsExpected(t, before: steps.first) {
             if stopRequested || t.abort != nil { return }
             await refuseUnseen(c, t.keyboardEndedBy ?? .noFocus, verdict: verdict, context: context, turn: t)
             return
@@ -2027,8 +2032,9 @@ public actor AgentLoop {
     /// Rule A: true if keyboard input may be posted now, by the focus read now, in the turn's
     /// working app (rule 4). After a click this waits (up to `clickFocusWaitMs` from the click)
     /// for the focus to arrive there; after Return, Enter, Space or Escape (rule 1), a shortcut
-    /// (rule 2) or `open-app` (rule 3) it reads where the focus went.
-    private func focusIsExpected(_ t: TurnState) async -> Bool {
+    /// (rule 2) or `open-app` (rule 3) it reads where the focus went. `step`: what is about to
+    /// be posted (after a shortcut, typed text waits for a field that takes it).
+    private func focusIsExpected(_ t: TurnState, before step: KeyboardStep?) async -> Bool {
         switch t.expectedFocus {
         case .unchecked:
             return true
@@ -2051,7 +2057,13 @@ public actor AgentLoop {
             return false
         case .afterKey(let effect, let before, let mark, let at, let ended):
             guard let targets = dependencies.targets else { return true }
-            if let now = await focusAfterKey(effect, before: before, since: at, targets), !stopRequested, Self.inWorkingApp(now, t.workingApp) {
+            var now = await focusAfterKey(effect, before: before, since: at, targets)
+            if case .shortcut(_, let typingWaitMs) = effect, typingWaitMs > 0, let step, Self.isTypedText(step), !stopRequested,
+               !Self.takesTyping(now, app: before.pid, working: t.workingApp) {
+                // A new window or field may get the focus later than the first settled read.
+                now = await typingFocusAfterShortcut(before: before, since: at, waitMs: typingWaitMs, working: t.workingApp, targets)
+            }
+            if let now, !stopRequested, Self.inWorkingApp(now, t.workingApp) {
                 t.expectedFocus = .reading(now, mark)
                 return true
             }
@@ -2088,7 +2100,7 @@ public actor AgentLoop {
             guard let now = await untilStopped({ await targets.identity(at: nil) }) ?? nil, now.isUsableFocus,
                   now.pid == before.pid, now.window == before.window else { return nil }
             return now
-        case .shortcut(let waitMs):
+        case .shortcut(let waitMs, _):
             let deadline = since.nanoseconds &+ UInt64(max(0, waitMs)) * 1_000_000
             var last: TargetIdentity?
             var found: TargetIdentity?
@@ -2108,6 +2120,33 @@ public actor AgentLoop {
             return now
         }
     }
+
+    /// After a shortcut (rule 2), for a `type`: reads the focus every 30 ms until an element
+    /// that takes typing has it in the app the shortcut went to and in the working app, or until
+    /// `waitMs` after the shortcut. The newest reading, if it is still in that app (as rule 2
+    /// reads it); nil if not. Rule 2 then decides on it.
+    private func typingFocusAfterShortcut(before: TargetIdentity, since: MonotonicInstant, waitMs: Int, working: Int32?,
+                                          _ targets: any TargetIdentifying) async -> TargetIdentity? {
+        let deadline = since.nanoseconds &+ UInt64(max(0, waitMs)) * 1_000_000
+        var last: TargetIdentity?
+        while !stopRequested {
+            last = await untilStopped { await targets.identity(at: nil) } ?? nil
+            if Self.takesTyping(last, app: before.pid, working: working) { return last }
+            if clock.now().nanoseconds >= deadline { break }
+            await pause(ms: 30)
+        }
+        guard let now = last, now.isUsableFocus, now.pid == before.pid else { return nil }
+        return now
+    }
+
+    /// The focus is an element that takes typing, in app `app` and in the working app.
+    static func takesTyping(_ now: TargetIdentity?, app: Int32?, working: Int32?) -> Bool {
+        guard let now, now.isUsableFocus, now.pid == app, inWorkingApp(now, working) else { return false }
+        return now.takesText == true
+    }
+
+    /// A post of typed characters (not a Tab, a Return or a key).
+    static func isTypedText(_ step: KeyboardStep) -> Bool { step.kind == .inPlace && step.command.keyword == "type" }
 
     /// Rule 3: the focus of the app `open-app` brought to the front (its bundle id), once it is
     /// there, waiting up to `shortcutFocusWaitMs` from `since`. Nil if it did not arrive.
@@ -2138,7 +2177,7 @@ public actor AgentLoop {
     /// `open-app` are held back. The model is told what ended the keyboard part.
     static func markRefuses(_ step: KeyboardStep, _ expected: ExpectedFocus) -> HeldBack? {
         guard case .reading(let e, let mark) = expected else { return nil }
-        let typing = step.kind == .inPlace && step.command.keyword == "type"
+        let typing = isTypedText(step)
         let commits: Bool = switch step.kind {
         case .returnKey, .escape: true
         case .space: e.takesText != true
@@ -2197,7 +2236,7 @@ public actor AgentLoop {
         let start = clock.now()
         var finished = start
         for (i, step) in steps.enumerated() {
-            if i > 0, await !focusIsExpected(t) || stopRequested || t.abort != nil {
+            if i > 0, await !focusIsExpected(t, before: step) || stopRequested || t.abort != nil {
                 // The steps before this one were posted: the command ran in part.
                 let h = t.keyboardEndedBy ?? .focusMoved
                 if t.abort == nil, !stopRequested { await abortTurn(.unseen(h)) }
@@ -2248,7 +2287,7 @@ public actor AgentLoop {
             case .unchecked:
                 return
             case .reading(let before, _) where Self.hasCommand(step.command):
-                expectAfterShortcut(step, before: before, waitMs: settings.keyFocusWaitMs, turn: t)
+                expectAfterShortcut(step, before: before, waitMs: settings.keyFocusWaitMs, typingWaitMs: 0, turn: t)
             default:
                 endKeyboard(t, by: step.command)
             }
@@ -2283,7 +2322,7 @@ public actor AgentLoop {
                 endKeyboard(t, by: step.command)
                 return
             }
-            expectAfterShortcut(step, before: before, waitMs: settings.shortcutFocusWaitMs, turn: t)
+            expectAfterShortcut(step, before: before, waitMs: settings.shortcutFocusWaitMs, typingWaitMs: settings.shortcutTypeWaitMs, turn: t)
         case .other:
             endKeyboard(t, by: step.command)
         }
@@ -2302,15 +2341,15 @@ public actor AgentLoop {
 
     /// Rule 2: after a shortcut with Command the next keyboard command reads the focus once it
     /// settled, even in a new window, tab or sheet of the same app; from then on its mark is
-    /// `afterShortcut`.
-    private func expectAfterShortcut(_ step: KeyboardStep, before: TargetIdentity, waitMs: Int, turn t: TurnState) {
+    /// `afterShortcut`. A `type` waits up to `typingWaitMs` for a field that takes it.
+    private func expectAfterShortcut(_ step: KeyboardStep, before: TargetIdentity, waitMs: Int, typingWaitMs: Int, turn t: TurnState) {
         guard dependencies.targets != nil else {
             endKeyboard(t, by: step.command)
             return
         }
         let by = Self.describe(step.command)
-        t.expectedFocus = .afterKey(.shortcut(waitMs: waitMs), before: before, mark: .afterShortcut(by: by, textPut: false), at: clock.now(),
-                                    ended: .endedBy(by))
+        t.expectedFocus = .afterKey(.shortcut(waitMs: waitMs, typingWaitMs: typingWaitMs), before: before, mark: .afterShortcut(by: by, textPut: false),
+                                    at: clock.now(), ended: .endedBy(by))
     }
 
     /// Text went into the expected focus (rule 2: Return may follow).

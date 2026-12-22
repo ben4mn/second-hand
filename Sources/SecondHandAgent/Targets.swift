@@ -193,8 +193,11 @@ enum KeyEffect: Hashable, Sendable {
     /// in the same app and the same window (a new sheet or dialog is another window).
     case commit
     /// A shortcut with Command (rule 2): read once it settled (it moved and two reads agree, or
-    /// `waitMs` after the key); the same app must still be in front with the focus.
-    case shortcut(waitMs: Int)
+    /// `waitMs` after the key); the same app must still be in front with the focus. When the
+    /// next post is typed text and that focus takes no typing, the loop keeps reading until an
+    /// element that takes typing has the focus, up to `typingWaitMs` after the key (0: it does
+    /// not wait; an edit shortcut outside text).
+    case shortcut(waitMs: Int, typingWaitMs: Int)
 }
 
 /// What a keyboard step does to the expected focus (rule D).

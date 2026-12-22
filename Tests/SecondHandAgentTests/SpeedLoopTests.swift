@@ -127,6 +127,7 @@ struct SpeedLoopTests {
         #expect(!s.planFirst, "the actor starts at once")
         #expect(!s.verifyDone, "done is taken at once")
         #expect(s.keyFocusWaitMs == 150 && s.shortcutFocusWaitMs == 500)
+        #expect(s.shortcutTypeWaitMs == 1000, "a type after a shortcut waits this long for a field that takes it")
         #expect(s.timingLogDirectory == nil, "only the app writes a timing log")
     }
 

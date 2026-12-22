@@ -13,7 +13,9 @@ import SwiftUI
 /// is safe to run while the app itself is running. The windows are never shown: they
 /// are drawn offscreen at zero opacity and ignore the mouse. Controls draw as in the
 /// key window, so primary buttons can be judged. Two different states that render to
-/// the same bytes fail the run (exit 1): a list that did not show its length, say.
+/// the same bytes fail the run (exit 1): a list that did not show its length, say. So does
+/// a control a screen reader could not name (`AccessibilityAudit`, written to
+/// `accessibility.json`), and a command bar that Accessibility cannot close.
 @MainActor
 enum ScreenRenderer {
     private static var delegate: RenderDelegate?
@@ -34,6 +36,12 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
     let directory: URL
     private var entries: [[String: Any]] = []
     private var digests: [String: String] = [:]
+    /// Each screen's actionable elements as a screen reader gets them.
+    private var accessibility: [[String: Any]] = []
+    /// What fails the run once every screen is drawn: unnamed controls, a bar Accessibility cannot close.
+    private var accessibilityProblems: [String] = []
+    /// The Accessibility API was not available: said once.
+    private var auditSkipped = false
 
     init(directory: URL) { self.directory = directory }
 
@@ -44,7 +52,14 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
                 try await renderAll()
                 let data = try JSONSerialization.data(withJSONObject: ["screens": entries], options: [.prettyPrinted, .sortedKeys])
                 try data.write(to: directory.appending(path: "index.json"))
+                let ax = try JSONSerialization.data(withJSONObject: ["screens": accessibility, "problems": accessibilityProblems,
+                                                                     "skipped": auditSkipped],
+                                                    options: [.prettyPrinted, .sortedKeys])
+                try ax.write(to: directory.appending(path: "accessibility.json"))
                 print("Rendered \(entries.count) screens to \(directory.path)")
+                if !accessibilityProblems.isEmpty {
+                    throw RenderError("\(accessibilityProblems.count) accessibility problems:\n" + accessibilityProblems.joined(separator: "\n"))
+                }
                 exit(0)
             } catch {
                 FileHandle.standardError.write(Data("render failed: \(error)\n".utf8))
@@ -151,6 +166,19 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
             m.loadPreview(recent: recent)
             return Self.onboarding(m, step: 3)
         }
+        add("onboarding-step4-checking", "Onboarding", "Step 4, the readiness check running: its symbol, not the dash, leads the line") {
+            let m = Fixtures.gatewayModel()
+            m.loadPreview(check: .running)
+            return Self.onboarding(m, step: 3)
+        }
+        add("onboarding-step4-permissions-off", "Onboarding", "Step 4 with Screen Recording, Accessibility and Input Monitoring off: which ones, the way back, the check is the main action") {
+            Self.onboarding(Fixtures.gatewayModel(permissions: await Fixtures.center(usable: [.microphone])), step: 3)
+        }
+        add("onboarding-step3-invalid-address", "Onboarding", "Step 3, \"ftp://example.com/v1\" committed: not saved, Continue off") {
+            let m = Fixtures.model(settings: Fixtures.settings(preset: "local"), keys: [])
+            m.loadPreview(addressDraft: "ftp://example.com/v1")
+            return Self.onboarding(m, step: 2)
+        }
         add("onboarding-step4-shortcut-taken", "Onboarding", "Step 4, the shortcut did not register") {
             let m = Fixtures.gatewayModel()
             m.loadPreview(hotkeyAvailable: false)
@@ -223,6 +251,37 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
             prepare: Self.scrollToKeyCommand) {
             Self.settings(Fixtures.gatewayModel(settings: Fixtures.gatewaySettings(keyCommand: true), keys: []), tab: .setup,
                           size: WindowManager.settingsMinSize)
+        }
+        add("settings-setup-ready", "Settings", "Setup, Anthropic Fast with its key: Ready, the grade badge leads the card") {
+            Self.settings(Fixtures.model(settings: Fixtures.settings(preset: "anthropic-fast")), tab: .setup)
+        }
+        add("settings-setup-needs-key", "Settings", "Setup, Anthropic Fast without its key, default size: the key symbol leads, no grade") {
+            Self.settings(Fixtures.model(settings: Fixtures.settings(preset: "anthropic-fast"), keys: []), tab: .setup)
+        }
+        add("settings-setup-needs-key-bottom", "Settings", "Setup, default size, scrolled to the end: room under Plan before acting",
+            prepare: Self.scrollToEnd) {
+            Self.settings(Fixtures.model(settings: Fixtures.settings(preset: "anthropic-fast"), keys: []), tab: .setup)
+        }
+        add("settings-setup-checking", "Settings", "Setup, the readiness check running: the check's symbol leads, no grade") {
+            let m = Fixtures.model(settings: Fixtures.settings(preset: "anthropic-fast"))
+            m.loadPreview(check: .running)
+            return Self.settings(m, tab: .setup)
+        }
+        add("settings-setup-invalid-address", "Settings", "Setup, \"not a url\" committed in the address field: not saved, Cannot run, Check off") {
+            let m = Fixtures.gatewayModel()
+            m.loadPreview(addressDraft: "not a url")
+            return Self.settings(m, tab: .setup, height: 1100)
+        }
+        add("settings-setup-address-credentials", "Settings", "Setup, an address with a user name and password: refused, not saved") {
+            let m = Fixtures.gatewayModel()
+            m.loadPreview(addressDraft: "https://user:pw@gateway.example.com/v1")
+            return Self.settings(m, tab: .setup, height: 1100)
+        }
+        add("settings-setup-measured", "Settings", "Setup, the gateway setup measured on its own server: the measured grade") {
+            Self.settings(Fixtures.gatewayModel(settings: Fixtures.measuredGateway(address: nil)), tab: .setup, height: 1100)
+        }
+        add("settings-setup-measured-elsewhere", "Settings", "Setup, measured on the gateway, then the address changed to this Mac: Not tested yet") {
+            Self.settings(Fixtures.gatewayModel(settings: Fixtures.measuredGateway(address: "http://localhost:11434/v1"), keys: []), tab: .setup, height: 1100)
         }
         add("settings-keys", "Settings", "API Keys, own gateway setup, saved key") {
             Self.settings(Fixtures.gatewayModel(), tab: .keys)
@@ -334,11 +393,16 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
             }),
         ]
         for (name, state, make) in bar {
-            add(name, "Command bar", state) { FloatingPanel.commandBar(Fixtures.commandBar(await make()).renderedActive()) }
+            add(name, "Command bar", state) {
+                let p = FloatingPanel.commandBar(Fixtures.commandBar(await make()).renderedActive())
+                p.onCancel = {} // as `CommandBarController` sets it: Escape and AXCancel close the bar
+                return p
+            }
         }
         add("command-bar-presets-30", "Command bar", "Setup chip menu, 30 presets") {
             let model = Fixtures.gatewayModel(catalog: Fixtures.catalog(shown: 30))
             let p = FloatingPanel(focusable: false)
+            p.title = "Setups"
             let host = NSHostingView(rootView: PresetMenu(model: model, onPick: {}, onOpenSettings: {}).renderedActive())
             p.contentView = host
             p.setContentSize(host.fittingSize)
@@ -347,6 +411,7 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
         add("command-bar-presets-7", "Command bar", "Setup chip menu, 7 presets (Anthropic Instant among them)") {
             let model = Fixtures.gatewayModel()
             let p = FloatingPanel(focusable: false)
+            p.title = "Setups"
             let host = NSHostingView(rootView: PresetMenu(model: model, onPick: {}, onOpenSettings: {}).renderedActive())
             p.contentView = host
             p.setContentSize(host.fittingSize)
@@ -358,6 +423,7 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
         add("menu-status-lines", "Menu", "The status line in each state: Ready, Choose a setup, Cannot run, Needs permission, Needs a key, Checking…") {
             let host = NSHostingView(rootView: MenuStatusStrip(lines: Fixtures.menuLines()).renderedActive())
             let p = FloatingPanel(focusable: false)
+            p.title = "Menu"
             p.contentView = host
             p.setContentSize(host.fittingSize)
             return p
@@ -404,6 +470,17 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
         r.origin.y -= doc.isFlipped ? above : below
         r.size.height += above + below
         doc.scrollToVisible(r)
+    }
+
+    /// Scrolls the page to its end, as the person sees it after scrolling all the way down.
+    private static func scrollToEnd(_ w: NSWindow) {
+        guard let root = w.contentView, let scroll = firstSubview(NSScrollView.self, in: root), let doc = scroll.documentView else { return }
+        // The clip view clamps to the real end, content insets (the room under the last row) included.
+        let clip = scroll.contentView
+        let far = NSRect(origin: NSPoint(x: 0, y: doc.isFlipped ? 1_000_000 : -1_000_000), size: clip.bounds.size)
+        let end = clip.constrainBoundsRect(far).origin
+        clip.scroll(to: end)
+        scroll.reflectScrolledClipView(scroll.contentView)
     }
 
     private static func firstSubview<V: NSView>(_ type: V.Type, in view: NSView) -> V? {
@@ -468,10 +545,40 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
         digests[digest] = name
         let file = "\(name).png"
         try png.write(to: directory.appending(path: file))
+        audit(w, name: name, file: file) // while the window is still on screen
         entries.append(["file": file, "screen": screen, "state": state, "appearance": dark ? "dark" : "light",
                         "width": Int(bounds.width), "height": Int(bounds.height), "scale": 2])
         w.orderOut(nil)
         w.close()
+    }
+}
+
+extension RenderDelegate {
+    /// Reads `w`'s accessibility tree as a client gets it: every actionable element and its
+    /// name for `accessibility.json`, and a problem for each one with no name. A command bar
+    /// must offer AXCancel (Escape is its only way out).
+    fileprivate func audit(_ w: NSWindow, name: String, file: String) {
+        guard AccessibilityAudit.isAvailable else {
+            if !auditSkipped {
+                auditSkipped = true
+                print("Accessibility audit skipped: this process may not use the Accessibility API (run it from a trusted terminal).")
+            }
+            return
+        }
+        let title = w.title
+        let (elements, actions) = AccessibilityAudit.read(windowTitled: title)
+        let actionable = elements.filter(\.isActionable)
+        accessibility.append(["file": file, "window": title, "actions": actions,
+                              "actionable": actionable.map { e in
+                                  ["role": e.role, "subrole": e.subrole ?? "", "name": e.name ?? "", "help": e.help ?? "", "path": e.path]
+                              }])
+        if elements.isEmpty { accessibilityProblems.append("\(name): no accessibility tree for the window \"\(title)\"") }
+        for e in elements where e.isUnnamed {
+            accessibilityProblems.append("\(name): \(e.role)\(e.subrole.map { " (\($0))" } ?? "") has no name (help: \(e.help ?? "none")) at \(e.path)")
+        }
+        if title == FloatingPanel.commandBarTitle, !actions.contains(NSAccessibility.Action.cancel.rawValue) {
+            accessibilityProblems.append("\(name): the command bar offers no AXCancel (actions: \(actions))")
+        }
     }
 }
 
@@ -566,6 +673,18 @@ private enum Fixtures {
     static func gatewaySettings(keyCommand: Bool = false) -> AppSettings {
         var s = settings(preset: userPresetID)
         if keyCommand, let server = ServerBinding(URL(string: gatewayURL)!) { s.setKeyCommand(Self.keyCommand, for: server) }
+        return s
+    }
+
+    /// The gateway setup with a check measured on the gateway, its address then `address`
+    /// (nil: still the gateway).
+    static func measuredGateway(address: String?) -> AppSettings {
+        var s = gatewaySettings()
+        let setup = ModelSetup(actor: ModelChoice(provider: .openAICompatible, modelID: "gateway/fast-model"))
+        s.record(ReadinessCheckResult(setup: setup, actorFirstTokenP50Ms: 900, frameToFirstCommandP50Ms: 1900, groundingHits: 9,
+                                      groundingTargets: 10, measuredAt: Date(timeIntervalSince1970: 1_797_000_000),
+                                      server: "https://gateway.example.com:443"))
+        if let address { s.setSavedAddress(address, for: userPresetID) }
         return s
     }
 
@@ -703,6 +822,8 @@ private enum Fixtures {
         let focusMoved = dropped(AgentLoop.focusMoved)
         var targetPaused = running()
         targetPaused.apply(.paused(.targetChanged(AgentLoop.targetChangedMessage(.app))))
+        var promptPaused = running()
+        promptPaused.apply(.paused(.targetChanged(AgentLoop.systemPromptMessage)))
         var sendConfirm = running()
         ask(&sendConfirm, .confirm(SendConfirmation.reason(bundleID: "com.apple.MobileSMS") ?? "no reason"))
         let openNotes = ParsedCommand(seq: 0, frame: nil, sourceLine: Command.openApp("Notes").line, command: .openApp("Notes"))
@@ -753,6 +874,7 @@ private enum Fixtures {
                 ("hud-screen-changed", "The screen changed before an approved action: looked again", screenChanged),
                 ("hud-focus-moved", "Keyboard focus moved before typing: looked again", focusMoved),
                 ("hud-paused-target", "Paused: the target app is not in front (Resume)", targetPaused),
+                ("hud-paused-system-prompt", "Paused: macOS asks for a permission or a password; the person answers it, then Resume", promptPaused),
                 ("hud-confirm-send", "Confirmation for Return in Messages, with the policy's reason", sendConfirm),
                 ("hud-open-app-opening", "open-app: the step in progress", opening),
                 ("hud-open-app", "open-app: the step line after the app came to the front", opened),

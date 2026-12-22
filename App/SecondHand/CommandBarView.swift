@@ -47,6 +47,7 @@ struct CommandBarView: View {
                         .textFieldStyle(.plain)
                         .font(.title2)
                         .focused($focused)
+                        .accessibilityLabel("Task") // the placeholder is not a name
                         .onSubmit(run)
                         .opacity(liveDraft ? 0 : 1)
                     if liveDraft {

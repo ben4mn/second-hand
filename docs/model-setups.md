@@ -217,8 +217,14 @@ can finish a task.
 ### Measured (readiness check, after Phase 3/4)
 
 `ReadinessCheckResult`: actor first-token p50, frame → first command p50,
-grounding hits / targets on the proving ground, basic failures, timestamp.
-A result replaces the catalog estimate (hard rules still apply).
+grounding hits / targets on the proving ground, basic failures, timestamp, and the server
+it ran on (`server`, `scheme://host:port` as keys are bound) when the actor is an
+OpenAI-compatible model. A result replaces the catalog estimate (hard rules still apply),
+but only for the server it ran on: the app keeps one check per setup and server, and a
+setup whose address now names another server shows "Not tested yet". A check recorded
+before checks named their server counts only for an actor on no such server; for an
+OpenAI-compatible actor it is not used (it may have run elsewhere). `secondhand
+check-setup --measure` measures the same way and names no other server.
 
 | Grade | Rule (`ReadinessThresholds.standard`) |
 |---|---|
@@ -287,8 +293,13 @@ local setup never shows a gateway's address or asks for its key. The address fie
 Settings and in the welcome guide edits only the selected setup's saved address ("Saved
 for this setup.", with "Reset to the default address"); without one it shows the setup's
 own ("Set by this setup.") or the default. An address must be `http` or `https` with a
-host. One that is set but not valid stops the run with a message; it never falls through
-to another server. Every key rule below reads that same address.
+host, and no user name or password (`https://user:pw@host` is refused everywhere: the
+key goes in the key field or the key command, never in the address, which is stored and
+shown in the clear). One that is set but not valid stops the run with a message; it never
+falls through to another server. In the address field, text that is not valid is not
+saved and is never called saved: the field says so and shows a valid example, and until
+it is fixed the Readiness card says "Cannot run" and Check is off. Every key rule below
+reads that same address.
 
 An earlier version kept one global address for every setup. The first time this build
 loads those settings, that address, when the person had set it to something other than

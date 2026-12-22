@@ -266,6 +266,7 @@ private struct QuestionRow: View {
             HStack {
                 TextField("Your answer", text: $answer)
                     .textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("Your answer")
                     .onSubmit(submit)
                 Button("Answer", action: submit)
                     .buttonStyle(.bordered)

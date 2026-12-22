@@ -10,13 +10,17 @@ public struct AXElementInfo: Hashable, Sendable {
     public var description: String?
     /// Nil if the element is secure; the backend must not read secure values.
     public var value: String?
+    /// The bundle id of the app the element belongs to. Nil if unknown.
+    public var ownerBundleID: String?
 
-    public init(role: String? = nil, subrole: String? = nil, title: String? = nil, description: String? = nil, value: String? = nil) {
+    public init(role: String? = nil, subrole: String? = nil, title: String? = nil, description: String? = nil, value: String? = nil,
+                ownerBundleID: String? = nil) {
         self.role = role
         self.subrole = subrole
         self.title = title
         self.description = description
         self.value = value
+        self.ownerBundleID = ownerBundleID
     }
 
     /// True for password fields (`AXSecureTextField` as role or subrole).
@@ -95,12 +99,20 @@ public protocol AXBackend: Sendable {
     func target(at point: CGPoint?) -> AXTarget?
     /// True if one element is the other or one of its ancestors; nil if that cannot be read.
     func related(_ a: AXRef, _ b: AXRef) -> Bool?
+    /// The bundle ids of the apps whose on-screen windows hold `point` (any layer; Second
+    /// Hand's own and fully transparent windows left out), front to back, each once; with
+    /// nil, of every on-screen window. Empty if unknown.
+    func windowOwners(holding point: CGPoint?) -> [String]
+    /// Where the pointer is now, in screen points. Nil if unknown.
+    func pointerLocation() -> CGPoint?
 }
 
 extension AXBackend {
     public func focusedElement() -> AXElementInfo? { nil }
     public func target(at point: CGPoint?) -> AXTarget? { nil }
     public func related(_ a: AXRef, _ b: AXRef) -> Bool? { nil }
+    public func windowOwners(holding point: CGPoint?) -> [String] { [] }
+    public func pointerLocation() -> CGPoint? { nil }
 }
 
 /// Looks up `AXTarget`s (the agent's last-moment check, through the runtime).
@@ -113,7 +125,9 @@ public struct AXTargetLookup: Sendable {
 
 /// Fills `ActionContext` from the Accessibility API: the frontmost app's bundle id
 /// and the element under the point (role, title, description, value, secure flag); with
-/// no point (keyboard commands), the element with keyboard focus.
+/// no point (keyboard commands), the element with keyboard focus. Also who owns what the
+/// input would reach, from the window list (`pointerOwnerBundleIDs`,
+/// `keyboardOwnerBundleIDs`), for the system-prompt rule.
 /// Text is trimmed, whitespace runs collapsed, and capped at `maxLength` characters.
 /// Values of secure text fields are never read.
 public struct AXContextProvider: ActionContextProvider {
@@ -128,7 +142,16 @@ public struct AXContextProvider: ActionContextProvider {
 
     public func context(at screenPoint: CGPoint?) async -> ActionContext {
         var ctx = ActionContext(frontmostBundleID: backend.frontmostBundleID())
-        guard let info = screenPoint.map({ backend.element(at: $0) }) ?? backend.focusedElement() else { return ctx }
+        let found = screenPoint.map({ backend.element(at: $0) }) ?? backend.focusedElement()
+        if let p = screenPoint {
+            ctx.pointerOwnerBundleIDs = Self.once(backend.windowOwners(holding: p) + [found?.ownerBundleID].compactMap { $0 })
+        } else {
+            // A click, scroll or held button without a point acts under the pointer; keys go to
+            // the focus, and when it cannot be read any app with a window could have it.
+            ctx.pointerOwnerBundleIDs = backend.pointerLocation().map { backend.windowOwners(holding: $0) } ?? []
+            ctx.keyboardOwnerBundleIDs = found?.ownerBundleID.map { [$0] } ?? backend.windowOwners(holding: nil)
+        }
+        guard let info = found else { return ctx }
         let secure = info.isSecure
         ctx.targetAXRole = clean(info.role)
         ctx.targetAXTitle = clean(info.title)
@@ -136,6 +159,12 @@ public struct AXContextProvider: ActionContextProvider {
         ctx.targetAXValue = secure ? nil : clean(info.value)
         ctx.targetIsSecureTextField = secure
         return ctx
+    }
+
+    /// `ids` with each one kept once, in order.
+    static func once(_ ids: [String]) -> [String] {
+        var seen = Set<String>()
+        return ids.filter { seen.insert($0).inserted }
     }
 
     /// Trims, collapses whitespace (including newlines) to single spaces, and caps the
@@ -211,7 +240,7 @@ public struct SystemAXBackend: AXBackend {
                         isOwnProcess: owner == own, appName: app,
                         roleDescription: string(element, kAXRoleDescriptionAttribute), title: title.map { String($0.prefix(80)) },
                         windowNumber: window == nil ? owner.flatMap(Self.frontWindowNumber) : nil,
-                        bundleID: running?.bundleIdentifier ?? (owner == frontmost ? front?.bundleIdentifier : nil),
+                        bundleID: running?.bundleIdentifier ?? owner.flatMap(Self.bundleID(of:)) ?? (owner == frontmost ? front?.bundleIdentifier : nil),
                         role: role, frame: frame(element),
                         placeholder: string(element, "AXPlaceholderValue").map { String($0.prefix(80)) },
                         windowTitle: window.flatMap { string($0, kAXTitleAttribute) }.map { String($0.prefix(80)) },
@@ -270,6 +299,40 @@ public struct SystemAXBackend: AXBackend {
         }
     }
 
+    public func windowOwners(holding point: CGPoint?) -> [String] {
+        let own = ProcessInfo.processInfo.processIdentifier
+        guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return [] }
+        var pids: [Int32] = []
+        for w in info {
+            // Every layer: a consent prompt floats above normal windows.
+            guard let pid = w[kCGWindowOwnerPID as String] as? Int32, pid != own, !pids.contains(pid),
+                  (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1 > 0 else { continue }
+            if let point {
+                guard let b = w[kCGWindowBounds as String] as? [String: Any], let rect = CGRect(dictionaryRepresentation: b as CFDictionary),
+                      rect.contains(point) else { continue }
+            }
+            pids.append(pid)
+        }
+        return pids.compactMap(Self.bundleID(of:))
+    }
+
+    public func pointerLocation() -> CGPoint? { CGEvent(source: nil)?.location }
+
+    /// The bundle id of process `pid`: as the workspace lists it, else (an agent or service
+    /// it does not list) of the bundle its executable lies in. Nil for none.
+    static func bundleID(of pid: Int32) -> String? {
+        guard pid > 0 else { return nil }
+        if let id = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier { return id }
+        var path = [CChar](repeating: 0, count: 4096)
+        guard proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { return nil }
+        var url = URL(fileURLWithPath: String(decoding: path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self))
+        while url.pathComponents.count > 1 {
+            url.deleteLastPathComponent()
+            if ["app", "bundle", "xpc", "appex"].contains(url.pathExtension) { return Bundle(url: url)?.bundleIdentifier }
+        }
+        return nil
+    }
+
     static func frontWindowNumber(of pid: Int32) -> Int? { listedWindows().first { $0.pid == pid }?.number }
 
     static func listedWindow(at point: CGPoint) -> (pid: Int32, number: Int)? {
@@ -298,6 +361,8 @@ public struct SystemAXBackend: AXBackend {
             description: string(element, kAXDescriptionAttribute)
         )
         if !info.isSecure { info.value = string(element, kAXValueAttribute) }
+        var pid: pid_t = 0
+        if AXUIElementGetPid(element, &pid) == .success { info.ownerBundleID = Self.bundleID(of: pid) }
         return info
     }
 

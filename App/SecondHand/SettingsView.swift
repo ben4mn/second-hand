@@ -46,6 +46,12 @@ struct SettingsView: View {
     }
 }
 
+/// Spacing the Settings tabs share.
+enum SettingsLayout {
+    /// Extra room under a tab's last row, on top of the form's own.
+    static let bottomRoom: CGFloat = 28
+}
+
 // MARK: - Setup
 
 struct SetupPane: View {
@@ -85,12 +91,9 @@ struct SetupPane: View {
             // Right under the setup: whether it is ready, and the check.
             Section("Readiness") {
                 HStack(alignment: .firstTextBaseline) {
-                    if model.banner.showsGrade {
-                        GradeBadge(grade: model.banner.chipGrade)
-                    } else {
-                        // Cannot run: no grade, the reason under the headline.
-                        Image(systemName: "xmark.octagon.fill").foregroundStyle(Color.failure)
-                    }
+                    // Ready: the grade badge. Anything else: the state's symbol, never a grade
+                    // beside a state that keeps the setup from running (the grade is by the name above).
+                    ReadinessLeadView(lead: model.banner.lead(checking: model.check == .running))
                     VStack(alignment: .leading, spacing: 2) {
                         // "Cannot run", "Needs a key" (the menu's words), "Not tested yet." or the
                         // grade's headline; what to do or what it rests on under it.
@@ -125,7 +128,13 @@ struct SetupPane: View {
             }
         }
         .formStyle(.grouped)
+        // Room under the last row: a page that only just runs past the window's bottom edge
+        // reads as cut off, not as one that scrolls.
+        .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: SettingsLayout.bottomRoom).allowsHitTesting(false) }
         .visibleScroller() // a page longer than the window shows that it scrolls
+        // No field takes focus by itself (with its text selected) when the tab opens: one
+        // stray key would replace the server address.
+        .background(NoInitialFieldFocus())
     }
 
     private var checkButton: some View {
@@ -278,6 +287,8 @@ struct KeysPane: View {
             }
         }
         .formStyle(.grouped)
+        .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: SettingsLayout.bottomRoom).allowsHitTesting(false) }
+        .background(NoInitialFieldFocus())
         .onAppear { model.refreshKeys() }
     }
 }
@@ -296,6 +307,7 @@ private struct OldKeyRow: View {
             HStack {
                 TextField("Server address", text: $address, prompt: Text(ServerKeyText.oldKeyPlaceholder))
                     .labelsHidden()
+                    .accessibilityLabel("Server address")
                     .textFieldStyle(.roundedBorder)
                     .onSubmit(move)
                 HStack(spacing: 8) {
@@ -390,8 +402,8 @@ private struct KeyRow: View {
                 Group {
                     if let url = provider.keyHelpURL {
                         Link(destination: url) { Image(systemName: "arrow.up.right.square") }
-                            .help("Get a \(provider.displayName) key")
-                            .accessibilityLabel("Get a \(provider.displayName) key")
+                            .help(KeyName.getKey(provider))
+                            .accessibilityLabel(KeyName.getKey(provider))
                     } else {
                         Color.clear
                     }
@@ -521,6 +533,8 @@ struct GeneralPane: View {
                     HStack {
                         Button(recording ? "Press keys…" : model.settings.hotkey.display) { toggleRecording() }
                             .font(.body.monospaced())
+                            .accessibilityLabel("Shortcut")
+                            .accessibilityValue(recording ? "Press keys" : model.settings.hotkey.display)
                         if model.settings.hotkey != .default {
                             Button("Reset") { model.update { $0.hotkey = .default } }.controlSize(.small)
                         }
@@ -560,6 +574,7 @@ struct GeneralPane: View {
                 HStack {
                     TextField("Bundle ID", text: $newBundleID, prompt: Text(verbatim: "Bundle ID, e.g. com.example.bank"))
                         .labelsHidden()
+                        .accessibilityLabel("Bundle ID")
                         .textFieldStyle(.roundedBorder)
                         .onSubmit { add(newBundleID) }
                     Button("Add") { add(newBundleID) }.disabled(newBundleID.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -594,6 +609,8 @@ struct GeneralPane: View {
             }
         }
         .formStyle(.grouped)
+        .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: SettingsLayout.bottomRoom).allowsHitTesting(false) }
+        .background(NoInitialFieldFocus())
         .onDisappear(perform: stopRecording)
     }
 

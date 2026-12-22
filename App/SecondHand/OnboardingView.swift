@@ -288,6 +288,7 @@ struct OnboardingView: View {
                 HStack {
                     SecureField("\(p.displayName) key", text: binding(p), prompt: Text(row == .saved ? "New key" : "Paste key"))
                         .labelsHidden()
+                        .accessibilityLabel("\(p.displayName) key")
                         .textFieldStyle(.roundedBorder)
                         .onSubmit { save(p) }
                     Button("Save") { save(p) }
@@ -303,7 +304,7 @@ struct OnboardingView: View {
 
     /// Why step 3's Continue is off, said as how to go on (`OnboardingCopy.continueHold`).
     private var continueHold: String? {
-        OnboardingCopy.continueHold(serverProblem: model.serverProblem, draft: model.keyCommandDraft, commandFailed: model.keyCommandFailed,
+        OnboardingCopy.continueHold(serverProblem: model.serverProblem ?? model.addressDraftProblem, draft: model.keyCommandDraft, commandFailed: model.keyCommandFailed,
                                     missingKey: model.keysLoaded && !model.missingKeys.isEmpty,
                                     commandOffered: model.missingKeys.first == .openAICompatible && model.server?.binding != nil)
     }
@@ -349,10 +350,30 @@ struct OnboardingView: View {
                 // The readiness check's line is about speed and accuracy, never "Not tested
                 // yet", so it is not read as the short test's result.
                 ReadinessBannerView(banner: OnboardingCopy.stepFourBanner(model.banner),
-                                    runAnyway: Binding(get: { model.runAnyway }, set: { model.runAnyway = $0 }))
+                                    runAnyway: Binding(get: { model.runAnyway }, set: { model.runAnyway = $0 }),
+                                    checking: model.check == .running)
                 if model.banner.style == .none, let notice = model.runHint {
                     // Why "Run the test" is unavailable, once (the banner says it when there is one).
                     NoticeLabel(text: notice, symbol: "exclamationmark.triangle.fill", tint: .attention)
+                }
+                // A permission the test needs is off: say which, with the way back to step 1
+                // (or the restart). The test cannot run; the check, which never touches the
+                // screen, is the main action instead.
+                let permissionsOff = model.permissionNotice
+                if let off = permissionsOff {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        NoticeLabel(text: off.text, symbol: off.action == .restart ? "arrow.clockwise.circle.fill" : "lock.shield.fill",
+                                    tint: .attention, font: .callout)
+                        Spacer(minLength: 8)
+                        switch off.action {
+                        case .openPermissions:
+                            Button { step = 0 } label: { Label(OnboardingCopy.backToPermissionsTitle, systemImage: "arrow.uturn.backward") }
+                                .fixedSize()
+                        case .restart:
+                            Button("Restart") { AppRestart.relaunch(resume: ResumePoint(window: .onboarding, step: 3)) }
+                                .fixedSize()
+                        }
+                    }
                 }
                 let result = OnboardingCopy.testResult(model.recent)
                 HStack(alignment: .top, spacing: 16) {
@@ -364,9 +385,9 @@ struct OnboardingView: View {
                         } label: {
                             Label("Run the test", systemImage: "play.fill")
                         }
-                        .mainAction(result?.kind != .passed) // after a pass, Done is
+                        .mainAction(result?.kind != .passed && permissionsOff == nil) // after a pass, Done is
                         .controlSize(.large)
-                        .disabled(!model.canRun(Self.testTask))
+                        .disabled(!model.canRun(Self.testTask) || permissionsOff != nil)
                         Text(OnboardingCopy.testCaption).font(.caption).foregroundStyle(.secondary)
                         if let result {
                             // The test's newest result, with its action.
@@ -374,10 +395,11 @@ struct OnboardingView: View {
                                 .padding(.top, 2)
                         }
                     }
-                    if model.banner.notTested {
-                        // The banner asks for the check: here it is.
+                    if model.banner.notTested || permissionsOff != nil {
+                        // The banner asks for the check: here it is (and while the test cannot run).
                         VStack(alignment: .leading, spacing: 4) {
                             Button { model.runCheck() } label: { Label("Check this setup", systemImage: "stopwatch") }
+                                .mainAction(permissionsOff != nil)
                                 .controlSize(.large)
                                 .disabled(model.check == .running || !model.banner.allowsCheck)
                                 .help("Sends 10 drawn test screens to the actor model and times its clicks. Uses your API key; never touches your screen.")

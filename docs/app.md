@@ -329,6 +329,15 @@ voice or network, so it is safe to run next to the installed app. Two states tha
 the same bytes fail the run (exit 1). Fixtures (`ScreenRenderer.swift`) use generic names
 only: a user setup "My Gateway Fast" on `https://gateway.example.com/v1`.
 
+Each screen's accessibility tree is read the way a screen reader reads it, through the
+Accessibility API (`AccessibilityAudit`), and written to `accessibility.json` (every button,
+toggle, picker, text field, slider and link, with its name). A control a person can act on
+with no name (no title, no label, no labelling element) fails the run, and so does a
+command bar that offers no AXCancel. The audit needs the Accessibility permission for the
+process that runs the render (a trusted terminal passes it on); without it the audit is
+skipped and says so, and `accessibility.json` has `"skipped": true`. A hosting view's own
+`accessibilityChildren()` is empty until a client asks, so it cannot stand in for the API.
+
 `--ui-snapshot <dir>` opens the real command bar and Settings, writes PNGs and quits (for
 docs; never starts a task).
 

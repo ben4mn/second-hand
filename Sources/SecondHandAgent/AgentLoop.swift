@@ -465,6 +465,8 @@ public actor AgentLoop {
     private var lastChangedRefusal: RefusedTarget?
     /// Set when check A refused the same command twice: the run pauses with this text.
     private var targetPause: String?
+    /// What the model is told about that pause, when it is not check A's (a system prompt).
+    private var targetPauseNote: String?
     /// Interrupt events received so far.
     private var interruptCount = 0
     /// Commands waiting for the interrupt event that goes with an `.interrupted` receipt.
@@ -578,6 +580,7 @@ public actor AgentLoop {
         speech = nil
         lastChangedRefusal = nil // the user saw to it
         targetPause = nil
+        targetPauseNote = nil
         if let note { pendingNotes.append(.text(note)) }
         if let since = pausedSince {
             let now = clock.now().nanoseconds
@@ -1038,7 +1041,8 @@ public actor AgentLoop {
             pendingNotes.append(.text(Self.letGoNote(releasedForWait, when: "While Second Hand waited for the user", problem: nil)))
             releasedForWait = []
         }
-        pendingNotes.append(.text("The input could not go where it was reviewed, twice in a row, so the run paused and the user was told: \"\(message)\" Look at the screen again before you continue."))
+        pendingNotes.append(.text(targetPauseNote ?? "The input could not go where it was reviewed, twice in a row, so the run paused and the user was told: \"\(message)\" Look at the screen again before you continue."))
+        targetPauseNote = nil
         handle(.targetChanged(message))
         return .paused(.targetChanged(message))
     }
@@ -1117,7 +1121,7 @@ public actor AgentLoop {
         var expected = ExpectedFocus.unchecked
         if let targets = dependencies.targets {
             let focus = await focusOutsideUs(targets)
-            focusLine = Self.focusLine(focus)
+            focusLine = Self.focusLine(focus, policy: lists)
             expected = focus.map { $0.isUsableFocus ? .reading($0) : .none } ?? .none
         }
         let input = TurnInput(userText: pendingUserText, frames: [sent.frame], receipts: pendingReceipts, notes: pendingNotes, focus: focusLine)
@@ -1428,16 +1432,21 @@ public actor AgentLoop {
         }
 
         // Safety.
-        let context = await untilStopped { [provider = dependencies.context] in
+        let points = Self.points(of: c.command, mapper: mapper)
+        var context = await untilStopped { [provider = dependencies.context] in
             await provider?.context(at: point) ?? ActionContext()
         } ?? ActionContext()
+        if case .drag = c.command, let drop = points.last, points.count > 1, let provider = dependencies.context {
+            // A drag acts at both ends: who owns the drop point counts too (a prompt there).
+            let atDrop = await untilStopped { await provider.context(at: drop) } ?? ActionContext()
+            context.pointerOwnerBundleIDs += atDrop.pointerOwnerBundleIDs
+        }
         if t.abort != nil { return }
         var reviewed = c
         if case .typeDelta(let fragment) = c.command {
             t.typedSoFar[c.seq, default: ""] += fragment
             reviewed = ParsedCommand(seq: c.seq, frame: c.frame, sourceLine: c.sourceLine, command: .typeDelta(t.typedSoFar[c.seq] ?? fragment))
         }
-        let points = Self.points(of: c.command, mapper: mapper)
         // Check A's reference: a prompt earlier in this turn (or a question's, carried over).
         var reference = c.textAlreadyStreamed ? nil : t.promptRecord
         var alwaysCheck = reference != nil
@@ -1463,7 +1472,7 @@ public actor AgentLoop {
             let r = Receipt(seq: c.seq, outcome: .blocked(reason: reason), startedAt: clock.now(), finishedAt: clock.now())
             addReceipt(r, t)
             await audit(c, verdict: verdict, context: context, receipt: r)
-            await abortTurn(.blocked)
+            if reason == DefaultSafetyPolicy.systemPromptReason { await pauseForSystemPrompt() } else { await abortTurn(.blocked) }
             return
         case .confirm(let reason):
             let answer = await askUserToConfirm(reason, turn: t, record: reference)
@@ -1587,6 +1596,9 @@ public actor AgentLoop {
         t.lastInputFinishedAt = receipt.finishedAt
         t.settledAfterLastInput = false
         if receipt.outcome == .ok { t.inputOK += 1 }
+        if receipt.outcome == .blocked(reason: DefaultSafetyPolicy.systemPromptReason), t.abort == nil {
+            await pauseForSystemPrompt() // Hands' own last check found the prompt there
+        }
         if receipt.outcome == .interrupted, t.abort == nil {
             // The executor saw real user input: release everything now. Its interrupt event
             // may still be in flight (it arrives through the monitor task), so wait for it
@@ -1813,7 +1825,6 @@ public actor AgentLoop {
         case .returnKey:
             // Return commits, except as a line break in a known document editor's text area that
             // keeps focus (`DefaultSafetyPolicy.documentEditors`; never a browser or a chat app).
-            let lists = (dependencies.safety as? DefaultSafetyPolicy) ?? DefaultSafetyPolicy()
             if case .reading(let before) = t.expectedFocus, let targets = dependencies.targets, before.role == "AXTextArea",
                let bundle = before.bundleID, lists.isDocumentEditor(bundle), let element = before.element {
                 await pause(ms: settings.keyFocusWaitMs)
@@ -1843,10 +1854,12 @@ public actor AgentLoop {
         return last
     }
 
-    /// The focus line of a turn (`TurnInput.focus`).
-    static func focusLine(_ t: TargetIdentity?) -> String {
+    /// The focus line of a turn (`TurnInput.focus`). Focus in a macOS consent or password
+    /// prompt (`DefaultSafetyPolicy.isSystemPrompt`) is named as such, with what to do.
+    static func focusLine(_ t: TargetIdentity?, policy: DefaultSafetyPolicy) -> String {
         guard let t else { return "unknown" }
         if t.isOwnProcess { return "Second Hand's own window (click where you want to type first)" }
+        if let bundle = t.bundleID, policy.isSystemPrompt(bundle) { return systemPromptFocusLine }
         let app = t.appName ?? "an app"
         guard t.element != nil else { return "\(app) (no focused element reported)" }
         var line = "\(app), \(t.roleDescription ?? "an element")"
@@ -1886,6 +1899,27 @@ public actor AgentLoop {
         case .field: "The field the agent was typing into is no longer focused. Click it, then Resume."
         case .pointer: "What the agent was about to act on has changed. Check the screen, then Resume."
         }
+    }
+
+    /// The words of the pause when input would reach a macOS consent or password prompt
+    /// (a `targetChanged` pause: its text, then Resume).
+    public static let systemPromptMessage = "macOS is asking for a permission or a password. Answer it yourself, then Resume."
+    /// What the model is told about that pause.
+    public static let systemPromptNote = "The input would have gone to a macOS permission or password prompt, so it did not run and the run paused. The user was told to answer the prompt themselves. Never click, type or press keys in such a prompt. Look at the screen again before you continue."
+    /// The focus line while keyboard focus is in such a prompt.
+    public static let systemPromptFocusLine = "a macOS permission or password prompt (only the user may answer it: do not click, type or press keys in it)"
+
+    /// The policy's app lists (the built-in ones for another policy).
+    nonisolated var lists: DefaultSafetyPolicy { (dependencies.safety as? DefaultSafetyPolicy) ?? DefaultSafetyPolicy() }
+
+    /// Input would reach a macOS consent or password prompt (`DefaultSafetyPolicy.systemPromptReason`):
+    /// it did not run, the rest of the turn is dropped, and the run pauses until the person has
+    /// answered the prompt and resumes.
+    private func pauseForSystemPrompt() async {
+        lastChangedRefusal = nil
+        targetPause = Self.systemPromptMessage
+        targetPauseNote = Self.systemPromptNote
+        await abortTurn(.cannotProceed)
     }
 
     /// Takes check A's reference: the newest frame, the element with keyboard focus, and

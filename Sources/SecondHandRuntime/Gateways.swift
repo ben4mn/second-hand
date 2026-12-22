@@ -46,12 +46,19 @@ public struct ServerAddress: Hashable, Sendable {
         return url.port.map { "\(h):\($0)" } ?? h
     }
 
-    /// An address the user or a setup gave: `http` or `https`, with a host.
+    /// An address the user or a setup gave: `http` or `https`, with a host, and no user
+    /// name or password in it (a key goes in the key field or the key command, never in the
+    /// address, which is stored and shown in the clear). The one parser of addresses: the
+    /// app's field, the CLI flag and the environment variable all come through here.
     public static func parse(_ text: String, source: ServerAddressSource) -> Result<ServerAddress, ServerAddressError> {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: t), let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
               hostKey(url) != nil else {
             return .failure(ServerAddressError(source: source, text: t))
+        }
+        if url.user(percentEncoded: false) != nil || url.password(percentEncoded: false) != nil {
+            // The text itself is not kept: it holds the secret.
+            return .failure(ServerAddressError(source: source, text: "", reason: .credentials))
         }
         return .success(ServerAddress(url: url, source: source))
     }
@@ -71,10 +78,33 @@ public struct ServerAddress: Hashable, Sendable {
     }
 }
 
-/// A server address that is not `http(s)://host...`.
+extension Result where Success == ServerAddress, Failure == ServerAddressError {
+    /// The text parsed as an address.
+    public var isValid: Bool { if case .success = self { true } else { false } }
+}
+
+/// A server address that is not `http(s)://host...`, or that carries a user name or password.
 public struct ServerAddressError: Error, Hashable, Sendable, CustomStringConvertible {
+    public enum Reason: Hashable, Sendable {
+        /// Not `http(s)://` with a host.
+        case notAnAddress
+        /// A user name or password in the address.
+        case credentials
+    }
+
     public var source: ServerAddressSource
+    /// The text given (empty for `credentials`: it holds a secret).
     public var text: String
+    public var reason: Reason
+
+    public init(source: ServerAddressSource, text: String, reason: Reason = .notAnAddress) {
+        self.source = source
+        self.text = text
+        self.reason = reason
+    }
+
+    /// What a valid address looks like.
+    public static let validForm = "Use an address that starts with http:// or https:// and names a host, for example https://gateway.example.com/v1."
 
     public var message: String {
         let whose = switch source {
@@ -84,8 +114,23 @@ public struct ServerAddressError: Error, Hashable, Sendable, CustomStringConvert
         case .settings: "The server address saved for this setup"
         case .localDefault: "The default server address"
         }
-        return "\(whose) is not valid. Use an address that starts with http:// or https:// and names a host."
+        switch reason {
+        case .notAnAddress: return "\(whose) is not valid. \(Self.validForm)"
+        case .credentials: return "\(whose) has a user name or password in it. \(Self.credentialsAdvice)"
+        }
     }
+
+    /// Under the address field when what it holds was not saved: says so, and what a
+    /// valid address is.
+    public var notSavedMessage: String {
+        switch reason {
+        case .notAnAddress: "Not saved: this is not a server address. \(Self.validForm)"
+        case .credentials: "Not saved: the address has a user name or password in it. \(Self.credentialsAdvice)"
+        }
+    }
+
+    /// Where a key goes instead of the address.
+    public static let credentialsAdvice = "Leave them out: the key goes in the key field or the key command, never in the address."
 
     public var description: String { message }
 }
@@ -384,7 +429,7 @@ public enum CommandKeyError: Error, Hashable, Sendable, CustomStringConvertible 
         case .timedOut(let s): "The key command did not finish within \(s) s, so it was stopped."
         case .notFound: "The shell could not find the key command. Use the full path to the command."
         case .failed(_, let stderr):
-            "The command failed." + (stderr.isEmpty ? "" : " It said: \(ReadinessBanner.sentence(stderr))")
+            Self.failedLead + (stderr.isEmpty ? "" : " It said: \(ReadinessBanner.sentence(stderr))")
         case .empty: "The key command printed nothing."
         case .notAKey: "What the key command printed does not look like a key: it has a space, a line break or a character a key cannot have."
         case .tooLong: "What the key command printed is too long to be a key."
@@ -392,6 +437,16 @@ public enum CommandKeyError: Error, Hashable, Sendable, CustomStringConvertible 
     }
 
     public var description: String { message }
+
+    /// The first words of `failed`'s message: the command ran and failed.
+    public static let failedLead = "The command failed."
+    /// What to try after that, on its own line under the result of Test command.
+    public static let failedNextStep = "Try the command in Terminal to see what it prints, then change it here and press Test command."
+
+    /// The next step for a Test command result's `message`, nil when the message says it.
+    public static func nextStep(for message: String) -> String? {
+        message.hasPrefix(failedLead) ? failedNextStep : nil
+    }
 
     /// The message and the technical detail (the exit status), for Copy details.
     public var details: String {

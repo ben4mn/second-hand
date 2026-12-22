@@ -185,6 +185,39 @@ public struct ReadinessBanner: Hashable, Sendable {
 
     /// Whether Run is allowed: grade F only with the user's explicit "Run anyway".
     public func mayRun(runAnyway: Bool) -> Bool { style != .blocked || runAnyway }
+
+    /// What leads the Readiness row. `checking`: the readiness check is running.
+    public func lead(checking: Bool) -> ReadinessLead {
+        if cannotRun != nil { return .cannotRun }
+        if needsKey != nil { return .needsKey }
+        if checking { return .checking }
+        return .grade(chipGrade)
+    }
+}
+
+/// What leads the Readiness row (and the welcome guide's readiness line): the grade badge
+/// while the setup is ready (its letter, or a dash before it is tested), else a status
+/// symbol in the state's colour. The grade already sits beside the setup's name above, so
+/// a green letter never sits beside a state that keeps the setup from running.
+public enum ReadinessLead: Hashable, Sendable {
+    /// Ready: the badge (`ReadinessBanner.chipGrade`; nil draws the dash).
+    case grade(ReadinessGrade?)
+    /// Cannot run: its address, or a setup the catalog does not have (choose a setup).
+    case cannotRun
+    /// A key is missing, or its command is not saved or failed.
+    case needsKey
+    /// The readiness check is running: the grade may change.
+    case checking
+
+    /// The SF Symbol of a state; nil for the grade badge.
+    public var symbol: String? {
+        switch self {
+        case .grade: nil
+        case .cannotRun: "xmark.octagon.fill"
+        case .needsKey: "key.fill"
+        case .checking: "stopwatch"
+        }
+    }
 }
 
 // MARK: - Setup picker
@@ -400,6 +433,17 @@ public enum KeyName {
     public static func addToCheck(_ p: ProviderKind, server: ServerBinding?) -> String {
         "Add \(the(p, server: server)) to check this setup."
     }
+
+    /// "an" before a name that starts with a vowel ("an Anthropic key", "an OpenAI key"),
+    /// else "a" ("a Gemini key").
+    public static func article(_ name: String) -> String {
+        "AEIOU".contains(name.prefix(1).uppercased()) ? "an" : "a"
+    }
+
+    /// The API Keys tab's link: "Get an Anthropic key", "Get a Gemini key".
+    public static func getKey(_ p: ProviderKind) -> String {
+        "Get \(article(p.displayName)) \(p.displayName) key"
+    }
 }
 
 /// How a provider's key row reads, the same in the welcome guide's step 3, its step 4
@@ -428,8 +472,7 @@ public enum KeyStatus {
     public static func needsLine(_ providers: [ProviderKind]) -> String? {
         guard let first = providers.first else { return nil }
         if providers.count == 1 {
-            let article = "AEIOU".contains(first.shortName.prefix(1)) ? "an" : "a"
-            return "Needs \(article) \(first.shortName) key."
+            return "Needs \(KeyName.article(first.shortName)) \(first.shortName) key."
         }
         return "Needs \(Phrase.list(providers.map(\.shortName))) keys."
     }
@@ -492,9 +535,9 @@ public enum KeyCommandDraft: Hashable, Sendable {
 /// The Blocked apps list in Settings: what the person adds is blocked on top of the apps
 /// the policy always protects (`LiveConfiguration.safetyPolicy`), never instead of them.
 public enum BlockedAppsCopy {
-    /// The footer under the list. It names what `DefaultSafetyPolicy.defaultBlockedBundleIDs`
-    /// and the settings rule protect (tested).
-    public static let footer = "The agent never opens, clicks or types in these apps. Password managers, Keychain Access, Script Editor, Automator, the installer, the login window, every terminal and the privacy panes of System Settings are always blocked, with their helpers."
+    /// The footer under the list. It names what `DefaultSafetyPolicy.defaultBlockedBundleIDs`,
+    /// the settings rule and the system-prompt rule protect (tested).
+    public static let footer = "The agent never opens, clicks or types in these apps. Password managers, Keychain Access, Script Editor, Automator, the installer, the login window, every terminal and the privacy panes of System Settings are always blocked, with their helpers. The agent never answers a macOS permission or password prompt either: you do."
 
     /// The list with `id` added, unless it is there already (ignoring case, as the policy matches).
     public static func adding(_ id: String, to list: [String]) -> [String] {
@@ -526,6 +569,9 @@ public enum OnboardingCopy {
         if missingKey { return commandOffered ? "Paste the key and press Save, or choose Key from a command." : "Paste the key and press Save." }
         return nil
     }
+
+    /// Step 4's way back to step 1 while a permission the test needs is off.
+    public static let backToPermissionsTitle = "Back to permissions"
 
     /// Step 3 after the saved key command failed its test.
     public static let commandFailedHold = "The command did not print a key. Change it and press Test command, or choose Saved key."

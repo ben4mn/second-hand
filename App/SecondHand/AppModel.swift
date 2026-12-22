@@ -173,6 +173,8 @@ final class AppModel {
     @ObservationIgnored private(set) var previewEmptyKeyCommand = false
     /// `--render-screens`: text typed in the command field and not saved yet.
     @ObservationIgnored private(set) var previewUnsavedKeyCommand: String?
+    /// `--render-screens`: text committed in the server address field (refused if not valid).
+    @ObservationIgnored private(set) var previewAddressDraft: String?
 
     init(store: any SettingsStore = UserDefaultsSettingsStore(), preview: Preview? = nil) {
         self.store = store
@@ -229,8 +231,11 @@ final class AppModel {
     /// Sets what a screen shows, for `--render-screens` only.
     func loadPreview(hud: HUDState = HUDState(), recent: RecentRuns = RecentRuns(), commandText: String = "",
                      hotkeyAvailable: Bool = true, allowArmed: Bool = true, keyTest: KeyTestStatus = .idle,
-                     emptyKeyCommand: Bool = false, unsavedKeyCommand: String? = nil) {
+                     emptyKeyCommand: Bool = false, unsavedKeyCommand: String? = nil, check: CheckStatus = .idle,
+                     addressDraft: String? = nil) {
         guard isPreview else { return }
+        self.check = check
+        previewAddressDraft = addressDraft
         self.hud = hud
         self.recent = recent
         self.commandText = commandText
@@ -260,6 +265,7 @@ final class AppModel {
             updateStoredKeys() // another server has its own key, or none
         }
         if s != old { discardWarmSession() } // it was built with the old model, keys or blocked apps
+        if s.presetID != previous.presetID { addressDraftProblem = nil } // that field text was another setup's
         store.save(s)
         if hotkeyChanged { onHotkeyChange?(s.hotkey) }
         if voiceChanged { applyVoiceSettings() }
@@ -284,6 +290,8 @@ final class AppModel {
         var b = snapshot.banner
         b.applyKeyState(missingKeys: keysLoaded ? missingKeys : [], draft: keyCommandDraft, commandFailed: keyCommandFailed,
                         server: keyServer?.binding)
+        // The field holds an address that was not saved: the card says so, not the saved one's state.
+        if let problem = addressDraftProblem { b.markCannotRun(problem, shown: ReadinessBanner.fixAddressLine) }
         return b
     }
 
@@ -334,23 +342,37 @@ final class AppModel {
     var defaultServerAddress: String { snapshot.preset?.baseURL ?? RuntimeCatalog.localBaseURL.absoluteString }
 
     /// Saves the selected setup's server address (no other setup's). Nil when saved; the
-    /// reason when it is not a valid address (nothing is saved then).
+    /// reason when it is not a valid address: nothing is saved then, and the field holds
+    /// text that is not the setup's address (`addressDraftProblem`) until it is fixed.
     @discardableResult
     func setServerAddress(_ text: String) -> String? {
         switch ServerAddress.parse(text, source: .settings) {
         case .success(let s):
             let id = selectedSetupID
             let value = s.url.absoluteString == defaultServerAddress ? nil : s.url.absoluteString
+            addressDraftProblem = nil
             update { $0.setSavedAddress(value, for: id) }
             return nil
         case .failure(let e):
-            return e.message
+            addressDraftProblem = e.notSavedMessage
+            return e.notSavedMessage
         }
+    }
+
+    /// The address field holds text that was committed and is not a valid address (it was
+    /// not saved). Until it is fixed, reset or the field reloads, the Readiness card says the
+    /// setup cannot run and Check is off: the field does not show what the setup uses.
+    private(set) var addressDraftProblem: String?
+
+    /// The field's text is a valid address again, or the field reloaded (`ServerAddressField`).
+    func clearAddressDraft() {
+        if addressDraftProblem != nil { addressDraftProblem = nil }
     }
 
     /// "Reset to the default address": the selected setup goes back to its default.
     func resetServerAddress() {
         let id = selectedSetupID
+        addressDraftProblem = nil
         update { $0.setSavedAddress(nil, for: id) }
     }
 
@@ -388,6 +410,7 @@ final class AppModel {
             } catch {
                 self?.keyTest = .failed(command: c, message: error.message, details: error.details)
             }
+            self?.keyTestFinishedAt = Date()
         }
     }
 
@@ -605,8 +628,24 @@ final class AppModel {
 
     /// The Settings window opened or closed. Its Permissions tab says it updates live,
     /// so it polls while that tab shows.
+    /// When the last Test command finished (nil in `--render-screens`, where results are set).
+    private(set) var keyTestFinishedAt: Date?
+    /// When the window showing the key command last opened.
+    private(set) var keyEditorOpenedAt: Date?
+
+    /// A window with the key command editor opened (Settings, the welcome guide): an
+    /// earlier Test command's result is not shown again there.
+    func noteKeyEditorOpened() { keyEditorOpenedAt = Date() }
+
+    /// The Test command result was produced since the editor's window opened.
+    var keyTestIsFresh: Bool {
+        guard let finished = keyTestFinishedAt, let opened = keyEditorOpenedAt else { return true }
+        return finished >= opened
+    }
+
     func settingsWindowVisible(_ on: Bool) {
         if on { refreshKeys() } // names only, off the main thread
+        if on { noteKeyEditorOpened() }
         settingsOpen = on
         permissions.setLive(settingsOpen && settingsTab == .permissions, for: "settings")
     }
@@ -671,7 +710,7 @@ final class AppModel {
             environment = KeyCommandEnvironment(inner: environment, command: command, onFailure: { failure.record($0) })
         }
         let s = Session(setup: setup, catalog: catalog, environment: environment,
-                        options: SessionOptions(agent: settings.agentSettings(for: setup), measured: settings.measured(for: setup)))
+                        options: SessionOptions(agent: settings.agentSettings(for: setup), measured: settings.measured(for: setup, catalog: catalog)))
         return (s, failure)
     }
 
@@ -1043,7 +1082,7 @@ final class AppModel {
     /// Runs the synthetic readiness probes against the actor model (one short call per
     /// probe, drawn offscreen; the real screen is never touched).
     func runCheck() {
-        guard check != .running, serverProblem == nil, keyCommandDraft != .unsaved else { return }
+        guard check != .running, serverProblem == nil, addressDraftProblem == nil, keyCommandDraft != .unsaved else { return }
         let setup = self.setup
         let command = commandResolver()
         let cfg = settings.liveConfiguration(catalog: catalog, keys: keyResolver())

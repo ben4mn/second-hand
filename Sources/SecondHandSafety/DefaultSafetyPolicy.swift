@@ -4,6 +4,10 @@ import SecondHandCore
 /// The rule-based policy the agent uses by default. Pure and fast: it only looks at
 /// the command and the `ActionContext` the loop already looked up.
 ///
+/// - Blocks all input that would reach a macOS consent or authentication prompt
+///   (`systemPromptBundleIDs`), by the owner of what is under the point or has keyboard
+///   focus, not by the app in front: the person answers those prompts
+///   (`systemPromptReason`; the loop pauses for them).
 /// - Blocks all input into protected apps (password managers, Keychain Access,
 ///   terminals) and into System Settings privacy panes.
 /// - Blocks typing into secure (password) text fields.
@@ -42,6 +46,8 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
     /// in a multi-line text area. Deliberately short; no apps with a built-in terminal or
     /// console (no code editors that run things).
     public var documentEditors: [String: String]
+    /// The system processes that draw macOS consent and authentication prompts. Data.
+    public var systemPromptBundleIDs: Set<String>
 
     public init(blockedBundleIDs: Set<String> = DefaultSafetyPolicy.defaultBlockedBundleIDs,
                 settingsBundleIDs: Set<String> = ["com.apple.systempreferences", "com.apple.Settings", "com.apple.settings.PrivacySecurity.extension"],
@@ -51,7 +57,9 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
                 webMessagingApps: [String: String] = DefaultSafetyPolicy.defaultWebMessagingApps,
                 webMessagingWords: [String] = DefaultSafetyPolicy.defaultWebMessagingWords,
                 terminalApps: [String: String] = DefaultSafetyPolicy.defaultTerminalApps,
-                documentEditors: [String: String] = DefaultSafetyPolicy.defaultDocumentEditors) {
+                documentEditors: [String: String] = DefaultSafetyPolicy.defaultDocumentEditors,
+                systemPromptBundleIDs: Set<String> = DefaultSafetyPolicy.defaultSystemPromptBundleIDs) {
+        self.systemPromptBundleIDs = systemPromptBundleIDs
         self.blockedBundleIDs = blockedBundleIDs
         self.settingsBundleIDs = settingsBundleIDs
         self.protectedSettingsWords = protectedSettingsWords
@@ -155,6 +163,52 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
         blockedBundleIDs.contains { AppFamily.covers($0, bundleID) } || terminalApps.keys.contains { AppFamily.covers($0, bundleID) }
     }
 
+    /// The system processes that draw macOS consent and authentication prompts. Each id was
+    /// read from its bundle on macOS 26 (`defaults read <bundle>/Contents/Info
+    /// CFBundleIdentifier`). Matched as app families, ignoring case (`isSystemPrompt`).
+    public static let defaultSystemPromptBundleIDs: Set<String> = [
+        "com.apple.UserNotificationCenter", // privacy and Automation consent ("... wants access to control ...")
+        "com.apple.SecurityAgent", // password, administrator and keychain prompts
+        "com.apple.authorizationhost", // runs the mechanisms of those prompts, beside SecurityAgent
+        "com.apple.LocalAuthentication.UIAgent", // coreautha: Touch ID and password prompts
+        "com.apple.LocalAuthenticationRemoteService", // Touch ID sheets shown for other apps
+        "com.apple.coreservices.uiagent", // CoreServicesUIAgent: Gatekeeper ("downloaded from the Internet") and similar
+        "com.apple.accessibility.universalAccessAuthWarn", // "would like to control this computer using accessibility features"
+        "com.apple.CoreLocationAgent", // Location Services consent
+        "com.apple.NetAuthAgent", // sign-in to a server (name and password)
+        "com.apple.wifi.WiFiAgent", // a Wi-Fi network's password
+        "com.apple.security.Keychain-Circle-Notification", // iCloud Keychain approval
+    ]
+
+    /// True if `bundleID` draws macOS consent or authentication prompts, or is of the family
+    /// of one that does (ignoring case).
+    public func isSystemPrompt(_ bundleID: String) -> Bool {
+        systemPromptBundleIDs.contains { AppFamily.covers($0, bundleID) }
+    }
+
+    /// The reason input that would reach such a prompt is blocked. The agent loop matches it
+    /// to pause the run for the person (`AgentLoop.systemPromptMessage`).
+    public static let systemPromptReason = "macOS is asking for a permission or a password here; only the user answers it"
+
+    /// True if `command` would act on a consent or authentication prompt: a click, drag,
+    /// scroll or held button where a prompt owns what is under its point (the app in front
+    /// when that is not known); keys and typing where a prompt has keyboard focus or is the
+    /// app in front. Moving the pointer acts on nothing.
+    func reachesSystemPrompt(_ command: Command, context: ActionContext) -> Bool {
+        let front = [context.frontmostBundleID].compactMap { $0 }
+        let owners: [String]
+        switch command.category {
+        case .pointer:
+            if case .move = command { return false }
+            owners = context.pointerOwnerBundleIDs.isEmpty ? front : context.pointerOwnerBundleIDs
+        case .keyboard:
+            owners = context.keyboardOwnerBundleIDs + front
+        default:
+            return false
+        }
+        return owners.contains(where: isSystemPrompt)
+    }
+
     public static let defaultProtectedSettingsWords = [
         "Privacy", "Security", "Accessibility", "Screen Recording", "Screen & System Audio Recording", "Input Monitoring",
         "Full Disk Access", "Automation", "Developer Tools", "Passwords", "Login Items", "FileVault", "Lockdown",
@@ -164,13 +218,15 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
         let cmd = command.command
         if case .openApp = cmd {
             // The context names the app to open (the loop resolves the name first).
-            if let bundle = context.frontmostBundleID, isProtected(bundle) {
+            if let bundle = context.frontmostBundleID, isProtected(bundle) || isSystemPrompt(bundle) {
                 return .block(reason: "\(bundle) is protected; Second Hand does not operate it")
             }
             return .allow
         }
         guard cmd.isInput else { return .allow }
         if case .release = cmd { return .allow }
+        // Before every other rule: such a prompt is answered by the person, never confirmed.
+        if reachesSystemPrompt(cmd, context: context) { return .block(reason: Self.systemPromptReason) }
 
         if let bundle = context.frontmostBundleID {
             if isProtected(bundle) {

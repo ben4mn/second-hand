@@ -279,11 +279,14 @@ public actor Session {
         }
     }
 
-    private static func resumeNote(_ info: PauseInfo) -> String? {
+    /// What the model is told when the person resumes after `info`.
+    static func resumeNote(_ info: PauseInfo) -> String? {
         switch info {
         case .userTookOver: "The user used the mouse or keyboard and has handed control back. Look at the screen again before you continue."
         case .requested: "The user paused the task and has now resumed it. Look at the screen again before you continue."
         case .error: nil
+        case .targetChanged(let m) where m == AgentLoop.systemPromptMessage:
+            "The user answered the macOS prompt and resumed. Look at the screen again before you continue."
         case .targetChanged: "The user brought the target back and resumed. Look at the screen again before you continue."
         }
     }

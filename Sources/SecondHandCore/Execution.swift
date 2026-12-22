@@ -138,6 +138,15 @@ public struct ActionContext: Hashable, Sendable {
     public var targetAXValue: String?
     /// True if the element is a secure (password) text field.
     public var targetIsSecureTextField: Bool
+    /// Who owns what a click, drag, scroll or held button would reach (additive): the bundle
+    /// ids of the apps whose on-screen windows hold the point and of the element there; with
+    /// no point, of the windows under the pointer now. Second Hand's own windows are left
+    /// out. Empty: not known.
+    public var pointerOwnerBundleIDs: [String]
+    /// Who owns what keys and typing would reach (additive): the bundle id of the app of the
+    /// element with keyboard focus; when that cannot be read, of every app with a window on
+    /// screen (any of them could have it). Empty: not looked up (a lookup at a point).
+    public var keyboardOwnerBundleIDs: [String]
 
     public init(
         frontmostBundleID: String? = nil,
@@ -145,7 +154,9 @@ public struct ActionContext: Hashable, Sendable {
         targetAXRole: String? = nil,
         targetAXDescription: String? = nil,
         targetAXValue: String? = nil,
-        targetIsSecureTextField: Bool = false
+        targetIsSecureTextField: Bool = false,
+        pointerOwnerBundleIDs: [String] = [],
+        keyboardOwnerBundleIDs: [String] = []
     ) {
         self.frontmostBundleID = frontmostBundleID
         self.targetAXTitle = targetAXTitle
@@ -153,6 +164,8 @@ public struct ActionContext: Hashable, Sendable {
         self.targetAXDescription = targetAXDescription
         self.targetAXValue = targetAXValue
         self.targetIsSecureTextField = targetIsSecureTextField
+        self.pointerOwnerBundleIDs = pointerOwnerBundleIDs
+        self.keyboardOwnerBundleIDs = keyboardOwnerBundleIDs
     }
 }
 

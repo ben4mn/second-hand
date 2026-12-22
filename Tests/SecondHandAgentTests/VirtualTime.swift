@@ -391,10 +391,10 @@ actor VirtualHands: ActionExecutor {
         (userInterrupts, interruptContinuation) = AsyncStream.makeStream()
     }
 
-    private var refused: [Command] = []
+    private var refused: [(command: Command, reason: String)] = []
 
-    /// `command` is refused (blocked) and posts nothing.
-    func refuse(_ command: Command) { refused.append(command) }
+    /// `command` is refused (blocked, with `reason`) and posts nothing.
+    func refuse(_ command: Command, reason: String = "refused") { refused.append((command, reason)) }
 
     /// The user takes over when the command with `seq` starts.
     func interrupt(atSeq seq: Int, kind: UserInterrupt.Kind, onTypeFragment: Bool = false) {
@@ -421,8 +421,8 @@ actor VirtualHands: ActionExecutor {
         var outcome = ReceiptOutcome.ok
         if interrupted {
             outcome = .interrupted
-        } else if refused.contains(command.command) {
-            outcome = .blocked(reason: "refused")
+        } else if let r = refused.first(where: { $0.command == command.command }) {
+            outcome = .blocked(reason: r.reason)
         } else {
             let ms: Int
             switch command.command {

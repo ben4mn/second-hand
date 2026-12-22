@@ -161,7 +161,12 @@ public struct SetupChecker: Sendable {
         let session = try factory.makeSession(for: setup.actor)
         let prompt = try AgentPrompts.system(for: .actor, coordinateSpace: factory.capabilities(for: setup.actor).preferredCoordinates)
         let config = factory.config(for: setup.actor, role: .actor, systemPrompt: prompt)
-        return try await run(setup, actor: session, config: config)
+        var report = try await run(setup, actor: session, config: config)
+        // The measurement belongs to the server it ran on (the app and the CLI alike).
+        if setup.actor.provider == .openAICompatible {
+            report.result.server = factory.endpoints.openAICompatible.flatMap { ServerBinding($0.baseURL) }?.description
+        }
+        return report
     }
 
     /// Runs against a given (unstarted) actor session. Closes it afterwards.

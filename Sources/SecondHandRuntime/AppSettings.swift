@@ -210,13 +210,32 @@ public struct AppSettings: Codable, Hashable, Sendable {
         roleOverrides = [:]
     }
 
-    /// The measured check for exactly this setup, if any.
-    public func measured(for setup: ModelSetup) -> ReadinessCheckResult? {
-        measuredChecks.last { $0.setup == setup }
+    /// The measured check for exactly this setup on `server` (`ReadinessCheckResult.server`:
+    /// nil for an actor on no OpenAI-compatible server), if any.
+    public func measured(for setup: ModelSetup, server: String? = nil) -> ReadinessCheckResult? {
+        measuredChecks.last { $0.setup == setup && $0.server == server }
     }
 
+    /// The measured check for this setup on the server it talks to now. A check of an actor
+    /// on an OpenAI-compatible server counts only for the server it ran on; one recorded
+    /// before checks named their server is not used (it may have run elsewhere), and an
+    /// address that is not valid has none.
+    public func measured(for setup: ModelSetup, catalog: ModelCatalog) -> ReadinessCheckResult? {
+        guard setup.actor.provider == .openAICompatible else { return measured(for: setup) }
+        guard let server = measuredServer(catalog: catalog) else { return nil }
+        return measured(for: setup, server: server)
+    }
+
+    /// The server a check of the selected setup's OpenAI-compatible actor runs on now, as
+    /// `ReadinessCheckResult.server` names it. Nil when the address is not valid.
+    public func measuredServer(catalog: ModelCatalog) -> String? {
+        guard case .success(let a) = compatibleServer(catalog: catalog) else { return nil }
+        return a.binding?.description
+    }
+
+    /// Keeps one check per setup and server (the newest), at most 20 in all.
     public mutating func record(_ result: ReadinessCheckResult) {
-        measuredChecks.removeAll { $0.setup == result.setup }
+        measuredChecks.removeAll { $0.setup == result.setup && $0.server == result.server }
         measuredChecks.append(result)
         if measuredChecks.count > 20 { measuredChecks.removeFirst(measuredChecks.count - 20) }
     }
@@ -227,7 +246,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         if let p = preset(catalog: catalog).flatMap({ $0.setup == s ? $0 : nil }) ?? catalog.presets.first(where: { $0.setup == s }) {
             return readiness(of: p, catalog: catalog)
         }
-        return SetupGrader.grade(s, catalog: catalog, measured: measured(for: s))
+        return SetupGrader.grade(s, catalog: catalog, measured: measured(for: s, catalog: catalog))
     }
 
     /// `preset` graded as it would be once chosen: its test results only while it talks to
@@ -239,7 +258,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         var p = preset
         // Test results run on another server say nothing about this one.
         if !chosen.presetResultsApply(p, catalog: catalog) { p.taskResults = nil }
-        return SetupGrader.grade(preset: p, catalog: catalog, measured: measured(for: p.setup))
+        return SetupGrader.grade(preset: p, catalog: catalog, measured: chosen.measured(for: p.setup, catalog: catalog))
     }
 
     /// A preset's test results were run on its own server (`baseURL`), else on the local

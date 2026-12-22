@@ -191,6 +191,29 @@ Hands then begins the command in one locked step that refuses it if the person a
 remains uncovered is a change the app makes on its own in the few milliseconds between
 the check and the first event posted.
 
+### macOS consent and password prompts
+
+The agent never answers a macOS consent or authentication prompt: privacy and Automation
+consent ("... wants access to control ..."), password, administrator and keychain prompts,
+Touch ID, Gatekeeper, Location Services, Wi-Fi and server sign-in. Such a prompt is almost
+never the frontmost app, so the rule goes by who owns what the input would reach
+(`ActionContext.pointerOwnerBundleIDs`: every on-screen window that holds the point, any
+layer, and the element there; with no point, the windows under the pointer;
+`keyboardOwnerBundleIDs`: the app of the focused element, or every app with a window on
+screen when the focus cannot be read). `DefaultSafetyPolicy` blocks a click, drag (both
+ends), scroll, held button, key, typed text or held key whose owner is one of
+`systemPromptBundleIDs` (matched as app families, ignoring case), or keys while such a
+process is in front, with `blocked: macOS is asking for a permission or a password here;
+only the user answers it`. Moving the pointer and letting go are allowed. The loop checks
+it before the command, and Hands' gate checks it again with its own lookup right before it
+posts. Either refusal drops the rest of the turn and pauses the run with
+`PauseReason.targetChanged("macOS is asking for a permission or a password. Answer it
+yourself, then Resume.")`; the model is told why, and on Resume that the person answered
+the prompt. A click elsewhere on the screen while a prompt is up runs as usual. While the
+keyboard focus is in such a prompt the turn's focus line names it ("a macOS permission or
+password prompt (only the user may answer it: ...)"); a prompt visible elsewhere is not
+named in the turn text (the turn input carries no window list).
+
 **B. A confirmation answered in the app** (`AnswerSource.userInterface`: the HUD).
 - T is when the loop received the answer. Before judging it, Hands syncs with the event
   tap: it posts a tagged marker (a pointer move to where the pointer already is,

@@ -46,7 +46,7 @@ public struct SetupSnapshot: Hashable, Sendable {
         // A preset's test results belong to the server they were run on: shown only while
         // the setup talks to that server (`AppSettings.presetResultsApply`).
         let resultsApply = preset.map { settings.presetResultsApply($0, catalog: catalog) } ?? false
-        banner = ReadinessBanner(readiness, catalog: catalog, measuredAt: settings.measured(for: setup)?.measuredAt,
+        banner = ReadinessBanner(readiness, catalog: catalog, measuredAt: settings.measured(for: setup, catalog: catalog)?.measuredAt,
                                  taskResults: preset.flatMap { $0.setup == setup && resultsApply ? $0.taskResults : nil })
         providersNeedingKeys = settings.providersNeedingKeys(catalog: catalog)
         let unknown = catalog.preset(id: settings.presetID) == nil ? settings.presetID : nil

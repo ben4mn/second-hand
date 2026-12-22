@@ -68,6 +68,32 @@ struct GradeBadge: View {
     static let legend = "A: ready. B: ready, a little slower. C: may be slow or miss clicks. F: cannot drive the screen. A dash: not tested yet, so there is no grade."
 }
 
+/// What leads a readiness line (`ReadinessLead`): the grade badge while the setup is
+/// ready, else the state's symbol in its colour. The headline beside it says the state, so
+/// the symbol is not read out again.
+struct ReadinessLeadView: View {
+    let lead: ReadinessLead
+
+    var body: some View {
+        if case .grade(let g) = lead {
+            GradeBadge(grade: g)
+        } else if let symbol = lead.symbol {
+            Image(systemName: symbol)
+                .foregroundStyle(tint)
+                .frame(width: 18) // where the badge would be, so the headline does not move
+                .accessibilityHidden(true)
+        }
+    }
+
+    private var tint: Color {
+        switch lead {
+        case .cannotRun: .failure
+        case .needsKey: .attention
+        case .checking, .grade: .secondary
+        }
+    }
+}
+
 /// A notice that stays readable: the words in the primary text colour, the meaning in
 /// the symbol and its colour.
 struct NoticeLabel: View {
@@ -121,6 +147,9 @@ struct ReadinessBannerView: View {
     var showsTitle = true
     /// What switching to the recommended setup would still need ("Needs an Anthropic key.").
     var recommendationNeeds: String?
+    /// The readiness check is running: an untested setup's line leads with the check's
+    /// symbol, not the dash (`ReadinessLead.checking`).
+    var checking = false
 
     /// Something to show: a box with nothing in it is never drawn.
     private var hasContent: Bool {
@@ -149,7 +178,7 @@ struct ReadinessBannerView: View {
             if showsTitle {
                 if banner.notTested {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        GradeBadge(grade: nil)
+                        ReadinessLeadView(lead: banner.lead(checking: checking))
                         Text(banner.title).font(.callout).fixedSize(horizontal: false, vertical: true)
                     }
                 } else {
@@ -357,7 +386,8 @@ struct KeySourceEditor<SavedKey: View>: View {
     /// The result of a test of the text now in the field; a result for other text
     /// (the field was edited since) is not shown.
     @ViewBuilder private var testStatus: some View {
-        if model.keyTest.command == trimmed {
+        // Only a test run since the window opened: an old "printed a key" is not news.
+        if model.keyTest.command == trimmed, model.keyTestIsFresh || model.keyTest.isRunning {
             switch model.keyTest {
             case .idle:
                 EmptyView()
@@ -376,6 +406,9 @@ struct KeySourceEditor<SavedKey: View>: View {
                         .controlSize(.small)
                         .help("Copy the message and the exit status")
                         .fixedSize()
+                }
+                if let next = CommandKeyError.nextStep(for: m) {
+                    Text(next).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -465,6 +498,7 @@ struct CompatibleKeyField: View {
                 HStack {
                     SecureField(ServerKeyText.keyLabel(server), text: $text, prompt: Text(saved ? "New key" : "Paste key"))
                         .labelsHidden()
+                        .accessibilityLabel(ServerKeyText.keyLabel(server))
                         .textFieldStyle(.roundedBorder)
                         .onSubmit(save)
                     Button("Save", action: save).disabled(text.trimmingCharacters(in: .whitespaces).isEmpty || !server.roundTrips)
@@ -493,7 +527,10 @@ struct CompatibleKeyField: View {
 
 /// The selected setup's server address: the one the person saved for it, else its own
 /// catalog address ("Set by this setup"), else the default on this Mac. Editing it saves an
-/// address for this setup only; "Reset to the default address" removes it.
+/// address for this setup only (Return); "Reset to the default address" removes it. Text
+/// that is not saved is never called saved: an edit says "Not saved yet", and an address that
+/// is not valid says it was not saved and what a valid one is, while the Readiness card says
+/// the setup cannot run (`AppModel.addressDraftProblem`).
 struct ServerAddressField: View {
     let model: AppModel
     @State private var text = ""
@@ -504,11 +541,14 @@ struct ServerAddressField: View {
             TextField("Server address", text: $text, prompt: Text(verbatim: model.defaultServerAddress), axis: .vertical)
                 .lineLimit(1...3) // a long address wraps instead of running out of the field
                 .labelsHidden()
+                .accessibilityLabel("Server address") // a field that wraps loses its own label outside a form
                 .multilineTextAlignment(.leading)
                 .textFieldStyle(.roundedBorder)
                 .onSubmit { error = model.setServerAddress(text) }
             HStack(alignment: .firstTextBaseline) {
-                Text(caption).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if let caption {
+                    Text(caption).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 Spacer(minLength: 8)
                 if model.savedServerAddress != nil {
                     Button("Reset to the default address") {
@@ -530,19 +570,37 @@ struct ServerAddressField: View {
         }
         .onAppear(perform: load)
         .onChange(of: model.selectedPresetID) { load() }
-        .onChange(of: text) { error = nil }
+        .onChange(of: text) {
+            // The refusal stays while the text is still not an address.
+            guard error != nil, edited == false || ServerAddress.parse(text, source: .settings).isValid else { return }
+            error = nil
+            model.clearAddressDraft()
+        }
     }
 
-    /// Where the address comes from, and the no-key hint only for this Mac.
-    private var caption: String {
+    /// The address the setup uses now.
+    private var current: String { model.savedServerAddress ?? model.defaultServerAddress }
+    /// The field holds other text than that address.
+    private var edited: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines) != current }
+
+    /// Where the address comes from, and the no-key hint only for this Mac. None while the
+    /// field holds a refused address (its notice says it was not saved).
+    private var caption: String? {
+        if error != nil { return nil }
+        if edited { return "Not saved yet. Press Return to save it." }
         if model.savedServerAddress != nil { return "Saved for this setup." }
         if model.preset?.baseURL != nil { return "Set by this setup." }
         return ServerKeyText.addressCaption(model.keyServer)
     }
 
     private func load() {
-        text = model.savedServerAddress ?? model.defaultServerAddress
+        text = current
         error = nil
+        model.clearAddressDraft()
+        if let draft = model.previewAddressDraft { // `--render-screens`: the text as typed and committed
+            text = draft
+            error = model.setServerAddress(draft)
+        }
     }
 }
 

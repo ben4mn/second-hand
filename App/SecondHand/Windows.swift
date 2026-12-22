@@ -37,12 +37,25 @@ final class FloatingPanel: NSPanel {
     override func cancelOperation(_ sender: Any?) {
         onCancel?()
     }
+
+    /// Accessibility clients close the panel as Escape does (AXCancel), when it has a way out.
+    override func accessibilityPerformCancel() -> Bool {
+        guard let onCancel else { return false }
+        onCancel()
+        return true
+    }
+
+    override func isAccessibilitySelectorAllowed(_ selector: Selector) -> Bool {
+        if selector == #selector(accessibilityPerformCancel) { return onCancel != nil }
+        return super.isAccessibilitySelectorAllowed(selector)
+    }
 }
 
 extension FloatingPanel {
     /// The command bar's panel with its view, sized to it (also used by `--render-screens`).
     static func commandBar<V: View>(_ view: V) -> FloatingPanel {
         let p = FloatingPanel(focusable: true)
+        p.title = commandBarTitle // the window's name for Accessibility (a borderless panel shows none)
         let host = NSHostingView(rootView: view)
         host.sizingOptions = [.intrinsicContentSize] // the panel follows the view's size from here on
         p.contentView = host
@@ -50,9 +63,13 @@ extension FloatingPanel {
         return p
     }
 
+    static let commandBarTitle = "Command bar"
+    static let hudTitle = "Task status"
+
     /// The HUD pill's panel with its view (also used by `--render-screens`).
     static func hud<V: View>(_ view: V) -> FloatingPanel {
         let p = FloatingPanel(focusable: true)
+        p.title = hudTitle
         p.level = .statusBar
         p.isMovableByWindowBackground = true
         // A click on a button leaves key status where it is: the panel becomes key only
@@ -318,6 +335,7 @@ final class WindowManager {
     func showOnboarding(model: AppModel, step: Int = 0, onTestRun: @escaping (String) -> Void) {
         let permissions = model.permissions
         model.refreshKeys() // names only, off the main thread: the window does not wait on it
+        model.noteKeyEditorOpened()
         show("onboarding", title: "Set up Second Hand", fresh: true, resumes: true,
              visible: { permissions.setLive($0, for: "onboarding") }) {
             OnboardingView(model: model, onFinish: { [weak self] in self?.close("onboarding") },

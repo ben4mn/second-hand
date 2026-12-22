@@ -231,6 +231,9 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
             ("permissions-waiting-prompt", "Screen Recording waiting on macOS's own prompt (first press of Turn on)", {
                 await Fixtures.center(usable: [.accessibility, .microphone, .inputMonitoring], waiting: .screenRecording, asked: false)
             }),
+            ("permissions-waiting-microphone-prompt", "Microphone waiting on macOS's own prompt, which has Allow", {
+                await Fixtures.center(usable: [.accessibility, .screenRecording, .inputMonitoring], waiting: .microphone, asked: false)
+            }),
             ("permissions-waiting-fix", "Input Monitoring waiting 16 s: Fix beside the spinner", {
                 await Fixtures.center(usable: [.accessibility, .microphone, .screenRecording], waiting: .inputMonitoring, waitedSeconds: 16)
             }),

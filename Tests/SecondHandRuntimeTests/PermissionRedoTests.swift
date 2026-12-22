@@ -362,9 +362,13 @@ private func makeCenter(_ sys: FakePermissionSystem, _ asked: MemoryAsked = Memo
         #expect(sys.events.last == "settings \(p.rawValue)")
         #expect(center.look(p).detail == list, "\(p): the app opened the list")
     }
-    // The microphone's request has Allow: its line stays as it was.
+    // The microphone's request has Allow, and no list opens.
     await center.grant(.microphone)
     #expect(sys.events.last == "request microphone")
+    #expect(center.look(.microphone).detail == "Choose Allow in the prompt.")
+    #expect(PermissionRowLook.waitingOnAllowDetail == "Choose Allow in the prompt.")
+    await center.grant(.microphone) // asked by this build: its Settings pane
+    #expect(sys.events.last == "settings microphone")
     #expect(center.look(.microphone).detail == list)
 }
 

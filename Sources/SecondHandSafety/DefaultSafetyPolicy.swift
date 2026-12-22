@@ -192,6 +192,21 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
     /// under other windows, does not count, or nothing could be clicked while a terminal is
     /// open); for keys and typing the app of the focused element (`keyboardTargetBundleID`).
     /// Moving the pointer acts on nothing. Nil: none, or not known (the app in front decides).
+    /// Who owns what `command` reaches: for a click, drag, scroll or held button the element at
+    /// its point and the topmost window there; for keys and typing the element with keyboard
+    /// focus. Empty when not known (and for moving the pointer, which acts on nothing).
+    func targetOwners(_ command: Command, context: ActionContext) -> [String] {
+        switch command.category {
+        case .pointer:
+            if case .move = command { return [] }
+            return context.pointerTargetBundleIDs
+        case .keyboard:
+            return context.keyboardTargetBundleID.map { [$0] } ?? []
+        default:
+            return []
+        }
+    }
+
     func protectedTarget(_ command: Command, context: ActionContext) -> String? {
         switch command.category {
         case .pointer:
@@ -251,14 +266,16 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
         if let owner = protectedTarget(cmd, context: context) {
             return .block(reason: "\(owner) is protected; Second Hand does not operate it")
         }
-        if let bundle = context.frontmostBundleID {
-            if isProtected(bundle) {
-                return .block(reason: "\(bundle) is protected; Second Hand does not operate it")
-            }
-            if settingsBundleIDs.contains(bundle), let title = context.targetAXTitle,
-               protectedSettingsWords.contains(where: { title.localizedCaseInsensitiveContains($0) }) {
-                return .block(reason: "System Settings privacy and security panes are protected")
-            }
+        if let bundle = context.frontmostBundleID, isProtected(bundle) {
+            return .block(reason: "\(bundle) is protected; Second Hand does not operate it")
+        }
+        // System Settings' privacy and security panes: when Settings is the app in front, or owns
+        // what the input reaches (the app in front can read as another app while a panel holds
+        // key focus).
+        let settingsOwned = ([context.frontmostBundleID] + targetOwners(cmd, context: context)).contains { $0.map(settingsBundleIDs.contains) == true }
+        if settingsOwned, let title = context.targetAXTitle,
+           protectedSettingsWords.contains(where: { title.localizedCaseInsensitiveContains($0) }) {
+            return .block(reason: "System Settings privacy and security panes are protected")
         }
 
         switch cmd {

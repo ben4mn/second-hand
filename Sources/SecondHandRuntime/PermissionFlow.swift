@@ -107,7 +107,8 @@ public enum AppPermission: String, CaseIterable, Identifiable, Hashable, Sendabl
     public var hasLiveProbe: Bool { self != .microphone }
 
     /// The system's own request is a prompt whose way on is its Open System Settings button
-    /// (Screen Recording, Accessibility, Input Monitoring); the microphone's has Allow.
+    /// (Screen Recording, Accessibility, Input Monitoring); the microphone's has Allow
+    /// (`PermissionRowLook.waitingOnAllowDetail`).
     public var requestOpensSettings: Bool { self != .microphone }
 }
 
@@ -229,6 +230,8 @@ public struct PermissionRowLook: Hashable, Sendable {
     public static let waitingDetail = "Switch on Second Hand in the list that opened."
     /// While the system's request is on screen: System Settings has not opened yet.
     public static let waitingOnRequestDetail = "Choose Open System Settings, then switch it on."
+    /// While the microphone's request is on screen: it has Allow, and no list opens.
+    public static let waitingOnAllowDetail = "Choose Allow in the prompt."
     public static let fixTitle = "Fix"
     public static let fixHelp = "Clears this permission for Second Hand and asks macOS again"
 
@@ -271,7 +274,7 @@ public struct PermissionRowLook: Hashable, Sendable {
             statusText = Self.waitingText
             symbol = "hourglass"
             tone = .neutral
-            detail = flow.waitsOnRequest && p.requestOpensSettings ? Self.waitingOnRequestDetail : Self.waitingDetail
+            detail = !flow.waitsOnRequest ? Self.waitingDetail : p.requestOpensSettings ? Self.waitingOnRequestDetail : Self.waitingOnAllowDetail
             showsFix = flow.showsFix(now: now)
             state = "waiting"
         case .restartNeeded:

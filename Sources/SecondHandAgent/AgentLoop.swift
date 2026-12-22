@@ -1962,6 +1962,11 @@ public actor AgentLoop {
             if stopRequested || t.abort != nil { return }
             // Just outside the working app's window, on another app: it would come to the front.
             // Every click by coordinates (any button, any count); a click by id was located.
+            // After `open-app` the working app is the opened one (rule 3), for this click too.
+            if located == nil, case .afterOpenApp = t.expectedFocus {
+                _ = await adoptOpenedApp(t, targets)
+                if stopRequested || t.abort != nil { return }
+            }
             if located == nil, let h = await nearMiss(under: clicked, at: p, turn: t, targets) {
                 if stopRequested || t.abort != nil { return }
                 await refuseUnseen(c, h, verdict: verdict, context: context, turn: t)
@@ -2278,19 +2283,28 @@ public actor AgentLoop {
             t.expectedFocus = .none
             t.keyboardEndedBy = ended
             return false
-        case .afterOpenApp(let bundleID, let at):
+        case .afterOpenApp:
             guard let targets = dependencies.targets else { return true }
-            if let now = await focusAfterOpenApp(bundleID, since: at, targets), !stopRequested {
-                t.expectedFocus = .reading(now, .notSeen)
-                // The app `open-app` brought forward, as its focus names it (the front-app
-                // reading agrees by now): the turn's keys and typing go there and nowhere else.
-                t.workingApp = now.pid ?? now.frontmostPID
-                return true
-            }
+            if await adoptOpenedApp(t, targets) != nil { return true }
             t.expectedFocus = .none
             t.keyboardEndedBy = .endedBy(Self.describe(.openApp("")))
             return false
         }
+    }
+
+    /// Rule 3: after a successful `open-app`, the opened app becomes the working app once its
+    /// focus is there and the front-app reading names it (`focusAfterOpenApp`): read at the next
+    /// keyboard command, or at a click by coordinates when one comes first, so the near-miss
+    /// guard judges that click against the opened app, not the one in front before. Its focus,
+    /// marked not seen; nil when it did not arrive (the expected focus is left as it was).
+    private func adoptOpenedApp(_ t: TurnState, _ targets: any TargetIdentifying) async -> TargetIdentity? {
+        guard case .afterOpenApp(let bundleID, let at) = t.expectedFocus else { return nil }
+        guard let now = await focusAfterOpenApp(bundleID, since: at, targets), !stopRequested, t.abort == nil else { return nil }
+        t.expectedFocus = .reading(now, .notSeen)
+        // The app `open-app` brought forward, as its focus names it (the front-app reading
+        // agrees by now): the turn's input goes there and nowhere else.
+        t.workingApp = now.pid ?? now.frontmostPID
+        return now
     }
 
     /// Rule 4: the app in front is the turn's working app (when both are known).

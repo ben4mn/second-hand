@@ -374,3 +374,51 @@ private func typing(_ t: String) -> ParsedCommand { ParsedCommand(seq: 1, frame:
     policy.terminalApps["com.example.term"] = "Term"
     #expect(policy.isProtected("com.example.term"), "a terminal added to the list is protected at once")
 }
+
+// MARK: - The owner of the target, whatever the app in front says
+
+/// Review 22 Dec: System Settings in front, a Second Hand panel holds key focus, so the app in
+/// front reads as Second Hand; a click on the "Privacy & Security" row must still be refused,
+/// because System Settings owns what the click reaches.
+@Test func theSettingsPaneRuleGoesByTheOwnerOfTheTarget() {
+    let policy = DefaultSafetyPolicy()
+    let click = cmd(.click(at: ActionPoint(300, 200), button: .left, count: 1))
+    let ownPanelInFront = ActionContext(frontmostBundleID: "com.secondhand.app", targetAXTitle: "Privacy & Security", targetAXRole: "AXRow",
+                                        pointerOwnerBundleIDs: ["com.apple.systempreferences"], pointerTargetBundleIDs: ["com.apple.systempreferences"])
+    #expect(policy.review(click, context: ownPanelInFront) == .block(reason: "System Settings privacy and security panes are protected"))
+    // A pane hosted by its extension process counts too.
+    var extensionOwned = ownPanelInFront
+    extensionOwned.pointerTargetBundleIDs = ["com.apple.settings.PrivacySecurity.extension"]
+    #expect(policy.review(click, context: extensionOwned) == .block(reason: "System Settings privacy and security panes are protected"))
+    // Keys and typing go by the owner of the keyboard focus.
+    let keys = ParsedCommand(seq: 1, frame: nil, sourceLine: "", command: .key([KeyChord([], .named(.space))]))
+    let focusInSettings = ActionContext(frontmostBundleID: "com.secondhand.app", targetAXTitle: "Screen & System Audio Recording",
+                                        keyboardOwnerBundleIDs: ["com.apple.systempreferences"], keyboardTargetBundleID: "com.apple.systempreferences")
+    #expect(policy.review(keys, context: focusInSettings) == .block(reason: "System Settings privacy and security panes are protected"))
+}
+
+/// The same while our own panel holds key: a click on an ordinary app still runs.
+@Test func aClickOnAnOrdinaryAppWhileOurPanelHoldsKeyStillRuns() {
+    let policy = DefaultSafetyPolicy()
+    let click = cmd(.click(at: ActionPoint(300, 200), button: .left, count: 1))
+    let ordinary = ActionContext(frontmostBundleID: "com.secondhand.app", targetAXTitle: "Bold", targetAXRole: "AXButton",
+                                 pointerOwnerBundleIDs: ["com.apple.TextEdit"], pointerTargetBundleIDs: ["com.apple.TextEdit"])
+    #expect(policy.review(click, context: ordinary) == .allow)
+    let wallpaper = ActionContext(frontmostBundleID: "com.secondhand.app", targetAXTitle: "Wallpaper",
+                                  pointerOwnerBundleIDs: ["com.apple.systempreferences"], pointerTargetBundleIDs: ["com.apple.systempreferences"])
+    #expect(policy.review(click, context: wallpaper) == .allow, "other Settings panes are not protected")
+}
+
+/// Protected apps already went by the target's owner (`protectedTarget`): kept, whatever the
+/// app in front says.
+@Test func aProtectedAppIsRefusedByTheOwnerOfTheTarget() {
+    let policy = DefaultSafetyPolicy()
+    let click = cmd(.click(at: ActionPoint(300, 200), button: .left, count: 1))
+    let terminalUnderPointer = ActionContext(frontmostBundleID: "com.secondhand.app", pointerOwnerBundleIDs: ["com.apple.Terminal"],
+                                             pointerTargetBundleIDs: ["com.apple.Terminal"])
+    #expect(policy.review(click, context: terminalUnderPointer) == .block(reason: "com.apple.Terminal is protected; Second Hand does not operate it"))
+    let typingIntoTerminal = ActionContext(frontmostBundleID: "com.secondhand.app", keyboardOwnerBundleIDs: ["com.apple.Terminal"],
+                                           keyboardTargetBundleID: "com.apple.Terminal")
+    #expect(policy.review(ParsedCommand(seq: 1, frame: nil, sourceLine: "", command: .type("ls")), context: typingIntoTerminal)
+        == .block(reason: "com.apple.Terminal is protected; Second Hand does not operate it"))
+}

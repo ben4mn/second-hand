@@ -305,10 +305,10 @@ under it. Each row has its name, one line ("See your screen", "Click and type fo
 one thing on the right: Turn on, a spinner with "Waiting…", "Restart needed", or "On".
 While waiting, the line says what to do: after the system's own request for Screen
 Recording, Accessibility or Input Monitoring (macOS shows its prompt; System Settings does
-not open by itself) "Choose Open System Settings, then switch it on." (one line
-at the setup window's width); after the app opened System Settings, and for the microphone (its prompt has
-Allow), "Switch on Second Hand in the list that opened." A footer says where the
-screen and the audio go. When any row needs a restart, one "Restart Second Hand" button
+not open by itself) "Choose Open System Settings, then switch it on." (one line at the
+setup window's width); after the microphone's request (its prompt has Allow) "Choose
+Allow in the prompt."; after the app opened System Settings, "Switch on Second Hand in the
+list that opened." A footer says where the screen and the audio go. When any row needs a restart, one "Restart Second Hand" button
 under the list relaunches the app and reopens the same window (`ResumePoint`).
 
 macOS keeps each grant with the code requirement of the build that asked; an ad-hoc

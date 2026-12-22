@@ -36,3 +36,19 @@ import Testing
         #expect(AXElementSource(frontApp: reader).frontApp.pid() == 7)
     }
 }
+
+/// Review 22 Dec: a non-activating panel (Second Hand's command bar or HUD) can hold key focus
+/// while another app is in front. Our own process is the app in front only when the
+/// workspace says so too.
+@Suite struct FrontAppOwnProcessTests {
+    @Test func ourOwnProcessIsNotTheAppInFrontWhenTheWorkspaceNamesAnother() {
+        let own: pid_t = 500
+        #expect(FrontAppReader(accessibility: { own }, workspace: { 41 }, ownPID: own).pid() == 41, "own panel holds key: the workspace's app")
+        #expect(FrontAppReader(accessibility: { own }, workspace: { own }, ownPID: own).pid() == own, "both name us: us")
+        #expect(FrontAppReader(accessibility: { own }, workspace: { nil }, ownPID: own).pid() == own)
+        #expect(FrontAppReader(accessibility: { nil }, workspace: { own }, ownPID: own).pid() == own)
+        #expect(FrontAppReader(accessibility: { nil }, workspace: { nil }, ownPID: own).pid() == nil)
+        #expect(FrontAppReader(accessibility: { 30 }, workspace: { 41 }, ownPID: own).pid() == 30, "another app: Accessibility's")
+        #expect(FrontAppReader.live.ownPID == ProcessInfo.processInfo.processIdentifier)
+    }
+}

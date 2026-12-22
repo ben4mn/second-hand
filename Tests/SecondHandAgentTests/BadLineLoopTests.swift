@@ -62,6 +62,19 @@ struct BadLineLoopTests {
         #expect(parseIssues(sent[1]).isEmpty, "prose is not reported")
     }
 
+    /// Prose that starts with a capitalised command word is prose too (review 22 Dec).
+    @Test(.timeLimit(.minutes(1)))
+    func capitalisedProseBetweenCommandsDoesNotStopATurn() async throws {
+        let rig = Rig(turns: [VM.turn(msPerLine: 0, ["key cmd+a", "Click \"=\" to see the total.", "key cmd+c", "Wait for the copy."]),
+                              VM.turn(["done \"ok\""])])
+        #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
+        #expect(await rig.hands.records.count == 2)
+        let sent = await rig.actor.sent
+        try #require(sent.count == 2)
+        #expect(sent[1].receipts.map(\.modelText) == ["#1 ok", "#2 ok"])
+        #expect(parseIssues(sent[1]).isEmpty)
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func aLineTooLongStopsTheTurnToo() async throws {
         let long = "click " + String(repeating: "1", count: 70_000)

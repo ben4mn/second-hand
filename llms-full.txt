@@ -541,7 +541,10 @@ Rules the agent applies to keys and typing (the language itself is unchanged):
   against the screen before it is accepted.
 - A line that looks like a command but does not parse (`invalidArguments`, `lineTooLong`)
   stops the rest of the turn: nothing after it runs, a `done` after it is not taken, and
-  what ran before it stands (docs/agent-loop.md, "A line that does not parse").
+  what ran before it stands (docs/agent-loop.md, "A line that does not parse"). Commands are
+  written in lower case: a line whose keyword is not all lower case (`Click "=" to see the
+  total.`, `Wait for the page to load.`) and does not parse is prose (`notACommand`) and
+  never stops a turn; one that parses in full (`Click e12`) is a command, as before.
 - In a messaging or mail app, and in a browser's message box, Return asks the user first.
 
 ### Keys
@@ -1096,7 +1099,9 @@ turn's latest successful `open-app` brought to the front. *Takes typing* is
    application (docs/hands.md, "The app in front"); the workspace's frontmost app, refreshed
    only when the main run loop turns, had named the old app: first the `type` after `key
    cmd+n` was held back, then, while waiting for it to agree, every command after `open-app`
-   in the command-line tool. While it is not seen, a shortcut
+   in the command-line tool. A click by coordinates that comes before the next keyboard
+   command reads the opened app's focus the same way, so the near-miss guard judges it
+   against the opened app, not the one in front before. While it is not seen, a shortcut
    runs; a `type` runs only into an element that takes typing; Return, Enter, Space and
    Escape are held back (`open-app ended this turn`). The mark clears when a shortcut of
    this turn ran (rule 2 then applies, also when the focus did not move: Command-L on an
@@ -1297,7 +1302,9 @@ alike. On one, nothing more from that turn runs: later input and `open-app` get 
 `not run: line 2 of your reply was not understood, so the rest of the turn did not run; you
 now see the newest screen. Send this again if it still applies.`, a `done` after it gets the
 same receipt and is not taken, and the model's stream is cut off. What ran before the line
-stands. The next turn carries the issue (`These lines were not understood and did not run:
+stands. A line whose keyword is not all lower case and does not parse (`Click "=" to see the
+total.`, `Wait for the page to load.`) is prose, not a command line (`LineParser`): it never
+stops a turn. The next turn carries the issue (`These lines were not understood and did not run:
 line 2 (invalidArguments): ...`) and one line about what ran (`#1 ran; #2 was not run because
 line 2 of your reply was not understood, ...`), after the usual settle. Prose (`notACommand`)
 stays ignored and never stops a turn; a repaired line (`repaired`) runs. A bad line after a
@@ -2386,7 +2393,12 @@ time, with only six runs per mode; the ratios above are the simulated figures.
   behind the app in front, but topmost where the agent clicks, is refused. When the focused
   element's app cannot be read, the app in front decides, never every app with a window.
   Same words: "<bundle id> is protected; Second Hand does not operate it". The audit's
-  `bundleID` is the same owner (the app in front only when the owner is not known).
+  `bundleID` is the same owner (the app in front only when the owner is not known). The
+  privacy and security panes of System Settings (a target titled with one of
+  `protectedSettingsWords`) are matched the same two ways: when System Settings (or a pane's
+  extension process) is the app in front or owns what the input reaches
+  (`DefaultSafetyPolicy.targetOwners`). A non-activating panel can hold key focus while
+  another app is in front, so the app in front alone is not enough (review, 22 Dec).
 - **Blocks** typing into secure text fields (`ActionContext.targetIsSecureTextField`
   or an `AXSecureTextField` role). Shortcuts and clicks there are allowed.
 - **Confirms** clicks, Return and Space on a control whose title says send, delete,
@@ -2813,7 +2825,11 @@ focused application (`kAXFocusedApplicationAttribute` on the system-wide element
 keyboard input goes), and only when that cannot be read the workspace's frontmost app. The
 workspace's value is updated by notifications on the main run loop, so in the command-line
 tool it lagged after `open-app` and every later command of the turn was held back (22 Dec).
-Every reader of the app in front uses it: `SystemAXBackend.frontmostBundleID` (the safety
+Second Hand's own process is not reported as the app in front while the workspace names
+another app: a non-activating panel (the command bar, the HUD, or another app's Spotlight-style
+panel) can hold key focus while another app is in front, and the safety policy must see that
+app. In the app the workspace's value is current there (its main run loop runs). Only when
+both readings name Second Hand is it the app in front. Every reader of the app in front uses it: `SystemAXBackend.frontmostBundleID` (the safety
 policy's protected-app, System Settings and system-prompt rules, check A's app comparison and
 the audit), `SystemAXBackend.target` (`frontmostPID`: the working-app rule and through it the
 near-miss guard), `AXElementSource` (which app's window is listed) and `AppOpener.isInFront`.
@@ -3599,10 +3615,10 @@ under it. Each row has its name, one line ("See your screen", "Click and type fo
 one thing on the right: Turn on, a spinner with "Waiting…", "Restart needed", or "On".
 While waiting, the line says what to do: after the system's own request for Screen
 Recording, Accessibility or Input Monitoring (macOS shows its prompt; System Settings does
-not open by itself) "Choose Open System Settings, then switch it on." (one line
-at the setup window's width); after the app opened System Settings, and for the microphone (its prompt has
-Allow), "Switch on Second Hand in the list that opened." A footer says where the
-screen and the audio go. When any row needs a restart, one "Restart Second Hand" button
+not open by itself) "Choose Open System Settings, then switch it on." (one line at the
+setup window's width); after the microphone's request (its prompt has Allow) "Choose
+Allow in the prompt."; after the app opened System Settings, "Switch on Second Hand in the
+list that opened." A footer says where the screen and the audio go. When any row needs a restart, one "Restart Second Hand" button
 under the list relaunches the app and reopens the same window (`ResumePoint`).
 
 macOS keeps each grant with the code requirement of the build that asked; an ad-hoc

@@ -149,7 +149,11 @@ focused application (`kAXFocusedApplicationAttribute` on the system-wide element
 keyboard input goes), and only when that cannot be read the workspace's frontmost app. The
 workspace's value is updated by notifications on the main run loop, so in the command-line
 tool it lagged after `open-app` and every later command of the turn was held back (22 Dec).
-Every reader of the app in front uses it: `SystemAXBackend.frontmostBundleID` (the safety
+Second Hand's own process is not reported as the app in front while the workspace names
+another app: a non-activating panel (the command bar, the HUD, or another app's Spotlight-style
+panel) can hold key focus while another app is in front, and the safety policy must see that
+app. In the app the workspace's value is current there (its main run loop runs). Only when
+both readings name Second Hand is it the app in front. Every reader of the app in front uses it: `SystemAXBackend.frontmostBundleID` (the safety
 policy's protected-app, System Settings and system-prompt rules, check A's app comparison and
 the audit), `SystemAXBackend.target` (`frontmostPID`: the working-app rule and through it the
 near-miss guard), `AXElementSource` (which app's window is listed) and `AppOpener.isInFront`.

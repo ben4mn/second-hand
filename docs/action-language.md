@@ -216,7 +216,10 @@ Rules the agent applies to keys and typing (the language itself is unchanged):
   against the screen before it is accepted.
 - A line that looks like a command but does not parse (`invalidArguments`, `lineTooLong`)
   stops the rest of the turn: nothing after it runs, a `done` after it is not taken, and
-  what ran before it stands (docs/agent-loop.md, "A line that does not parse").
+  what ran before it stands (docs/agent-loop.md, "A line that does not parse"). Commands are
+  written in lower case: a line whose keyword is not all lower case (`Click "=" to see the
+  total.`, `Wait for the page to load.`) and does not parse is prose (`notACommand`) and
+  never stops a turn; one that parses in full (`Click e12`) is a command, as before.
 - In a messaging or mail app, and in a browser's message box, Return asks the user first.
 
 ### Keys

@@ -24,6 +24,8 @@ public final class AXElementSource: ElementSource {
     public let maxRows: Int
     /// Which apps were asked for their web tree, and whether asking is on.
     public let webTree: WebTreeRequests
+    /// The app whose window is listed: the app in front, read live (`FrontAppReader`).
+    public let frontApp: FrontAppReader
     private let queue = DispatchQueue(label: "secondhand.elements", qos: .userInitiated)
     private let state = Mutex(State())
 
@@ -39,7 +41,8 @@ public final class AXElementSource: ElementSource {
     /// `askAppsForAccessibility` off: it never writes to another app (the `secondhand elements`
     /// command reads only).
     public init(messagingTimeout: Float = 0.15, maxRows: Int = ElementSnapshotDefaults.maxRows, askAppsForAccessibility: Bool = true,
-                requester: any AccessibilityRequester = ManualAccessibilityRequester()) {
+                requester: any AccessibilityRequester = ManualAccessibilityRequester(), frontApp: FrontAppReader = .live) {
+        self.frontApp = frontApp
         self.messagingTimeout = min(max(messagingTimeout, 0.01), 0.15)
         self.maxRows = maxRows
         webTree = WebTreeRequests(enabled: askAppsForAccessibility, requester: requester)
@@ -70,8 +73,7 @@ public final class AXElementSource: ElementSource {
     /// The snapshot, and the app to ask for its web tree afterwards, if any.
     private func read(budgetMs: Int, maxElements: Int) -> (ElementSnapshot?, ask: Int32?) {
         let start = MonotonicInstant.now()
-        guard AXIsProcessTrusted(), let front = NSWorkspace.shared.frontmostApplication else { return (nil, nil) }
-        let pid = front.processIdentifier
+        guard AXIsProcessTrusted(), let pid = frontApp.pid(), let front = NSRunningApplication(processIdentifier: pid) else { return (nil, nil) }
         guard pid > 0, pid != ProcessInfo.processInfo.processIdentifier else { return (nil, nil) }
         let tree = AXTree(timeout: messagingTimeout)
         let screens = Self.screens()

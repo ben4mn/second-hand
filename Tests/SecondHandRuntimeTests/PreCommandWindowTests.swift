@@ -2515,6 +2515,52 @@ func aTypeAfterOpenAppIsStillHeldBackWhenTheFocusGoesToAThirdApp() async throws 
     #expect(sent[1].receipts.map(\.outcome) == [.ok, .ok, heldBack(after: "key cmd+n")])
 }
 
+/// The front app as the live lookup reads it (`FrontAppReader`): the focused app from
+/// Accessibility (`accessible`, nil: unreadable), else a workspace reading that never updates
+/// (`stuckAt`), as in the command-line tool live.
+private struct FrontFromReader: TargetIdentifying {
+    let desktop: Desktop
+    let stuckAt: Int32
+    let accessible: Bool
+
+    func identity(at point: CGPoint?) async -> TargetIdentity? {
+        guard var t = await desktop.identity(at: point) else { return nil }
+        let focused = desktop.focused?.pid
+        let reader = FrontAppReader(accessibility: { [accessible] in accessible ? focused : nil }, workspace: { [stuckAt] in stuckAt })
+        t.frontmostPID = reader.pid()
+        return t
+    }
+}
+
+/// Live (22 Dec, fault 1): in the command-line tool the workspace's front app did not catch up
+/// after `open-app` within the wait, so every later command was held back. Read from
+/// Accessibility, the front app is current: `open-app`, `key cmd+n` and `type` run in one turn.
+/// When Accessibility cannot be read, the stuck reading holds the keys back: nothing is typed
+/// into an app the loop cannot confirm.
+@Test(.timeLimit(.minutes(1)), arguments: [true, false])
+func aWorkspaceFrontAppThatNeverUpdatesDoesNotHoldTheTurnBack(accessible: Bool) async throws {
+    let clock = VirtualClock()
+    let desktop = Desktop(clock: clock, focus: chatPrompt)
+    let workspace = FakeWorkspace(clock: clock, installed: [LaunchableApp(name: "TextEdit", bundleID: "com.apple.TextEdit", isRunning: true)],
+                                  front: "com.anthropic.claudefordesktop")
+    workspace.cameToFront = { _ in desktop.setFocus(document) }
+    desktop.react = { d, code, flags in if code == 45, flags.contains(.maskCommand) { d.later(300) { $0.setFocus(untitledText) } } } // cmd+n
+    let targets = FrontFromReader(desktop: desktop, stuckAt: chatPrompt.pid ?? 0, accessible: accessible)
+    let rig = WindowRig(turns: [VM.turn(["open-app \"TextEdit\"", "key cmd+n", "type \"x\""]), VM.turn(["done \"written\""])],
+                        clock: clock, policy: AllowAllPolicy(), targets: targets, launcher: workspace)
+    desktop.watch(rig.sink)
+    #expect(await rig.loop.run(task: "Write x in a new TextEdit document.") == .done(summary: "written", verified: nil))
+    let sent = await rig.actor.sent
+    try #require(sent.count == 2)
+    if accessible {
+        #expect(desktop.typed == [.init(app: "TextEdit, Untitled", text: "x")], "into the new window, in the first turn")
+        #expect(sent[1].receipts.map(\.outcome) == [.ok, .ok, .ok])
+    } else {
+        #expect(desktop.typed.isEmpty, "nothing typed anywhere")
+        #expect(sent[1].receipts.map(\.outcome) == [.ok, heldBack(after: "open-app"), heldBack(after: "open-app")])
+    }
+}
+
 /// A `done` after an `open-app` that ran waits for the picture after it, like any input.
 @Test(.timeLimit(.minutes(1)))
 func aDoneAfterOpenAppWaitsForTheNextPicture() async throws {

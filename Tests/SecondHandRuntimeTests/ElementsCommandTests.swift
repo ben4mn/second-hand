@@ -116,3 +116,18 @@ func theElementsCommandSaysWhenThereIsNoList() async {
     #expect(on.agentSettings(for: TestCatalog.fastSetup).doneUnseen && on.liveConfiguration(catalog: TestCatalog.catalog).doneUnseen)
     #expect(!AppSettings().agentSettings(for: TestCatalog.fastSetup).doneUnseen)
 }
+
+/// An unknown option prints the usage after its message (`main.swift`): it names every option
+/// `run` takes, `--done-unseen` included.
+@Test func theUsageAfterAnUnknownOptionListsEveryRunOption() throws {
+    #expect(throws: CLIUsageError("Unknown option --done-unsen")) { try CLIParser.parse(["run", "x", "--setup", "fast", "--done-unsen"]) }
+    let run = CLIParser.usage.components(separatedBy: "secondhand check-setup").first ?? ""
+    for option in ["--setup", "--max-turns", "--timeout", "--classic", "--plan-first", "--verify-done", "--latency-json", "--audit", "--base-url",
+                   "--run-anyway", "--no-overlay", "--on-confirm", "--auto-deny-confirms", "--no-elements", "--done-unseen", "--quiet"] {
+        #expect(run.contains(option), "\(option)")
+        if option != "--setup", option != "--verify-done", option != "--on-confirm", option != "--max-turns", option != "--timeout",
+           option != "--latency-json", option != "--audit", option != "--base-url" {
+            #expect(throws: Never.self, "\(option) parses") { _ = try CLIParser.parse(["run", "x", "--setup", "fast", option]) }
+        }
+    }
+}

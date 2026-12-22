@@ -209,13 +209,21 @@ public struct AXContextProvider: ActionContextProvider {
 /// hung app cannot stall the agent.
 public struct SystemAXBackend: AXBackend {
     public let timeout: Float
+    /// Where the app in front comes from: Accessibility first, live (`FrontAppReader`).
+    public let frontApp: FrontAppReader
 
-    public init(timeout: Float = 0.25) {
+    public init(timeout: Float = 0.25, frontApp: FrontAppReader = .live) {
         self.timeout = timeout
+        self.frontApp = frontApp
     }
 
+    /// The app in front's pid, read live (`FrontAppReader`).
+    public func frontmostPID() -> Int32? { frontApp.pid() }
+
+    /// The app in front's bundle id, read live: the safety policy's protected-app and
+    /// system-prompt rules, and the audit, use it.
     public func frontmostBundleID() -> String? {
-        NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        frontApp.app()?.bundleIdentifier
     }
 
     public func element(at point: CGPoint) -> AXElementInfo? {
@@ -232,8 +240,8 @@ public struct SystemAXBackend: AXBackend {
     }
 
     public func target(at point: CGPoint?) -> AXTarget? {
-        let front = NSWorkspace.shared.frontmostApplication
-        let frontmost = front?.processIdentifier
+        let front = frontApp.app()
+        let frontmost = front?.processIdentifier ?? frontApp.pid()
         let own = ProcessInfo.processInfo.processIdentifier
         let found: AXUIElement?
         if let point {

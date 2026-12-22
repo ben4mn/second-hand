@@ -84,10 +84,14 @@ public struct TurnTiming: Hashable, Sendable, Codable {
     public var pointClicks: Int?
     /// Of `elementClicks`, those picked by their label. Absent in lines written before it existed.
     public var labelClicks: Int?
+    /// From the previous turn's last input (posted) to the capture of this turn's picture.
+    /// Negative when no frame came after that input (nothing new on screen). Absent when no
+    /// input ran since the previous picture.
+    public var lastInputToFrameMs: Double?
 
     public init(run: Double, at: Double, turn: Int, retries: Int, settleMs: Double?, sendToFirstTokenMs: Double?,
                 firstTokenToFirstCommandMs: Double?, turnTotalMs: Double, commands: Int, end: TurnEnd, pictureLongSide: Int?,
-                requestsSent: Int? = nil, elements: TurnElementNumbers? = nil) {
+                requestsSent: Int? = nil, elements: TurnElementNumbers? = nil, lastInputToFrameMs: Double? = nil) {
         self.run = run
         self.at = at
         self.turn = turn
@@ -106,6 +110,7 @@ public struct TurnTiming: Hashable, Sendable, Codable {
         elementClicks = elements?.elementClicks
         pointClicks = elements?.pointClicks
         labelClicks = elements?.labelClicks
+        self.lastInputToFrameMs = lastInputToFrameMs
     }
 
     /// Nanoseconds as milliseconds, to 0.1 ms.

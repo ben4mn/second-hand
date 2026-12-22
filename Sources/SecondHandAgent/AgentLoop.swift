@@ -561,6 +561,9 @@ public actor AgentLoop {
     private var heldSafetyVerdict: (id: PromptID, verdict: SafetyVerdict)?
     /// Time spent waiting for the screen to settle since the last request went out.
     private var settleSinceRequest: UInt64?
+    /// When the last input of the turn before was posted, until the next turn's picture is
+    /// taken (the timing log's `lastInputToFrameMs`).
+    private var lastInputBeforePicture: MonotonicInstant?
     /// One timing line per turn (`settings.timingLogDirectory`), and this run's key there.
     private nonisolated let timingLog: TimingLog?
     private var runStartedAtMs: Double = 0
@@ -640,6 +643,7 @@ public actor AgentLoop {
         targetPause = nil
         heldSafetyVerdict = nil
         settleSinceRequest = nil
+        lastInputBeforePicture = nil
         runStartedAtMs = (Date().timeIntervalSince1970 * 1000).rounded()
         await dependencies.latch?.closePrompt() // nothing from an earlier run carries over
         self.task = task
@@ -1268,7 +1272,7 @@ public actor AgentLoop {
                           sendToFirstTokenMs: ms(m.sentAt, m.firstTokenAt),
                           firstTokenToFirstCommandMs: m.firstCommandAt.flatMap { ms(m.firstTokenAt ?? $0, $0) },
                           turnTotalMs: ms(start, end) ?? 0, commands: m.commands, end: Self.endWord(r), pictureLongSide: m.pictureLongSide,
-                          requestsSent: m.requestsSent, elements: m.elementNumbers)
+                          requestsSent: m.requestsSent, elements: m.elementNumbers, lastInputToFrameMs: m.lastInputToFrameMs)
     }
 
     /// How a turn ended, in the timing log's one word.
@@ -1322,6 +1326,12 @@ public actor AgentLoop {
         }
         let startFrame = sent.info.id
         var marks = TurnMarks()
+        if let last = lastInputBeforePicture {
+            // Negative: no frame came after that input (nothing new was captured).
+            let gap = Double(sent.info.capturedAt.nanoseconds) - Double(last.nanoseconds)
+            marks.lastInputToFrameMs = (gap / 100_000).rounded() / 10
+            lastInputBeforePicture = nil
+        }
         marks.pictureLongSide = Int(max(sent.frame.encoded.pixelSize.width, sent.frame.encoded.pixelSize.height).rounded())
         // Where keyboard input goes at this frame: shown to the model, and the first place its
         // keys and typing may go in this turn ("see before you type"). The app in front in it
@@ -1530,6 +1540,7 @@ public actor AgentLoop {
         }
         latency.record(LatencySample(stage: .turnTotal, from: turnStart, to: clock.now(), turn: number, requestsSent: marks.requestsSent,
                                      elements: marks.elementNumbers))
+        if let last = state.lastInputFinishedAt { lastInputBeforePicture = last }
         return result
     }
 
@@ -3309,6 +3320,15 @@ public actor AgentLoop {
 
     // MARK: - Settling, roles, checks
 
+    /// Before the next turn's picture: the screen settles after this turn's input. Only what
+    /// happened after the last input was posted counts. Live, after quick clicks (Calculator's
+    /// keys about 90 ms apart) an earlier click's change, and quiet counted before the last
+    /// click, ended the settle 35 to 53 ms after it, before its own result showed. So the
+    /// picture is taken no earlier than `settleQuietMs` after the last input, and after
+    /// `settleQuietMs` without change from the last input or the last change after it,
+    /// whichever is later. When nothing has changed since the frame before the last input, the
+    /// app has until `turnChangeTimeoutMs` after that input to start; `turnSettleTimeoutMs`
+    /// caps the whole wait.
     private func settleAfterTurn(_ t: TurnState, turn number: Int) async {
         let settleStart = clock.now()
         defer { noteSettle(from: settleStart) }
@@ -3317,20 +3337,38 @@ public actor AgentLoop {
             return
         }
         let frames = dependencies.frames
-        let changed = t.frameBeforeLastInput.map { frames.hasChanged(since: $0, near: nil, radius: 0) } ?? true
-        if changed {
-            // Already changing: wait for quiet.
+        let deadline = settleStart.nanoseconds &+ UInt64(max(0, settings.turnSettleTimeoutMs)) * 1_000_000
+        /// Milliseconds from now until `t` (never past the deadline), 0 once it has passed.
+        func msUntil(_ t: UInt64) -> Int {
+            let end = min(t, deadline), now = clock.now().nanoseconds
+            return end > now ? Int((end - now + 999_999) / 1_000_000) : 0
+        }
+        guard let last = t.lastInputFinishedAt, let base = t.frameBeforeLastInput else {
+            // No input of this turn to look after (input held back): wait for quiet.
             _ = await settle(after: nil, timeoutMs: settings.turnSettleTimeoutMs)
-        } else {
-            // Not yet: give the app a short while to react, then wait for quiet. An action
-            // that changes nothing costs only `turnChangeTimeoutMs`.
-            let first = await settle(after: t.frameBeforeLastInput, timeoutMs: min(settings.turnChangeTimeoutMs, settings.turnSettleTimeoutMs))
-            if let first, first.changed, first.timedOut {
-                let rest = settings.turnSettleTimeoutMs - Int(first.waitedNanoseconds / 1_000_000)
-                if rest > 0 { _ = await settle(after: nil, timeoutMs: rest) }
+            return
+        }
+        let quietAfterInput = last.nanoseconds &+ UInt64(max(0, settings.settleQuietMs)) * 1_000_000
+        // Never sooner than the quiet time after the last input.
+        let first = msUntil(quietAfterInput)
+        if first > 0 { await pause(ms: first) }
+        if stopRequested { return }
+        if !frames.hasChanged(since: base, near: nil, radius: 0) {
+            // Nothing yet: give the app until `turnChangeTimeoutMs` after the input to start. An
+            // action that changes nothing costs only that.
+            let wait = msUntil(last.nanoseconds &+ UInt64(max(0, settings.turnChangeTimeoutMs)) * 1_000_000)
+            if wait > 0 { _ = await settle(after: base, timeoutMs: wait) }
+            if stopRequested { return }
+            guard frames.hasChanged(since: base, near: nil, radius: 0) else {
+                await record(.actionToSettle, from: last, to: clock.now(), turn: number)
+                return
             }
         }
-        if let last = t.lastInputFinishedAt { await record(.actionToSettle, from: last, to: clock.now(), turn: number) }
+        // Changing: quiet for `settleQuietMs` after the last change (the time after the input
+        // has passed already).
+        let rest = msUntil(UInt64.max)
+        if rest > 0 { _ = await settle(after: nil, timeoutMs: rest) }
+        await record(.actionToSettle, from: last, to: clock.now(), turn: number)
     }
 
     /// Asks the watcher whether `done` is real, from a fresh frame.
@@ -4081,6 +4119,8 @@ private struct TurnMarks {
     var firstCommandAt: MonotonicInstant?
     /// The waits for the screen to settle since the request before this one.
     var settleNanoseconds: UInt64?
+    /// From the last input of the turn before to the capture of this turn's picture.
+    var lastInputToFrameMs: Double?
     /// Commands in the reply (the pieces of a streamed `type` count once; `frame` not at all).
     var commands = 0
     var pictureLongSide: Int?

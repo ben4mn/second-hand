@@ -161,9 +161,10 @@ One `AgentLoop` actor per task. Each turn:
 7. `open-app "Name"` starts an app or brings it to the front, and waits until it is in
    front with a window (no pointer, no keyboard); keys and typing after it wait for the next
    turn (docs/agent-loop.md, "Opening apps").
-8. After the turn, if input ran, wait briefly (`turnChangeTimeoutMs`, 300 ms) for a change
-   and then for it to settle (`turnSettleTimeoutMs`, 800 ms total cap); the next turn
-   starts as soon as the screen is quiet.
+8. After the turn, if input ran, wait for the screen to settle after the last input: at
+   least `settleQuietMs` (120 ms) after it, quiet that long after the last change after it,
+   up to `turnChangeTimeoutMs` (300 ms) for a change to start, `turnSettleTimeoutMs`
+   (800 ms) in all (docs/agent-loop.md, "Settle after a turn").
 
 ### Roles
 

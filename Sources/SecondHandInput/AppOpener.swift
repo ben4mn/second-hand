@@ -223,17 +223,7 @@ public struct AppOpener: Sendable {
     /// The frontmost app's pid, read live: the Accessibility focused application (where
     /// keyboard input goes: the same source as the focus rules). Only if that cannot be read,
     /// the workspace's frontmost app, which refreshes only when the main run loop turns.
-    public static func frontmostPID() -> pid_t? {
-        let system = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(system, 0.25)
-        var value: CFTypeRef?
-        if AXUIElementCopyAttributeValue(system, kAXFocusedApplicationAttribute as CFString, &value) == .success, let value,
-           CFGetTypeID(value) == AXUIElementGetTypeID() {
-            var pid: pid_t = 0
-            if AXUIElementGetPid(value as! AXUIElement, &pid) == .success, pid > 0 { return pid } // swiftlint:disable:this force_cast
-        }
-        return NSWorkspace.shared.frontmostApplication?.processIdentifier
-    }
+    public static func frontmostPID() -> pid_t? { FrontAppReader.live.pid() }
 
     /// The owners of on-screen, normal-layer windows (the live window list).
     static func windowOwners() -> Set<pid_t> {

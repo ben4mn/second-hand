@@ -54,7 +54,7 @@ error).
   whether to resend. Each backoff is announced as `ModelEvent.retrying(error,
   afterSeconds:)`, and a final failure keeps the server's `retry-after`
   (`ModelError.retryAfter`). The loop cancels an actor turn whose stream sends nothing
-  within `firstByteTimeoutMs` (20 s; 120 s, `localFirstByteTimeoutMs`, for a loopback
+  within `firstByteTimeoutMs` (8 s; 120 s, `localFirstByteTimeoutMs`, for a loopback
   server, `ProviderCapabilities.isLocal`, where a cold model load takes long) of the
   request going out, or nothing for `streamIdleTimeoutMs` (30 s) after its first event,
   instead of waiting for `URLSession`'s 60 s request timeout. The client's backoff is not
@@ -91,12 +91,13 @@ error).
   open the connection early (`prewarm`), once per client. Without sharing each session
   has its own `URLSession`, as before. A shared connection must not become a shared
   failure: when a request times out or loses its connection, or is interrupted after
-  making no progress for `staleConnectionSeconds` (8 s, below the agent's 10 s role-call
-  timeout), the client's `URLSession` is replaced (the old one finishes its requests and
-  takes no new ones), so the resend and every other role on that host start a fresh
-  connection. Otherwise one `URLSession` serves every turn and every role of a run on
-  that host, so later requests pay no new TLS handshake; the runtime makes the factory
-  once per run (`LiveEnvironment.makeComponents`).
+  making no progress for `staleConnectionSeconds` (8 s; the agent's role-call timeout,
+  `roleTimeoutMs`, is 5 s, so a role call that timed out does not count), the client's
+  `URLSession` is replaced (the old one finishes its requests and takes no new ones), so
+  the resend and every other role on that host start a fresh connection. Otherwise one
+  `URLSession` serves every turn and every role of a run on that host, so later requests
+  pay no new TLS handshake; the runtime makes the factory once per run
+  (`LiveEnvironment.makeComponents`).
 - **Keys.** Read from the Keychain by account (`KeychainKeyResolver`) at `start`,
   kept in memory only for the session. The runtime's factory for a task wraps its
   resolver in `OnceKeyResolver`, which keeps a key after its first read. The key check
@@ -149,8 +150,9 @@ One `AgentLoop` actor per task. Each turn:
 7. `open-app "Name"` starts an app or brings it to the front, and waits until it is in
    front with a window (no pointer, no keyboard); keys and typing after it wait for the next
    turn (docs/agent-loop.md, "Opening apps").
-8. After the turn, if input ran, wait briefly (600 ms) for a change and then for it
-   to settle (1.5 s total cap); the next turn starts as soon as the screen is quiet.
+8. After the turn, if input ran, wait briefly (`turnChangeTimeoutMs`, 300 ms) for a change
+   and then for it to settle (`turnSettleTimeoutMs`, 800 ms total cap); the next turn
+   starts as soon as the screen is quiet.
 
 ### Roles
 
@@ -158,16 +160,18 @@ All roles are `ModelSession`s. A role the setup leaves unset falls back to the
 actor's session; `SessionChannel` serializes calls so a fallback call waits for
 the actor's turn to end.
 
-- **Watcher**: verifies `done` from a fresh frame (YES/NO; NO adds a note and the task
-  continues; after `maxDoneRejections` NOs the next `done` ends the run as done, not
-  confirmed, with the last reason), and classifies stalls after `stallTurns` turns without
-  a screen change (PROGRESSING / STUCK / BLOCKED; a second STUCK in a run ends it as failed,
-  "No progress: <reason>."). With
-  `verifyDoneOnlyWhenUnseen` (off by default) the check of `done` is skipped when that
-  turn ran no input, the screen still shows the frame the actor saw, and no NO came since
-  the last input. A `done` written in the same turn as input is always checked, whatever
-  `verifyDone` says, and never accepted unchecked (without a verdict it is dropped and the
-  next turn may say `done` again).
+- **Watcher**: classifies stalls after `stallTurns` (3) turns without a screen change
+  (PROGRESSING / STUCK / BLOCKED; a second STUCK in a run ends it as failed, "No progress:
+  <reason>."). It checks `done` only with `verifyDone` (off by default, `--verify-done
+  never`): without it `done` is taken at once with no watcher call, also in a turn that ran
+  input. With it the watcher verifies `done` from a fresh frame (YES/NO; NO adds a note and
+  the task continues; after `maxDoneRejections` (2) NOs the next `done` ends the run as
+  done, not confirmed, with the last reason). `verifyDoneOnlyWhenUnseen` (off by default,
+  `--verify-done unseen`) then skips the check when that turn ran no input, the screen
+  still shows the frame the actor saw, and no NO came since the last input. With
+  `verifyDone`, a `done` written in the same turn as input is always checked, whatever
+  `verifyDoneOnlyWhenUnseen` says, and never accepted unchecked (without a verdict it is
+  dropped and the next turn may say `done` again).
 - **Safety**: reviews commands the local policy flags with `confirm`. It can BLOCK;
   it can only ALLOW without asking the user if `safetyModelMayAutoApprove` is on
   (off by default). Otherwise the user confirms.
@@ -176,7 +180,7 @@ the actor's turn to end.
   by default, so the actor starts at once); a plan made ahead while the user talks is
   used if it is finished when the task starts.
 
-Role calls have a timeout (`roleTimeoutMs`, 10 s) and never block the loop for
+Role calls have a timeout (`roleTimeoutMs`, 5 s) and never block the loop for
 longer.
 
 ### User interrupts

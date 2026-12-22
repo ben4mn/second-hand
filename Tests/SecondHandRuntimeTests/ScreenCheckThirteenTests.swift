@@ -89,7 +89,7 @@ private func stepFourLines(_ runs: RecentRuns, banner: ReadinessBanner) -> [Stri
     #expect(!lines.contains { $0.contains("Not tested yet") }, "\(lines)")
     // A reason that says what to do already is not followed by a second "try again".
     let busy = try #require(OnboardingCopy.testResult(recent(RunResult(.failed("HTTP 529: overloaded_error: Overloaded")))))
-    #expect(busy.detail == "The model provider is having trouble. Try again.")
+    #expect(busy.detail == "The model provider is overloaded (HTTP 529). Wait a minute, then try again.")
     // A refused key is fixed in step 3, where the guide asks for it.
     let refused = try #require(OnboardingCopy.testResult(recent(RunResult(.failed("HTTP 401: invalid_api_key")))))
     #expect(refused.detail == "The server refused the key. Check the key in step 3, then run the test again.")

@@ -39,6 +39,9 @@ struct GradeBadge: View {
     let grade: ReadinessGrade?
     /// Show "not tested" beside the dash (lists, where the legend is far away).
     var caption = false
+    /// The setup cannot run now (it lacks its key): the letter on the dash's grey, never a
+    /// green "A" beside "Needs a key".
+    var neutral = false
 
     var body: some View {
         HStack(spacing: 4) {
@@ -46,7 +49,7 @@ struct GradeBadge: View {
                 if let grade {
                     Text(grade.rawValue)
                         .font(.caption.weight(.bold).monospaced())
-                        .foregroundStyle(grade.letterColor)
+                        .foregroundStyle(neutral ? Color.primary : grade.letterColor)
                 } else {
                     Image(systemName: "minus")
                         .font(.caption2.weight(.bold))
@@ -54,7 +57,8 @@ struct GradeBadge: View {
                 }
             }
             .frame(width: 18, height: 18)
-            .background(grade?.fill ?? Color.secondary.opacity(0.18), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .background(neutral ? Color.secondary.opacity(0.18) : grade?.fill ?? Color.secondary.opacity(0.18),
+                        in: RoundedRectangle(cornerRadius: 5, style: .continuous))
             if grade == nil, caption {
                 Text("not tested").font(.caption2).foregroundStyle(.secondary)
             }
@@ -250,10 +254,17 @@ struct CheckStatusLine: View {
 /// (overlay scrollers hide until the user scrolls, so a long list did not show that it
 /// scrolls). It only shows; the system scroller still appears for dragging.
 struct VisibleScroller: ViewModifier {
+    /// A soft fade at the bottom edge while more content is below, and at the top edge once
+    /// scrolled: a list cut on a row boundary still shows that it goes on.
+    var fadesEdges = false
+
     private struct Metrics: Equatable {
         var offset: CGFloat = 0
         var content: CGFloat = 0
         var container: CGFloat = 0
+        /// Content above or below the visible part.
+        var above = false
+        var below = false
     }
 
     @State private var m = Metrics()
@@ -262,8 +273,15 @@ struct VisibleScroller: ViewModifier {
         content
             .scrollIndicators(.visible)
             .onScrollGeometryChange(for: Metrics.self) { g in
-                Metrics(offset: g.contentOffset.y + g.contentInsets.top, content: g.contentSize.height, container: g.containerSize.height)
+                Metrics(offset: g.contentOffset.y + g.contentInsets.top, content: g.contentSize.height, container: g.containerSize.height,
+                        above: g.visibleRect.minY > 1, below: g.visibleRect.maxY < g.contentSize.height - 1)
             } action: { _, new in m = new }
+            .overlay(alignment: .top) {
+                if fadesEdges, m.above { EdgeFade(edge: .top) }
+            }
+            .overlay(alignment: .bottom) {
+                if fadesEdges, m.below { EdgeFade(edge: .bottom) }
+            }
             .overlay(alignment: .trailing) {
                 if m.container > 0, m.content > m.container + 1 {
                     GeometryReader { geo in
@@ -288,9 +306,30 @@ struct VisibleScroller: ViewModifier {
     }
 }
 
+/// The window's background fading out from one edge of a scroll area, over the content
+/// that runs past it, with a faint shade right at the edge, so the cue shows even where
+/// the edge falls between two rows. It only shows; clicks go through.
+private struct EdgeFade: View {
+    let edge: VerticalEdge
+
+    var body: some View {
+        let bg = Color(nsColor: .windowBackgroundColor)
+        let from: UnitPoint = edge == .top ? .top : .bottom
+        let to: UnitPoint = edge == .top ? .bottom : .top
+        ZStack(alignment: edge == .top ? .top : .bottom) {
+            LinearGradient(colors: [bg, bg.opacity(0)], startPoint: from, endPoint: to)
+            LinearGradient(colors: [Color.primary.opacity(0.10), Color.primary.opacity(0)], startPoint: from, endPoint: to)
+                .frame(height: 10)
+        }
+        .frame(height: 36)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 extension View {
-    /// See `VisibleScroller`.
-    func visibleScroller() -> some View { modifier(VisibleScroller()) }
+    /// See `VisibleScroller`. `fadesEdges`: the soft fade where content runs past an edge.
+    func visibleScroller(fadesEdges: Bool = false) -> some View { modifier(VisibleScroller(fadesEdges: fadesEdges)) }
 }
 
 /// "Saved key" or "Key from a command" for one OpenAI-compatible server (Settings'
@@ -402,8 +441,7 @@ struct KeySourceEditor<SavedKey: View>: View {
                 HStack(alignment: .firstTextBaseline) {
                     NoticeLabel(text: m, symbol: "xmark.octagon.fill", tint: .failure)
                     Spacer(minLength: 8)
-                    Button("Copy details") { model.copyKeyTestDetails() }
-                        .controlSize(.small)
+                    Button("Copy details") { model.copyKeyTestDetails() } // as tall as the buttons above it
                         .help("Copy the message and the exit status")
                         .fixedSize()
                 }
@@ -546,7 +584,10 @@ struct ServerAddressField: View {
                 .textFieldStyle(.roundedBorder)
                 .onSubmit { error = model.setServerAddress(text) }
             HStack(alignment: .firstTextBaseline) {
-                if let caption {
+                if let kept = keptButRefused {
+                    // One line: it is stored, and why it is not used, never "Saved" over a refusal.
+                    NoticeLabel(text: kept, symbol: "xmark.octagon.fill", tint: .failure)
+                } else if let caption {
                     Text(caption).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)
@@ -561,7 +602,9 @@ struct ServerAddressField: View {
                     .help("Use \(model.defaultServerAddress) for this setup")
                 }
             }
-            if let problem = error ?? model.serverProblem {
+            if keptButRefused != nil {
+                EmptyView() // said in the status line above
+            } else if let problem = error ?? model.serverProblem {
                 NoticeLabel(text: problem, symbol: "xmark.octagon.fill", tint: .failure)
             } else if let s = model.server, s.keyUse == .notOverHTTP(blocksRun: false) {
                 // On the local network the run goes on, without a key: say what will happen.
@@ -582,6 +625,16 @@ struct ServerAddressField: View {
     private var current: String { model.savedServerAddress ?? model.defaultServerAddress }
     /// The field holds other text than that address.
     private var edited: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines) != current }
+
+    /// The address in force is stored (saved for this setup, or set by it) but refused: plain
+    /// http elsewhere, or a host a key cannot be saved for. One line says both
+    /// (`ServerKeyText.keptButNotUsed`). Nil otherwise, and while the field holds other text.
+    private var keptButRefused: String? {
+        guard error == nil, !edited, let problem = model.serverProblem else { return nil }
+        let saved = model.savedServerAddress != nil
+        guard saved || model.preset?.baseURL != nil else { return nil }
+        return ServerKeyText.keptButNotUsed(problem, saved: saved)
+    }
 
     /// Where the address comes from, and the no-key hint only for this Mac. None while the
     /// field holds a refused address (its notice says it was not saved).

@@ -615,7 +615,7 @@ final class AppModel {
 
     var runHint: String? {
         if let e = catalogError { return e }
-        if let p = serverProblem { return p }
+        if let p = serverProblem { return ServerKeyText.runRefusal(p, address: server?.url.absoluteString) } // the address and the fix
         return CommandBarLogic.hint(banner: banner, runAnyway: runAnyway, missingKeys: missingKeys, server: keyServer?.binding)
     }
 
@@ -1110,7 +1110,7 @@ final class AppModel {
             } catch let e as ModelError {
                 let problem = ProviderProblem(e)?.forCommandKey(actorKeyFromCommand)
                 if problem == .keyRefused || problem == .commandKeyRefused { keyCommandSlot.clearCachedKey() }
-                check = .failed(problem?.text(commandTool: command.map { KeyCommandTool.name($0.command) }) ?? e.message)
+                check = .failed(problem?.text(message: e.message, commandTool: command.map { KeyCommandTool.name($0.command) }) ?? e.message)
             } catch {
                 check = .failed(String(describing: error))
             }

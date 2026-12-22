@@ -171,8 +171,11 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
             m.loadPreview(check: .running)
             return Self.onboarding(m, step: 3)
         }
-        add("onboarding-step4-permissions-off", "Onboarding", "Step 4 with Screen Recording, Accessibility and Input Monitoring off: which ones, the way back, the check is the main action") {
+        add("onboarding-step4-permissions-off", "Onboarding", "Step 4 with Screen Recording, Accessibility and Input Monitoring off: which ones, the way back is the main action") {
             Self.onboarding(Fixtures.gatewayModel(permissions: await Fixtures.center(usable: [.microphone])), step: 3)
+        }
+        add("onboarding-step4-one-permission-off", "Onboarding", "Step 4 with only Input Monitoring off: it alone is named, the way back is the main action") {
+            Self.onboarding(Fixtures.gatewayModel(permissions: await Fixtures.center(usable: [.screenRecording, .accessibility, .microphone])), step: 3)
         }
         add("onboarding-step3-invalid-address", "Onboarding", "Step 3, \"ftp://example.com/v1\" committed: not saved, Continue off") {
             let m = Fixtures.model(settings: Fixtures.settings(preset: "local"), keys: [])
@@ -358,6 +361,12 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
             model.loadPreview(hotkeyAvailable: false)
             return Self.settings(model, tab: .general)
         }
+        add("settings-general-bottom", "Settings", "General, default size, scrolled to the end: Blocked apps and the Audit log reachable, room under the last row",
+            prepare: Self.scrollToEnd) {
+            let model = Fixtures.gatewayModel(voice: .needsNewerSystem)
+            model.loadPreview(hotkeyAvailable: false)
+            return Self.settings(model, tab: .general)
+        }
         add("settings-general-full", "Settings", "General, voice ready, whole page") {
             Self.settings(Fixtures.gatewayModel(), tab: .general, height: 1500)
         }
@@ -473,8 +482,10 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Scrolls the page to its end, as the person sees it after scrolling all the way down.
+    /// The shown tab's page: another tab's scroll view may sit hidden in the window too.
     private static func scrollToEnd(_ w: NSWindow) {
-        guard let root = w.contentView, let scroll = firstSubview(NSScrollView.self, in: root), let doc = scroll.documentView else { return }
+        guard let root = w.contentView, let scroll = firstSubview(NSScrollView.self, in: root, where: { !$0.isHiddenOrHasHiddenAncestor }),
+              let doc = scroll.documentView else { return }
         // The clip view clamps to the real end, content insets (the room under the last row) included.
         let clip = scroll.contentView
         let far = NSRect(origin: NSPoint(x: 0, y: doc.isFlipped ? 1_000_000 : -1_000_000), size: clip.bounds.size)
@@ -483,10 +494,10 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
         scroll.reflectScrolledClipView(scroll.contentView)
     }
 
-    private static func firstSubview<V: NSView>(_ type: V.Type, in view: NSView) -> V? {
+    private static func firstSubview<V: NSView>(_ type: V.Type, in view: NSView, where accept: (V) -> Bool = { _ in true }) -> V? {
         for sub in view.subviews {
-            if let v = sub as? V { return v }
-            if let v = firstSubview(type, in: sub) { return v }
+            if let v = sub as? V, accept(v) { return v }
+            if let v = firstSubview(type, in: sub, where: accept) { return v }
         }
         return nil
     }
@@ -820,8 +831,12 @@ private enum Fixtures {
         let usedTheMac = dropped("not run: the user clicked, typed or scrolled while the prompt was open or after answering")
         let screenChanged = dropped("not run: the screen or focus changed after it was approved")
         let focusMoved = dropped(AgentLoop.focusMoved)
+        // The session names the app the agent was working in (`LoopWording.targetChanged`),
+        // and keeps a sentence when no name is known.
         var targetPaused = running()
-        targetPaused.apply(.paused(.targetChanged(AgentLoop.targetChangedMessage(.app))))
+        targetPaused.apply(.paused(.targetChanged(LoopWording.targetChanged(AgentLoop.targetChangedMessage(.app), app: "Finder"))))
+        var targetPausedUnnamed = running()
+        targetPausedUnnamed.apply(.paused(.targetChanged(LoopWording.targetChanged(AgentLoop.targetChangedMessage(.app), app: nil))))
         var promptPaused = running()
         promptPaused.apply(.paused(.targetChanged(AgentLoop.systemPromptMessage)))
         var sendConfirm = running()
@@ -873,13 +888,14 @@ private enum Fixtures {
                 ("hud-used-the-mac", "The user used the Mac after answering: looked again", usedTheMac),
                 ("hud-screen-changed", "The screen changed before an approved action: looked again", screenChanged),
                 ("hud-focus-moved", "Keyboard focus moved before typing: looked again", focusMoved),
-                ("hud-paused-target", "Paused: the target app is not in front (Resume)", targetPaused),
+                ("hud-paused-target", "Paused: Finder, the app the agent was working in, is not in front (Resume)", targetPaused),
+                ("hud-paused-target-unnamed", "Paused: the app the agent was working in is not in front, its name not known (Resume)", targetPausedUnnamed),
                 ("hud-paused-system-prompt", "Paused: macOS asks for a permission or a password; the person answers it, then Resume", promptPaused),
                 ("hud-confirm-send", "Confirmation for Return in Messages, with the policy's reason", sendConfirm),
                 ("hud-open-app-opening", "open-app: the step in progress", opening),
                 ("hud-open-app", "open-app: the step line after the app came to the front", opened),
                 ("hud-open-app-in-front", "open-app: the app was already in front", inFront),
-                ("hud-open-app-failed", "open-app: no app has the name, in plain words", openFailed),
+                ("hud-open-app-failed", "open-app: no app has the name; the run goes on, trying another way, with the failure under it", openFailed),
                 ("hud-done", "Done", done),
                 ("hud-done-not-checked", "Done, the result not checked", notChecked),
                 ("hud-failed", "Failed on an overloaded provider, in plain words", failed),

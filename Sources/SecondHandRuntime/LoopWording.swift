@@ -65,6 +65,24 @@ public enum LoopWording {
         return nil
     }
 
+    /// The words of the pause when another app came to the front (`AgentLoop.targetChangedMessage(.app)`).
+    /// They name no app: the session names it when it knows it (`targetChanged(_:app:)`).
+    public static var targetAppNotInFront: String { AgentLoop.targetChangedMessage(.app) }
+
+    /// That pause, naming the app the agent was working in: "Finder is not in front. Click
+    /// it, then Resume." Without a name, a sentence that still says which app is meant.
+    public static func notInFront(app: String?) -> String {
+        let name = app?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if name.isEmpty { return "The app the agent was working in is no longer in front. Click its window, then Resume." }
+        return "\(name) is not in front. Click it, then Resume."
+    }
+
+    /// A target pause's words with the app named where the loop's words name none
+    /// (`notInFront`); any other pause's words as they are.
+    public static func targetChanged(_ message: String, app: String?) -> String {
+        message == targetAppNotInFront ? notInFront(app: app) : message
+    }
+
     public static func isRetryWarning(_ w: String) -> Bool {
         w.hasPrefix(retryPrefix) && w.hasSuffix(retrySuffix)
     }

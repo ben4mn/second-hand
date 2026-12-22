@@ -89,6 +89,21 @@ public struct ReadinessBanner: Hashable, Sendable {
         return notTested ? Self.notTestedShort : title
     }
 
+    /// The headline while the readiness check runs: "Checking again" over an earlier result,
+    /// "Checking" for a setup not tested yet. A state the check cannot change (cannot run,
+    /// needs a key, keys still being read) keeps its own headline.
+    public func headline(checking: Bool) -> String {
+        guard checking, cannotRun == nil, needsKey == nil, !keysUnknown else { return headline }
+        return notTested ? Self.checkingTitle : Self.checkingAgainTitle
+    }
+
+    public static let checkingAgainTitle = "Checking again"
+    public static let checkingTitle = "Checking"
+
+    /// The setup cannot run now: it cannot run at all, or it lacks its key. Its grade is
+    /// then drawn in the neutral style, never green beside "Needs a key".
+    public var blocksRunNow: Bool { cannotRun != nil || needsKey != nil }
+
     /// The line under the headline, nil for none.
     public var subline: String? {
         if cannotRun != nil { return basis }
@@ -177,7 +192,7 @@ public struct ReadinessBanner: Hashable, Sendable {
             }
         case .measured:
             if let d = measuredAt {
-                basis = "Measured on this Mac \(d.formatted(date: .abbreviated, time: .shortened))"
+                basis = "Measured on this Mac on \(HumanDate.format(d))" // "14 Dec 2026", as the test dates read
             } else {
                 basis = "Measured on this Mac by the readiness check"
             }
@@ -340,6 +355,14 @@ public enum HumanDate {
         let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
         guard parts.count == 3, (1...12).contains(parts[1]), (1...31).contains(parts[2]) else { return iso }
         return "\(parts[2]) \(months[parts[1] - 1]) \(parts[0])"
+    }
+
+    /// The same style for a moment, on its day in `calendar` (the person's own by default):
+    /// "11 Dec 2026". One date style everywhere, whatever the system's date format.
+    public static func format(_ date: Date, calendar: Calendar = .current) -> String {
+        let c = calendar.dateComponents([.year, .month, .day], from: date)
+        guard let y = c.year, let m = c.month, let d = c.day else { return "" }
+        return format("\(y)-\(m)-\(d)")
     }
 }
 
@@ -514,6 +537,17 @@ public enum KeyNeed {
         if failed { return commandFailed }
         return missingKeys.first.map { KeyName.addToCheck($0, server: server) }
     }
+
+    /// The key `line` asks for is added on the API Keys tab ("Open API Keys" beside it): a
+    /// provider's own key. The OpenAI-compatible key belongs to the server, and its field is
+    /// on the Setup tab with the address; a key command is fixed there too.
+    public static func addedOnKeysTab(missingKeys: [ProviderKind], draft: KeyCommandDraft, commandFailed: Bool) -> Bool {
+        guard draft == .none, !commandFailed, let first = missingKeys.first else { return false }
+        return first != .openAICompatible
+    }
+
+    /// The button beside that line.
+    public static let openKeysTitle = "Open API Keys"
 }
 
 /// The key command editor's own words.
@@ -583,6 +617,9 @@ public enum OnboardingCopy {
 
     /// Step 4's way back to step 1 while a permission the test needs is off.
     public static let backToPermissionsTitle = "Back to permissions"
+
+    /// Step 3's first line: the model that sees the screen and acts.
+    public static func modelLine(_ actorName: String) -> String { "Model: \(actorName)." }
 
     /// Step 3 after the saved key command failed its test.
     public static let commandFailedHold = "The command did not print a key. Change it and press Test command, or choose Saved key."
@@ -660,7 +697,10 @@ public enum OnboardingCopy {
             return "The server refused the key. Check the key in step 3, then run the test again."
         case .commandKeyRefused?, .rateLimited?, .providerTrouble?:
             return r.detail ?? afterFailure
-        case .timedOut?, .noConnection?, nil:
+        case .timedOut?, .noConnection?:
+            // The short reason: the step's own next step follows (not "try again" twice).
+            return [r.problem?.text, afterFailure].compactMap { $0 }.joined(separator: " ")
+        case nil:
             // "Timed out" has no message of its own: its headline is the reason.
             let reason = r.detail ?? (r.headline == "Failed" ? nil : ReadinessBanner.sentence(r.headline))
             return [reason, afterFailure].compactMap { $0 }.joined(separator: " ")
@@ -784,6 +824,10 @@ public struct HUDState: Hashable, Sendable {
     public private(set) var loopStarted = false
     /// An `open-app` step is running: the next receipt says how it went.
     private var openingApp = false
+    /// A step failed and the run goes on: the pill reads as the "trying another way" wait
+    /// ("Thinking", "Trying another way"), with the failure on the line under it, until the
+    /// next step starts.
+    public private(set) var stepFailed = false
     /// Answers the user gave in the pill, counted, and the count when the newest request
     /// arrived: a request that arrived before the last answer is not answerable.
     public private(set) var answersGiven = 0
@@ -810,6 +854,7 @@ public struct HUDState: Hashable, Sendable {
             activity = nil
             modelRetrying = false
             lookedAgain = nil
+            stepFailed = false
         case .preparing:
             mode = .preparing
             if startedAt == nil { startedAt = now }
@@ -841,24 +886,31 @@ public struct HUDState: Hashable, Sendable {
             if case .openApp = c.command { openingApp = true }
             modelRetrying = false
             lookedAgain = nil
+            stepFailed = false
         case .say(let s):
             lastSay = s
             modelRetrying = false
         case .receipt(let r):
             if let why = LookAgainReason(r) { lookedAgain = why }
-            // `open-app` that did not work says why; a takeover pauses, and the pause says it.
-            if openingApp, let text = LoopWording.openAppFailure(r) { warning = text }
+            // `open-app` that did not work says why, and the pill reads as trying another
+            // way; a takeover pauses, and the pause says it.
+            if openingApp, let text = LoopWording.openAppFailure(r) {
+                warning = text
+                stepFailed = true
+            }
             openingApp = false
         case .stepDone(let line):
             currentCommand = line // a normal step line, such as "Opened Safari."
             openingApp = false
             modelRetrying = false
+            stepFailed = false
         case .prompt(let p):
             mode = .waiting(p)
         case .paused(let p):
             mode = .paused(p)
             activity = nil
             modelRetrying = false
+            stepFailed = false
             if case .error(let m) = p { pausedError = m }
         case .resumed:
             mode = .running
@@ -879,6 +931,7 @@ public struct HUDState: Hashable, Sendable {
             activity = nil
             modelRetrying = false
             lookedAgain = nil
+            stepFailed = false
         case .voice(let e):
             voice.apply(e)
         default:
@@ -935,7 +988,9 @@ public struct HUDState: Hashable, Sendable {
 
     /// The error the run is paused on, in plain words when it is a provider failure.
     public var pausedErrorText: String? {
-        pausedError.map { m in ProviderProblem(message: m).map { $0.forCommandKey(keyCommand != nil).text(commandTool: keyCommand.map(KeyCommandTool.name)) } ?? m }
+        pausedError.map { m in
+            ProviderProblem(message: m).map { $0.forCommandKey(keyCommand != nil).text(message: m, commandTool: keyCommand.map(KeyCommandTool.name)) } ?? m
+        }
     }
 
     /// False for events `apply` ignores, so a UI can drop them before they reach the
@@ -971,6 +1026,7 @@ public struct HUDState: Hashable, Sendable {
         case .hidden: ""
         case .preparing: "Getting ready"
         case .running where agentState == .waitingForUser(.speech): "Listening"
+        case .running where stepFailed: "Thinking" // a step failed: it decides what to do instead
         case .running: agentState == .acting ? "Working" : "Thinking"
         case .waiting(.confirm): "Needs your OK"
         case .waiting(.question): "Has a question"
@@ -997,6 +1053,7 @@ public struct HUDState: Hashable, Sendable {
     private var doingLine: String? {
         if modelRetrying { return Self.retryingLine }
         if let lookedAgain { return lookedAgain.line }
+        if stepFailed { return SessionActivity.recovering.label } // the failure is on the line under it
         if let activity { return activity.label }
         return currentCommand
     }
@@ -1023,6 +1080,7 @@ public struct HUDState: Hashable, Sendable {
         case .hidden: "circle"
         case .preparing: "hourglass"
         case .running where agentState == .waitingForUser(.speech): "waveform"
+        case .running where stepFailed: "sparkles"
         case .running: agentState == .acting ? "cursorarrow.motionlines" : "sparkles"
         case .waiting: "hand.raised"
         case .paused: "pause.circle"
@@ -1103,6 +1161,15 @@ extension SessionActivity {
         case .recovering: "Trying another way"
         }
     }
+}
+
+/// The words beside a confirmation's Allow and Deny.
+public enum ConfirmCopy {
+    /// What Deny really does: the action and the rest of that turn do not run, the model is
+    /// told the person declined and not to try it again unless asked, and the run goes on
+    /// (`AgentLoop`: `t.declined`, `abortTurn(.declined)`, the turn ends `.continue`).
+    /// Stop, in the pill's header, ends the whole task.
+    public static let denyCaption = "Deny skips this action, and the agent goes on without it. Stop ends the task."
 }
 
 /// The pill's buttons. The ones after which the agent goes on typing give the
@@ -1245,7 +1312,7 @@ public struct RunResult: Hashable, Sendable {
             let named = p.forCommandKey(keyCommand != nil)
             problem = named
             technical = m
-            detail = named.text(commandTool: keyCommand.map(KeyCommandTool.name))
+            detail = named.text(message: m, commandTool: keyCommand.map(KeyCommandTool.name))
         }
     }
 

@@ -31,6 +31,9 @@ struct SettingsView: View {
                                 onRestart: { AppRestart.relaunch(resume: ResumePoint(window: .permissions, step: 0)) })
                     .padding(20)
             }
+            // As every tab: room under the last row, and a page longer than the window shows that it scrolls.
+            .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: SettingsLayout.bottomRoom).allowsHitTesting(false) }
+            .visibleScroller()
             .tabItem { Label("Permissions", systemImage: "lock.shield") }
             .tag(SettingsTab.permissions)
         }
@@ -76,7 +79,8 @@ struct SetupPane: View {
                     .fixedSize()
                 }
                 if let card = model.presetDetail {
-                    PresetCard(card: card)
+                    // Its grade in the neutral style while the setup cannot run now (needs a key).
+                    PresetCard(card: card, neutralGrade: model.banner.blocksRunNow)
                 }
                 if model.usesCompatibleProvider {
                     ServerGroup(model: model)
@@ -96,14 +100,22 @@ struct SetupPane: View {
                     ReadinessLeadView(lead: model.banner.lead(checking: model.check == .running))
                     VStack(alignment: .leading, spacing: 2) {
                         // "Cannot run", "Needs a key" (the menu's words), "Not tested yet." or the
-                        // grade's headline; what to do or what it rests on under it.
-                        Text(model.banner.headline)
+                        // grade's headline ("Checking again" while a check runs); what to do or
+                        // what it rests on under it.
+                        Text(model.banner.headline(checking: model.check == .running))
                             .font(.headline).fixedSize(horizontal: false, vertical: true)
                         if let line = model.banner.subline {
                             Text(line).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     Spacer()
+                    if model.banner.needsKey != nil,
+                       KeyNeed.addedOnKeysTab(missingKeys: model.missingKeys, draft: model.keyCommandDraft, commandFailed: model.keyCommandFailed) {
+                        // "Add the Anthropic key": the place to add it, one click away.
+                        Button(KeyNeed.openKeysTitle) { model.showSettingsTab(.keys) }
+                            .fixedSize()
+                            .help("Open the API Keys tab")
+                    }
                     checkButton
                 }
                 ReadinessBannerView(banner: model.banner, onUseRecommended: { id in model.update { $0.selectPreset(id) } },
@@ -199,12 +211,15 @@ private struct PlanFirstToggle: View {
 /// The chosen preset in full: name, grade, summary, any warning, and each role's model.
 private struct PresetCard: View {
     let card: PresetDetail
+    /// The setup cannot run now (it lacks its key): the catalog grade is drawn neutral, not
+    /// green beside "Needs a key".
+    var neutralGrade = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(card.name).font(.body.weight(.medium))
-                if !card.cannotRun { GradeBadge(grade: card.chipGrade) } // a setup that cannot run has no grade
+                if !card.cannotRun { GradeBadge(grade: card.chipGrade, neutral: neutralGrade) } // a setup that cannot run has no grade
             }
             Text(card.summary)
                 .font(.callout)
@@ -288,6 +303,7 @@ struct KeysPane: View {
         }
         .formStyle(.grouped)
         .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: SettingsLayout.bottomRoom).allowsHitTesting(false) }
+        .visibleScroller() // a page longer than the window shows that it scrolls
         .background(NoInitialFieldFocus())
         .onAppear { model.refreshKeys() }
     }
@@ -423,8 +439,7 @@ private struct KeyRow: View {
                             .font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                         Button("Remove", role: .destructive) { model.removeSavedAccount(other) }
-                            .controlSize(.small)
-                            .fixedSize()
+                            .fixedSize() // the same height as the row's other buttons
                         Spacer(minLength: 0)
                     }
                     .padding(.top, 4)
@@ -609,7 +624,10 @@ struct GeneralPane: View {
             }
         }
         .formStyle(.grouped)
+        // As the Setup tab: room under the last row, and the scroll indicator while the page
+        // is longer than the window (Blocked apps and the Audit log are below the fold).
         .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: SettingsLayout.bottomRoom).allowsHitTesting(false) }
+        .visibleScroller()
         .background(NoInitialFieldFocus())
         .onDisappear(perform: stopRecording)
     }

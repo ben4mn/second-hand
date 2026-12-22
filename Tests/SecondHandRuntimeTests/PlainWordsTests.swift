@@ -127,7 +127,7 @@ import Testing
 
     let paused = RunResult(.stopped, pausedError: "HTTP 429: rate_limit_error: slow down")
     #expect(paused.headline == "Stopped after an error")
-    #expect(paused.detail == ProviderProblem.rateLimited.text)
+    #expect(paused.detail == "Too many requests to the model provider (HTTP 429). Wait a minute, then try again.")
 
     let fromCommand = RunResult(.failed("HTTP 401: unauthorized"), keyCommand: "/opt/tools/my-gateway-cli token --profile work")
     #expect(fromCommand.detail == "The server refused the key from my-gateway-cli. Sign in with it again, then try again.")
@@ -139,7 +139,7 @@ import Testing
 
     var h = HUDState(task: "t")
     h.apply(.paused(.error("HTTP 503: overloaded")))
-    #expect(h.pausedErrorText == "The model provider is having trouble. Try again.")
+    #expect(h.pausedErrorText == "The model provider is overloaded (HTTP 503). Wait a minute, then try again.")
 }
 
 @Test func aRefusedKeyIsTracedToItsProvider() {

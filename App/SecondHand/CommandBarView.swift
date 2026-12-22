@@ -63,10 +63,12 @@ struct CommandBarView: View {
                         .labelStyle(.titleAndIcon)
                         .padding(.horizontal, 4)
                 }
-                .buttonStyle(.borderedProminent)
+                // Blocked by the setup: the plain grey button, never a dimmed blue one (and
+                // no Return shortcut, which would draw it as the default button; the field's
+                // Return still reaches `run`, which refuses).
+                .runButtonStyle(blocked: setupBlocksRun)
                 .controlSize(.large)
                 .disabled(!model.canRun(model.commandText))
-                .keyboardShortcut(.return, modifiers: [])
             }
 
             if let notice = model.permissionNotice {
@@ -208,6 +210,12 @@ struct CommandBarView: View {
 
     /// The transcript replaces the field while the user is speaking.
     private var liveDraft: Bool { voice.isListening && voice.isSpeaking && !voice.draft.isEmpty }
+
+    /// The setup keeps any task from running (its address, a missing key, grade F without
+    /// "Run anyway"), not just an empty field: Run looks blocked.
+    private var setupBlocksRun: Bool {
+        model.serverProblem != nil || !model.missingKeys.isEmpty || !banner.mayRun(runAnyway: model.runAnyway)
+    }
 
     /// Earlier tasks show under an empty field (not while the user talks).
     private var showsRecent: Bool {
@@ -390,5 +398,14 @@ struct VoiceOrb: View {
         .animation(.easeOut(duration: 0.12), value: level)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(speaking ? "Hearing you" : "Listening")
+    }
+}
+
+private extension View {
+    /// Run's look: the main blue button with Return, or the plain one while the setup
+    /// blocks every run.
+    @ViewBuilder
+    func runButtonStyle(blocked: Bool) -> some View {
+        if blocked { buttonStyle(.bordered) } else { buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: []) }
     }
 }

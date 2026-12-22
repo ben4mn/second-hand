@@ -202,20 +202,27 @@ struct HUDView: View {
     }
 
     private func confirmRow(_ reason: String, id: PromptID?) -> some View {
-        HStack(spacing: 8) {
-            Text(reason)
-                .font(.callout)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(reason)
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button { answerConfirmation(false, id: id) } label: { Label("Deny", systemImage: "xmark") }
+                    .buttonStyle(.bordered)
+                    .keyboardShortcut(.cancelAction)
+                    .help("Deny (Esc)")
+                Button { answerConfirmation(true, id: id) } label: { Label("Allow", systemImage: "checkmark") }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .help("Allow (Return)")
+                    .disabled(!model.allowArmed || id == nil) // half a second after the prompt appears; never right after an answer
+            }
+            // What Deny really does (the run goes on), and Stop.
+            Text(ConfirmCopy.denyCaption)
+                .font(.caption)
+                .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Spacer()
-            Button { answerConfirmation(false, id: id) } label: { Label("Deny", systemImage: "xmark") }
-                .buttonStyle(.bordered)
-                .keyboardShortcut(.cancelAction)
-                .help("Deny (Esc)")
-            Button { answerConfirmation(true, id: id) } label: { Label("Allow", systemImage: "checkmark") }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
-                .help("Allow (Return)")
-                .disabled(!model.allowArmed || id == nil) // half a second after the prompt appears; never right after an answer
         }
         .controlSize(.regular)
         .padding(8)

@@ -235,7 +235,10 @@ time, with only six runs per mode; the ratios above are the simulated figures.
   docs/agent-loop.md), so the user's own additions can join them. With `--on-confirm deny`
   such a Return is refused.
 - **Blocks** `open-app` for the same protected apps (the loop resolves the name and passes
-  the app's bundle id as the context); the loop refuses Second Hand itself the same way.
+  the app's bundle id as the context, and the ids of the bundles a helper lies inside); the
+  loop refuses Second Hand itself and its helpers the same way. Protected apps match as app
+  families, ignoring case (`isProtected`), and include Script Editor, Automator, the
+  installer, the login window and every terminal on `terminalApps` (one list for both).
 - `release` is always allowed.
 
 Streamed typing is reviewed per line: the first fragment that needs confirmation

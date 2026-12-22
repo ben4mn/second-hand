@@ -210,16 +210,31 @@ public struct LaunchableApp: Hashable, Sendable {
     /// Where it is installed.
     public var path: String?
     public var isRunning: Bool
-    /// Second Hand itself.
+    /// Second Hand itself, or a helper inside its bundle.
     public var isOwn: Bool
+    /// Why it may not be started (nil: it may).
+    public var refusal: LaunchRefusal?
+    /// The bundle ids of the app bundles it lies inside (a helper of those apps).
+    public var enclosingBundleIDs: [String]
 
-    public init(name: String, bundleID: String? = nil, path: String? = nil, isRunning: Bool = false, isOwn: Bool = false) {
+    public init(name: String, bundleID: String? = nil, path: String? = nil, isRunning: Bool = false, isOwn: Bool = false,
+                refusal: LaunchRefusal? = nil, enclosingBundleIDs: [String] = []) {
         self.name = name
         self.bundleID = bundleID
         self.path = path
         self.isRunning = isRunning
         self.isOwn = isOwn
+        self.refusal = refusal
+        self.enclosingBundleIDs = enclosingBundleIDs
     }
+}
+
+/// Why `open-app` may not start an app. A running app may always be brought to the front.
+public enum LaunchRefusal: String, Hashable, Sendable {
+    /// Not running, and not in an Applications folder (a download, a disk image).
+    case notInApplicationsFolder
+    /// Not running, and downloaded but never opened by the person.
+    case quarantined
 }
 
 /// Starts apps for `open-app` (the runtime wires the workspace).

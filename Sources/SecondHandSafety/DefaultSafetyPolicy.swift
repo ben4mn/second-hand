@@ -81,7 +81,7 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
     public static let defaultTerminalApps: [String: String] = [
         "com.apple.Terminal": "Terminal", "com.googlecode.iterm2": "iTerm2", "dev.warp.Warp-Stable": "Warp", "dev.warp.Warp": "Warp",
         "com.mitchellh.ghostty": "Ghostty", "net.kovidgoyal.kitty": "kitty", "org.alacritty": "Alacritty", "io.alacritty": "Alacritty",
-        "com.github.wez.wezterm": "WezTerm",
+        "com.github.wez.wezterm": "WezTerm", "co.zeit.hyper": "Hyper", "org.tabby": "Tabby",
     ]
 
     /// True if `bundleID` is a messaging, mail or terminal app (or of one's family): there
@@ -139,13 +139,21 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
         review(command, context: context, focus: nil)
     }
 
-    public static let defaultBlockedBundleIDs: Set<String> = [
+    /// Password managers, Keychain Access, script and automation tools, the installer, the
+    /// login window, and every terminal (`defaultTerminalApps`: one list, so the two cannot
+    /// drift). Matched as app families, ignoring case (`isProtected`).
+    public static let defaultBlockedBundleIDs: Set<String> = Set([
         "com.apple.keychainaccess", "com.apple.Passwords",
         "com.1password.1password", "com.agilebits.onepassword7", "com.agilebits.onepassword-osx", "com.agilebits.onepassword4",
         "com.bitwarden.desktop", "com.dashlane.dashlanephonefinal", "com.dashlane.Dashlane", "com.lastpass.LastPass",
-        "com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "dev.warp.Warp", "com.mitchellh.ghostty",
-        "net.kovidgoyal.kitty", "com.github.wez.wezterm",
-    ]
+        "com.apple.ScriptEditor2", "com.apple.Automator", "com.apple.installer", "com.apple.loginwindow",
+    ]).union(defaultTerminalApps.keys)
+
+    /// True if `bundleID` is a protected app or of one's family (ignoring case): one of
+    /// `blockedBundleIDs`, or a terminal (`terminalApps`).
+    public func isProtected(_ bundleID: String) -> Bool {
+        blockedBundleIDs.contains { AppFamily.covers($0, bundleID) } || terminalApps.keys.contains { AppFamily.covers($0, bundleID) }
+    }
 
     public static let defaultProtectedSettingsWords = [
         "Privacy", "Security", "Accessibility", "Screen Recording", "Screen & System Audio Recording", "Input Monitoring",
@@ -156,7 +164,7 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
         let cmd = command.command
         if case .openApp = cmd {
             // The context names the app to open (the loop resolves the name first).
-            if let bundle = context.frontmostBundleID, blockedBundleIDs.contains(bundle) {
+            if let bundle = context.frontmostBundleID, isProtected(bundle) {
                 return .block(reason: "\(bundle) is protected; Second Hand does not operate it")
             }
             return .allow
@@ -165,7 +173,7 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
         if case .release = cmd { return .allow }
 
         if let bundle = context.frontmostBundleID {
-            if blockedBundleIDs.contains(bundle) {
+            if isProtected(bundle) {
                 return .block(reason: "\(bundle) is protected; Second Hand does not operate it")
             }
             if settingsBundleIDs.contains(bundle), let title = context.targetAXTitle,

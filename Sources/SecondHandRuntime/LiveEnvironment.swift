@@ -271,7 +271,10 @@ public struct LiveContext: ActionContextProvider, TargetIdentifying, AppLauncher
     }
 
     public func apps(named name: String) async -> [LaunchableApp] {
-        apps.apps(named: name).map { LaunchableApp(name: $0.name, bundleID: $0.bundleID, path: $0.url.path, isRunning: $0.isRunning, isOwn: $0.isOwn) }
+        apps.apps(named: name).map {
+            LaunchableApp(name: $0.name, bundleID: $0.bundleID, path: $0.url.path, isRunning: $0.isRunning, isOwn: $0.isOwn,
+                          refusal: $0.refusal.flatMap { LaunchRefusal(rawValue: $0.rawValue) }, enclosingBundleIDs: $0.enclosingBundleIDs)
+        }
     }
 
     public func open(_ app: LaunchableApp) async -> Bool {
@@ -285,7 +288,8 @@ public struct LiveContext: ActionContextProvider, TargetIdentifying, AppLauncher
 
     private func installed(_ app: LaunchableApp) -> InstalledApp? {
         guard let path = app.path else { return nil }
-        return InstalledApp(name: app.name, bundleID: app.bundleID, url: URL(fileURLWithPath: path), isRunning: app.isRunning, isOwn: app.isOwn)
+        return InstalledApp(name: app.name, bundleID: app.bundleID, url: URL(fileURLWithPath: path), isRunning: app.isRunning, isOwn: app.isOwn,
+                            enclosingBundleIDs: app.enclosingBundleIDs)
     }
 
     public func context(at screenPoint: CGPoint?) async -> ActionContext { await context.context(at: screenPoint) }

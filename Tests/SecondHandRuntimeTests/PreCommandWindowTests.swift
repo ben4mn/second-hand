@@ -1534,6 +1534,7 @@ private final class FakeWorkspace: AppLauncher, @unchecked Sendable {
     private var installed: [LaunchableApp]
     private var frontID: String?
     private var opens: [String] = []
+    private var paths: [String] = []
     private var delays: [String: Int?] = [:]
     /// Called when an app comes to the front (a test moves the keyboard focus there).
     var cameToFront: (@Sendable (LaunchableApp) -> Void)?
@@ -1546,11 +1547,12 @@ private final class FakeWorkspace: AppLauncher, @unchecked Sendable {
 
     func comesToFront(_ bundleID: String, afterMs ms: Int?) { lock.withLock { delays[bundleID] = ms } }
     var opened: [String] { lock.withLock { opens } }
+    var openedPaths: [String] { lock.withLock { paths } }
 
     func apps(named name: String) async -> [LaunchableApp] {
         lock.withLock {
             installed.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame || $0.bundleID?.caseInsensitiveCompare(name) == .orderedSame }
-                .sorted { $0.isRunning && !$1.isRunning }
+                .sorted { ($0.refusal == nil && $1.refusal != nil) || ($0.isRunning && !$1.isRunning) }
         }
     }
 
@@ -1558,6 +1560,7 @@ private final class FakeWorkspace: AppLauncher, @unchecked Sendable {
         guard let id = app.bundleID else { return false }
         let delay: Int? = lock.withLock {
             opens.append(id)
+            paths.append(app.path ?? "")
             return delays[id] ?? (app.isRunning ? 80 : 600)
         }
         if let delay {
@@ -1882,4 +1885,89 @@ func threeLinesInABrowserTakeThreeTurns() async throws {
     #expect(await rig.loop.run(task: "write three lines") == .done(summary: "written", verified: true))
     #expect(desktop.typed(in: "Chrome") == "onetwothree")
     #expect(await rig.actor.sent.count == 3)
+}
+
+
+// MARK: - Review 6
+
+@Test(.timeLimit(.minutes(1)))
+func openAppSaysWhenOnlyRefusedCopiesMatch() async throws {
+    let downloaded = LaunchableApp(name: "Tool", bundleID: "com.example.tool", path: "/Users/person/Downloads/Tool.app", refusal: .notInApplicationsFolder)
+    let quarantined = LaunchableApp(name: "Fresh", bundleID: "com.example.fresh", path: "/Applications/Fresh.app", refusal: .quarantined)
+    let clock = VirtualClock()
+    let workspace = FakeWorkspace(clock: clock, installed: [downloaded, quarantined])
+    let rig = WindowRig(turns: [VM.turn(["open-app \"Tool\""]), VM.turn(["open-app \"Fresh\""]), VM.turn(["done \"ok\""])], clock: clock,
+                        policy: AllowAllPolicy(), launcher: workspace)
+    #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
+    #expect(workspace.opened.isEmpty)
+    let sent = await rig.actor.sent
+    try #require(sent.count == 3)
+    #expect(sent[1].receipts.first?.outcome == .failed(reason: "Tool is not in an Applications folder, so it was not opened."))
+    #expect(sent[2].receipts.first?.outcome == .failed(reason: "Fresh was downloaded and has not been opened by the person yet, so it was not opened."))
+}
+
+@Test(.timeLimit(.minutes(1)))
+func ofTwoCopiesOpenAppStartsTheAllowedOne() async throws {
+    let downloaded = LaunchableApp(name: "Tool", bundleID: "com.example.tool", path: "/Users/person/Downloads/Tool.app", refusal: .notInApplicationsFolder)
+    let installed = LaunchableApp(name: "Tool", bundleID: "com.example.tool", path: "/Applications/Tool.app")
+    let clock = VirtualClock()
+    let workspace = FakeWorkspace(clock: clock, installed: [downloaded, installed])
+    let rig = WindowRig(turns: [VM.turn(["open-app \"Tool\""]), VM.turn(["done \"ok\""])], clock: clock, policy: AllowAllPolicy(), launcher: workspace)
+    #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
+    #expect(workspace.openedPaths == ["/Applications/Tool.app"])
+}
+
+/// A helper inside a protected app's bundle is protected too.
+@Test(.timeLimit(.minutes(1)))
+func openAppRefusesAHelperOfAProtectedApp() async throws {
+    let helper = LaunchableApp(name: "Vault Helper", bundleID: "com.example.vault-helper",
+                               path: "/Applications/1Password.app/Contents/Library/LoginItems/Vault Helper.app",
+                               enclosingBundleIDs: ["com.1password.1password"])
+    let clock = VirtualClock()
+    let workspace = FakeWorkspace(clock: clock, installed: [helper])
+    let rig = WindowRig(turns: [VM.turn(["open-app \"Vault Helper\""]), VM.turn(["done \"ok\""])], clock: clock,
+                        policy: DefaultSafetyPolicy(), launcher: workspace)
+    #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
+    #expect(workspace.opened.isEmpty)
+    #expect(await rig.actor.sent[1].receipts.first?.outcome == .blocked(reason: "com.1password.1password is protected; Second Hand does not operate it"))
+}
+
+/// Item 3: the prompt rules together, with the minimum visible time at its real 500 ms: an
+/// answer too soon after the prompt appeared, an answer bound to its prompt's id, the 400 ms
+/// hold, and the double-click whose second click re-plans.
+@Test(.timeLimit(.minutes(1)))
+func thePromptRulesTogetherAtTheirRealTimes() async throws {
+    let rig = WindowRig(turns: [VM.turn(["confirm \"Send to Pat?\"", "confirm \"Also delete the draft folder?\"", "key b"]),
+                                VM.turn(["confirm \"Also delete the draft folder?\"", "key b", "done \"ok\""])],
+                        policy: AllowAllPolicy()) { $0.promptMinVisibleMs = 500 }
+    async let outcome = rig.loop.run(task: "send it")
+    #expect(await rig.waitFor(isConfirmation))
+    let first = try #require(await rig.loop.pendingPromptID)
+    await rig.sleep(150)
+    rig.clickAllow()
+    #expect(await rig.loop.confirmPending(true, source: .userInterface) == .tooSoon, "150 ms after the prompt appeared")
+    await rig.sleep(650)
+    rig.clickAllow()
+    #expect(await rig.loop.confirmPending(true, source: .userInterface) == .accepted, "the early press does not count")
+    let answeredAt = rig.clock.now()
+    await rig.sleep(150)
+    rig.clickAllow() // the second click of a double-click, in the first answer's window
+    #expect(await rig.waitFor(isConfirmation), "the re-planned turn asks again")
+    #expect(await rig.loop.confirm(id: first, approved: true, source: .userInterface) == .notPending, "an answer is bound to its prompt")
+    let shownAt = rig.clock.now()
+    #expect(ms(answeredAt, shownAt.nanoseconds) >= 400, "the hold before a new prompt")
+    await rig.sleep(100)
+    rig.clickAllow()
+    #expect(await rig.loop.confirmPending(true, source: .userInterface) == .tooSoon, "the new prompt appeared 100 ms ago")
+    await rig.sleep(700)
+    rig.clickAllow()
+    let approvedAt = rig.clock.now()
+    #expect(await rig.loop.confirmPending(true, source: .userInterface) == .accepted)
+    #expect(await outcome == .done(summary: "ok", verified: true))
+    #expect(rig.agentKeyDowns == [11], "key b ran once, in the new turn")
+    let b = try #require(rig.sink.events.first { $0.type == .keyDown && $0.isTagged })
+    #expect(ms(approvedAt, b.time) >= 400, "the hold after the answer")
+    let sent = await rig.actor.sent
+    try #require(sent.count == 2)
+    #expect(notes(sent[1]).contains { $0.hasPrefix("The user clicked, typed or scrolled after answering") })
 }

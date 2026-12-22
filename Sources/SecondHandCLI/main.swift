@@ -131,6 +131,16 @@ case .transcribe(let args):
     }
     dispatchMain()
 
+case .elements(let args):
+    // One snapshot of the front window, read only (Accessibility); nothing is sent anywhere.
+    Task {
+        let code = await runner().elements(args, source: CLIRunner.readOnlyElementSource())
+        exit(code)
+    }
+    // The main run loop, as for `run`: the workspace's frontmost app refreshes only when it turns.
+    RunLoop.main.add(Port(), forMode: .default)
+    RunLoop.main.run()
+
 case .run(let args):
     let r = runner()
     let stopper = SignalStopper()

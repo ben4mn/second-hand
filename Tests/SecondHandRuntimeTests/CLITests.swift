@@ -65,6 +65,8 @@ import Testing
     #expect(try !settings("never").verifyDone)
     #expect(throws: CLIUsageError.self) { try CLIParser.parse(["run", "x", "--setup", "s", "--verify-done", "sometimes"]) }
     #expect(CLIParser.usage.contains("--verify-done always|unseen|never"))
+    #expect(CLIParser.usage.contains("By default done is taken at once"), "the help names the default, never")
+    #expect(!CLIParser.usage.contains("The watcher checks every done"), "not the old default")
 }
 
 @Test func autoDenyConfirmsOverridesATerminal() throws {
@@ -158,6 +160,10 @@ func cliRunDoneExitsZeroAndWritesLatency() async throws {
     #expect(startup <= first && first <= total)
     let summary = try #require(json?["summary"] as? [String: Any])
     #expect(summary["frameToFirstCommand"] != nil && summary["taskTotal"] != nil, "old fields stay, new stages are added")
+    let samples = try #require(json?["samples"] as? [[String: Any]])
+    let turns = samples.filter { $0["stage"] as? String == "turnTotal" }
+    #expect(!turns.isEmpty && turns.allSatisfy { $0["requestsSent"] as? Int == 1 }, "each turn's record: copies of its request sent")
+    #expect(samples.filter { $0["stage"] as? String != "turnTotal" }.allSatisfy { $0["requestsSent"] == nil })
 }
 
 @Test(.timeLimit(.minutes(3)))

@@ -644,7 +644,8 @@ type SecondHandBench uses) and keeps the command and turn of every sample;
 `exportJSON(metadata:)` writes the summaries plus samples, and (report `version` 2, so
 a strict older decoder fails cleanly on the new stage names) a `task` object with `startupMs`, `planMs`, `firstActionMs`, `doneCheckMs`,
 `teardownMs` and `totalMs`: each the sum of that stage's samples, absent when none was
-recorded. Version 1 reports still decode, with `task` nil. `secondhand run
+recorded. Version 1 reports still decode, with `task` nil. Each turn's `turnTotal` sample
+also has `requestsSent` (copies of the actor request sent, as in the timing log). `secondhand run
 --latency-json` writes this report plus `usage`, `prompts` and `turns`. Frame → first command
 (the readiness headline) is recorded directly as `frameToFirstCommand`; it equals
 `captureToEncoded + encode→send + sendToFirstToken + firstTokenToFirstCommand`.
@@ -672,6 +673,7 @@ empty reply, a retryable error) has a line for each try.
 | `commands` | commands in the reply (a streamed `type` once, `frame` not at all) |
 | `end` | one word (`TurnEnd`): `continued`, `done`, `question`, `heldBack`, `stale`, `blocked`, `declined`, `replan`, `interrupted`, `stopped`, `stalled`, `failed`, `paused`, `empty`, `noCommand` |
 | `pictureLongSide` | the long side of the picture sent, in pixels |
+| `requestsSent` | copies of the actor request sent for the turn, 1 to 3 (`TokenUsage.requestsSent`, docs/brain.md "Hedged requests"); absent when the model's turn did not end |
 
 Numbers and those words only: never the task, a command, a receipt or any text from a
 model.

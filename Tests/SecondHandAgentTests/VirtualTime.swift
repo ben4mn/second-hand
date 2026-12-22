@@ -194,19 +194,20 @@ actor VirtualModel: ModelSession {
         for s in steps {
             if s.afterMs > 0 { do { try await clock.sleep(ms: s.afterMs) } catch { return } }
             guard active, !Task.isCancelled else { return }
-            if case .turnFinished(_, let r) = s.event { finish(r); return }
+            if case .turnFinished(let u, let r) = s.event { finish(r, requestsSent: u.requestsSent); return }
             if case .actionText(let t) = s.event { out += t.count }
             continuation.yield(s.event)
         }
         finish(.completed, outputTokens: out / 4)
     }
 
-    private func finish(_ reason: StopReason, outputTokens: Int = 0) {
+    /// `requestsSent`: the copies a scripted `.turnFinished` says went out (hedged requests).
+    private func finish(_ reason: StopReason, outputTokens: Int = 0, requestsSent: Int = 1) {
         guard active else { return }
         active = false
         finishedAt.append(clock.now())
         finishReasons.append(reason)
-        continuation.yield(.turnFinished(TokenUsage(inputTokens: 100, outputTokens: outputTokens), reason))
+        continuation.yield(.turnFinished(TokenUsage(inputTokens: 100, outputTokens: outputTokens, requestsSent: requestsSent), reason))
     }
 
     func interrupt() async {

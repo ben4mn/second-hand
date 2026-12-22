@@ -482,13 +482,14 @@ secondhand permissions
   waits for it (`AgentSettings.planFirst`). Without it the actor starts at once; recovery
   planning after failed turns runs either way. The app's "Plan before acting" is the same.
 - `--verify-done always|unseen|never`: when the watcher checks a `done` against the
-  screen. `always` (the default) checks every one; `unseen` skips the check when the turn
-  that wrote `done` ran no input and the screen did not change; `never` takes `done` as
-  given.
+  screen. `never` (the default, `AgentSettings.verifyDone` off) takes `done` as given, with
+  no watcher call; `always` checks every one; `unseen` skips the check when the turn that
+  wrote `done` ran no input and the screen did not change.
 - `--latency-json` writes the agent's latency report (report `version` 2: every
   `LatencyStage`, with `frameToFirstCommand`, and a `task` block with `startupMs`,
   `planMs`, `firstActionMs`, `doneCheckMs`, `teardownMs` and `totalMs`, each absent when
-  not recorded; see docs/agent-loop.md) plus `usage` (tokens per role: calls, input,
+  not recorded; see docs/agent-loop.md; each turn's `turnTotal` sample has `requestsSent`,
+  the copies of the actor request sent) plus `usage` (tokens per role: calls, input,
   output, cache read and write, model), `prompts` (each confirmation or question and its
   answer) and `turns`.
 - `--setup` takes a preset id or name, or a JSON file holding a `ModelSetup`

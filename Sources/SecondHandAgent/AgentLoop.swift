@@ -1225,7 +1225,8 @@ public actor AgentLoop {
                           settleMs: m.settleNanoseconds.map(TurnTiming.milliseconds),
                           sendToFirstTokenMs: ms(m.sentAt, m.firstTokenAt),
                           firstTokenToFirstCommandMs: m.firstCommandAt.flatMap { ms(m.firstTokenAt ?? $0, $0) },
-                          turnTotalMs: ms(start, end) ?? 0, commands: m.commands, end: Self.endWord(r), pictureLongSide: m.pictureLongSide)
+                          turnTotalMs: ms(start, end) ?? 0, commands: m.commands, end: Self.endWord(r), pictureLongSide: m.pictureLongSide,
+                          requestsSent: m.requestsSent)
     }
 
     /// How a turn ended, in the timing log's one word.
@@ -1396,6 +1397,7 @@ public actor AgentLoop {
                 state.error = e
             case .finished(let u, let reason, let parseIssues):
                 usage = u
+                marks.requestsSent = u.requestsSent
                 state.stopReason = reason
                 issues = parseIssues
             }
@@ -1469,7 +1471,7 @@ public actor AgentLoop {
                                                    !state.settledAfterLastInput || state.abort?.isUnseen == true {
             await settleAfterTurn(state, turn: number)
         }
-        await record(.turnTotal, from: turnStart, to: clock.now(), turn: number)
+        await record(.turnTotal, from: turnStart, to: clock.now(), turn: number, requestsSent: marks.requestsSent)
         return result
     }
 
@@ -3486,8 +3488,9 @@ public actor AgentLoop {
         updateContinuation.yield(.receipt(r))
     }
 
-    private func record(_ stage: LatencyStage, from: MonotonicInstant, to: MonotonicInstant, seq: Int? = nil, turn: Int?) async {
-        latency.record(LatencySample(stage: stage, from: from, to: to, seq: seq, turn: turn))
+    private func record(_ stage: LatencyStage, from: MonotonicInstant, to: MonotonicInstant, seq: Int? = nil, turn: Int?,
+                        requestsSent: Int? = nil) async {
+        latency.record(LatencySample(stage: stage, from: from, to: to, seq: seq, turn: turn, requestsSent: requestsSent))
     }
 
     private func audit(_ c: ParsedCommand, verdict: SafetyVerdict?, context: ActionContext?, receipt: Receipt?) async {
@@ -3727,4 +3730,6 @@ private struct TurnMarks {
     /// Commands in the reply (the pieces of a streamed `type` count once; `frame` not at all).
     var commands = 0
     var pictureLongSide: Int?
+    /// Copies of the request sent (`TokenUsage.requestsSent`), once the model's turn ended.
+    var requestsSent: Int?
 }

@@ -138,7 +138,9 @@ struct SetupPane: View {
                 Label("Check this setup", systemImage: "stopwatch")
             }
         }
-        .disabled(model.check == .running || !model.missingKeys.isEmpty || model.serverProblem != nil || model.keyCommandDraft == .unsaved)
+        // Off until the setup can run and has its key (a failed command: until a Test passes
+        // or the command changes).
+        .disabled(model.check == .running || !model.missingKeys.isEmpty || model.serverProblem != nil || !model.banner.allowsCheck)
         .help("Sends 10 drawn test screens to the actor model and times its clicks. Uses your API key; never touches your screen.")
         .fixedSize()
     }
@@ -340,6 +342,8 @@ private struct KeyRow: View {
                     NoticeLabel(text: "In Keychain", symbol: "checkmark.seal.fill", tint: .success)
                 case .environment:
                     NoticeLabel(text: "From \(provider.environmentVariable)", symbol: "terminal", tint: .secondary)
+                case .none where model.keySaveProblem(for: provider) != nil:
+                    EmptyView() // no key can be saved here: one neutral line below says why
                 case .none:
                     NoticeLabel(text: needed ? "Needed, not set" : "Not set", symbol: needed ? "exclamationmark.circle.fill" : "circle.dashed",
                                 tint: needed ? .failure : .secondary)
@@ -362,6 +366,9 @@ private struct KeyRow: View {
                 Text("Set a valid server address on the Setup tab first.").font(.caption).foregroundStyle(.secondary)
             } else if let server, !server.mayCarryKey {
                 NoticeLabel(text: ServerKeyText.httpRefusal, symbol: "exclamationmark.triangle.fill", tint: .attention)
+            } else if let problem = model.keySaveProblem(for: provider) {
+                // One neutral state with the reason: no "Needed, not set", no field to paste into.
+                NoticeLabel(text: problem, symbol: "info.circle", tint: .secondary)
             } else {
             if let server {
                 Text(ServerKeyText.keyFor(server)).font(.caption).foregroundStyle(.secondary)
@@ -391,9 +398,7 @@ private struct KeyRow: View {
                 }
                 .frame(width: 18)
             }
-            if let problem = model.keySaveProblem(for: provider) {
-                NoticeLabel(text: problem, symbol: "xmark.octagon.fill", tint: .failure)
-            } else if let server, !stored, let note = CompatibleKeyField.noKeyNote(server) {
+            if let server, !stored, let note = ServerKeyText.keyNote(server, captionSaysNoKey: false) {
                 Text(note).font(.caption).foregroundStyle(.secondary)
             }
             }

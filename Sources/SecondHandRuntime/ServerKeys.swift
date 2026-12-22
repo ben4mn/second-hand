@@ -193,6 +193,26 @@ public enum ServerKeyText {
     public static let thisMacNoKey = "A server on this Mac needs no key."
     /// The key field's label.
     public static func keyFor(_ b: ServerBinding) -> String { "Key for \(b.displayHost)" }
+
+    /// The key source's label, saying when a key is optional: "Key (optional)" on this
+    /// Mac, "Key for gpu-box.local:8443 (optional)" on the local network.
+    public static func keyLabel(_ b: ServerBinding) -> String {
+        switch ServerKeyUse(b) {
+        case .notNeeded: "Key (optional)"
+        case .optional: "\(keyFor(b)) (optional)"
+        case .required, .notOverHTTP: keyFor(b)
+        }
+    }
+
+    /// The line under the key field of a server without a key, nil for none. On this Mac
+    /// it is not said when the address caption says it already (`addressCaption`).
+    public static func keyNote(_ b: ServerBinding, captionSaysNoKey: Bool) -> String? {
+        switch ServerKeyUse(b) {
+        case .notNeeded: captionSaysNoKey ? nil : thisMacNoKey
+        case .optional: optionalNoKey
+        case .required, .notOverHTTP: nil
+        }
+    }
     /// The API Keys tab's footer: true for both kinds of key, and for every server.
     public static func keysFooter(commandActive: Bool) -> String {
         "Saved keys are stored only in your macOS Keychain. Each is sent only to its provider; an OpenAI-compatible key only to the server it was saved for."

@@ -81,7 +81,8 @@ public struct SetupSnapshot: Hashable, Sendable {
             banner.markCannotRun("The setup \"\(unknown)\" is not in the model catalog. Choose a setup.")
             detail = nil // never another setup's card in its place
         } else if let reason = serverProblem {
-            banner.markCannotRun(reason)
+            // The address field says the reason in full, right above the card.
+            banner.markCannotRun(reason, shown: ReadinessBanner.fixAddressLine)
             detail?.cannotRun = true
         }
         // A summary that says nothing leaves the network is not true for a server elsewhere.

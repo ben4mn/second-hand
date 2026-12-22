@@ -60,6 +60,18 @@ public struct ReadinessBanner: Hashable, Sendable {
         needsKey = line
     }
 
+    /// The card follows the saved key source: a command typed and not saved, an empty
+    /// command, a saved command whose latest test failed, or a key that is missing, each
+    /// reads "Needs a key" with its own line (`KeyNeed`).
+    public mutating func applyKeyState(missingKeys: [ProviderKind], draft: KeyCommandDraft, commandFailed: Bool, server: ServerBinding?) {
+        if let line = KeyNeed.line(missingKeys: missingKeys, draft: draft, commandFailed: commandFailed, server: server) {
+            markNeedsKey(line)
+        }
+    }
+
+    /// "Check this setup" can run: the setup can run and has its key.
+    public var allowsCheck: Bool { cannotRun == nil && needsKey == nil }
+
     /// The Readiness row's headline: "Cannot run", "Needs a key", "Not tested yet." or the grade's.
     public var headline: String {
         if cannotRun != nil { return title }
@@ -79,13 +91,18 @@ public struct ReadinessBanner: Hashable, Sendable {
     public static let cannotCheckLine = "Change the address to check this setup."
 
     /// The setup cannot run: no grade, no "Ready", no grader notes; the reason instead.
-    public mutating func markCannotRun(_ reason: String) {
+    /// `shown`: the card's line when the reason is said elsewhere on the screen (the
+    /// address field says it in full: the card says "Fix the address above.").
+    public mutating func markCannotRun(_ reason: String, shown: String? = nil) {
         cannotRun = reason
         title = "Cannot run"
-        basis = reason
+        basis = shown ?? reason
         messages = []
         allNotes = []
     }
+
+    /// The card's line when the address field above it says why the setup cannot run.
+    public static let fixAddressLine = "Fix the address above."
 
     /// Nothing measured or tested stands behind the grade: its C is a cap, not a result.
     /// The chip shows a dash and the headline says so ("Not tested yet"). A setup that
@@ -426,6 +443,32 @@ public enum KeyStatus {
     }
 }
 
+/// The line under "Needs a key", by what is wrong with the key source.
+public enum KeyNeed {
+    public static let commandFailed = "The key command failed. Change it and press Test command."
+    /// The command's own notice says "Press Save" (`KeyCommandText.unsavedNotice`).
+    public static let commandUnsaved = "The key command is not saved yet."
+    public static let commandEmpty = "Enter the command that prints the key, then press Save."
+
+    /// Nil when the key is in place.
+    public static func line(missingKeys: [ProviderKind], draft: KeyCommandDraft, commandFailed failed: Bool, server: ServerBinding?) -> String? {
+        switch draft {
+        case .unsaved: return commandUnsaved
+        case .empty: return commandEmpty
+        case .none: break
+        }
+        if failed { return commandFailed }
+        return missingKeys.first.map { KeyName.addToCheck($0, server: server) }
+    }
+}
+
+/// The key command editor's own words.
+public enum KeyCommandText {
+    public static let caption = "Second Hand runs this command on your Mac and uses what it prints as the key."
+    /// Under the field while its text is not saved: the one line that says to press Save.
+    public static let unsavedNotice = "Not saved yet. Press Save to use this command."
+}
+
 /// The key command field's text as against the saved command, for the buttons and lines
 /// elsewhere that depend on it.
 public enum KeyCommandDraft: Hashable, Sendable {
@@ -467,7 +510,10 @@ public enum OnboardingCopy {
     /// cannot run, the key command field is empty or holds text that is not saved, or the
     /// saved command failed its test. The key command's own notice says "Press Save to use
     /// this command" already: this line does not repeat it.
-    public static func continueHold(serverProblem: String?, draft: KeyCommandDraft, commandFailed: Bool = false) -> String? {
+    /// `missingKey`: the setup needs a key and none is saved ("Saved key" chosen);
+    /// `commandOffered`: "Key from a command" is there to choose instead.
+    public static func continueHold(serverProblem: String?, draft: KeyCommandDraft, commandFailed: Bool = false,
+                                    missingKey: Bool = false, commandOffered: Bool = false) -> String? {
         if let p = serverProblem {
             return p == ServerKeyText.httpBlocked ? "Change the address to https, or choose another setup." : "Change the address, or choose another setup."
         }
@@ -476,16 +522,34 @@ public enum OnboardingCopy {
         case .unsaved: return "Save the command to continue."
         case .none: break
         }
-        return commandFailed ? commandFailedHold : nil
+        if commandFailed { return commandFailedHold }
+        if missingKey { return commandOffered ? "Paste the key and press Save, or choose Key from a command." : "Paste the key and press Save." }
+        return nil
     }
 
     /// Step 3 after the saved key command failed its test.
     public static let commandFailedHold = "The command did not print a key. Change it and press Test command, or choose Saved key."
 
-    /// Step 4's first line: what the test does, or, when the setup cannot run, that it cannot.
-    public static func testIntro(actorName: String, cannotRun: Bool) -> String {
-        cannotRun ? "The short test opens TextEdit and types \u{201C}hello\u{201D}. It needs a setup that can run."
-            : "Run a short test. Second Hand will open TextEdit and type \u{201C}hello\u{201D} using \(actorName). Move your mouse or press a key at any time to take over; press Esc twice to stop."
+    /// Step 4's first line: what the test does, or, when the setup cannot run or lacks its
+    /// key, what it needs first.
+    public static func testIntro(actorName: String, cannotRun: Bool, needsKey: Bool = false) -> String {
+        if cannotRun { return "The short test opens TextEdit and types \u{201C}hello\u{201D}. It needs a setup that can run." }
+        if needsKey { return "The short test opens TextEdit and types \u{201C}hello\u{201D}. It needs the key first." }
+        return "Run a short test. Second Hand will open TextEdit and type \u{201C}hello\u{201D} using \(actorName). Move your mouse or press a key at any time to take over; press Esc twice to stop."
+    }
+
+    /// Step 4's main button when the key is missing: back to step 3.
+    public static let addKeyTitle = "Add the key"
+
+    /// The task the test runs.
+    public static let testTask = "open TextEdit and type hello"
+    /// Under "Check this setup" and under "Run the test", so the two do not sound alike.
+    public static let checkCaption = "Checks that the model answers. Does not touch your screen."
+    public static let testCaption = "Opens TextEdit and types hello."
+
+    /// The test's newest run finished: "Done" becomes the main button.
+    public static func testPassed(_ recent: RecentRuns) -> Bool {
+        recent.latest(limit: RecentRuns.capacity).first { $0.task == testTask }?.outcome == .done
     }
 
     /// Step 4's main button when the setup cannot run: back to step 3.

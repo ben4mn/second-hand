@@ -239,7 +239,12 @@ each tab scrolls.
   not a letter, and reads "Not tested yet. Check this setup to see its speed and
   accuracy." in plain text, not as a warning. A setup whose key is missing reads "Needs a
   key", the menu's words, with which key under it ("Add the key for gateway.example.com
-  to check this setup."): an OpenAI-compatible key is named by its server everywhere. One
+  to check this setup."): an OpenAI-compatible key is named by its server everywhere.
+  The card follows the saved key source: a command typed and not saved, an empty command,
+  or a saved command whose latest test failed ("The key command failed. Change it and
+  press Test command.") also read "Needs a key", and "Check this setup" stays off until
+  the key is in place. A setup that cannot run because of its address says "Cannot run"
+  and "Fix the address above."; the address field says why in full. One
   grade per setup: the card, Readiness, the command bar and both setup lists all grade a
   preset as Settings would once it is chosen (`AppSettings.readiness(of:)`: its own
   address, its measured check). An address that needs a key but whose host cannot hold

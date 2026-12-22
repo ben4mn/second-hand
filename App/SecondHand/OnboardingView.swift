@@ -20,7 +20,7 @@ struct OnboardingView: View {
     /// Step 2's choice: a click selects, Continue applies (`SetupChoice`).
     @State private var choice: SetupChoice
 
-    static let testTask = "open TextEdit and type hello"
+    static let testTask = OnboardingCopy.testTask
     static let titles = ["Permissions", "Pick a setup", "Add your key", "Try it"]
     /// The window's content size. The header and the buttons stay put; only the step
     /// between them scrolls, so any number of presets fits.
@@ -116,24 +116,22 @@ struct OnboardingView: View {
                     Button("Skip setup") { finish() }
                         .buttonStyle(.borderless)
                         .accessibilityLabel("Skip setup")
+                    // Step 3 waits for an address that can run and a key (or none needed).
+                    let held = step == 2 && continueHold != nil
                     Button("Continue") {
                         if step == 1 { applyChoice() } // the setup changes here, not on a click
                         step += 1
                     }
                     .accessibilityLabel("Continue")
-                        .buttonStyle(.borderedProminent)
-                        .keyboardShortcut(.defaultAction)
-                        // Step 3 waits for an address that can run and a saved command (or none).
-                        .disabled(step == 2 && continueHold != nil)
-                        .help(step == 2 ? continueHold ?? "" : "")
-                } else if model.serverProblem != nil {
-                    // The setup cannot run: finishing stays possible, but it is not the main way on.
-                    Button("Done") { finish() }
-                        .accessibilityLabel("Done")
+                    // Off, it looks off: the plain grey button, not a dimmed blue one.
+                    .mainAction(!held)
+                    .disabled(held)
+                    .help(step == 2 ? continueHold ?? "" : "")
                 } else {
+                    // The main button only once the test passed: until then "Run the test" (or
+                    // the way to fix the setup) is, and finishing without it stays possible.
                     Button("Done") { finish() }
-                        .buttonStyle(.borderedProminent)
-                        .keyboardShortcut(.defaultAction)
+                        .mainAction(OnboardingCopy.testPassed(model.recent))
                         .accessibilityLabel("Done")
                 }
             }
@@ -246,8 +244,9 @@ struct OnboardingView: View {
                 // Not under a server that cannot run (the address field says why).
                 NoticeLabel(text: "This setup needs no API key.", symbol: "checkmark.circle.fill", tint: .success, font: .callout)
             }
-            if let hold = continueHold {
-                // Why Continue is off, as the way on.
+            if let hold = continueHold, model.keyCommandDraft != .unsaved {
+                // Why Continue is off, as the way on (an unsaved command's own notice says
+                // "Press Save" right above: the button's help carries it then).
                 Text(hold).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -302,7 +301,9 @@ struct OnboardingView: View {
 
     /// Why step 3's Continue is off, said as how to go on (`OnboardingCopy.continueHold`).
     private var continueHold: String? {
-        OnboardingCopy.continueHold(serverProblem: model.serverProblem, draft: model.keyCommandDraft, commandFailed: model.keyCommandFailed)
+        OnboardingCopy.continueHold(serverProblem: model.serverProblem, draft: model.keyCommandDraft, commandFailed: model.keyCommandFailed,
+                                    missingKey: model.keysLoaded && !model.missingKeys.isEmpty,
+                                    commandOffered: model.missingKeys.first == .openAICompatible && model.server?.binding != nil)
     }
 
     private func save(_ p: ProviderKind) {
@@ -312,9 +313,12 @@ struct OnboardingView: View {
         }
     }
 
+    /// The key is missing (by the names-only list): the test cannot run until it is added.
+    private var needsKey: Bool { model.serverProblem == nil && model.keysLoaded && !model.missingKeys.isEmpty }
+
     private var testStep: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(OnboardingCopy.testIntro(actorName: model.actorName, cannotRun: model.serverProblem != nil))
+            Text(OnboardingCopy.testIntro(actorName: model.actorName, cannotRun: model.serverProblem != nil, needsKey: needsKey))
                 .fixedSize(horizontal: false, vertical: true)
             if let line = OnboardingCopy.cannotRunLine(serverProblem: model.serverProblem) {
                 // Said plainly, with the reason and where to fix it.
@@ -324,41 +328,54 @@ struct OnboardingView: View {
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
                     .keyboardShortcut(.defaultAction)
-            } else if model.banner.notTested, let line = OnboardingCopy.notTestedLine(missingKeys: model.missingKeys, server: model.keyServer?.binding) {
-                // The check cannot run without the key either: say what comes first, once.
+            } else if needsKey {
+                // "Needs a key", the menu's words, with which key; the way on is back to step 3.
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    GradeBadge(grade: nil)
-                    Text(line).font(.callout).fixedSize(horizontal: false, vertical: true)
+                    Image(systemName: "key.fill").foregroundStyle(Color.attention)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(ReadinessBanner.needsKeyTitle).font(.callout.weight(.semibold))
+                        if let line = model.banner.subline {
+                            Text(line).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                 }
+                Button { step = 2 } label: { Label(OnboardingCopy.addKeyTitle, systemImage: "arrow.uturn.backward") }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .keyboardShortcut(.defaultAction)
             } else {
                 ReadinessBannerView(banner: model.banner, runAnyway: Binding(get: { model.runAnyway }, set: { model.runAnyway = $0 }))
-            }
-            if model.serverProblem == nil, !(model.banner.notTested && !model.missingKeys.isEmpty),
-               let notice = OnboardingCopy.testNotice(missingKeys: model.missingKeys, runHint: model.runHint, banner: model.banner,
-                                                      server: model.keyServer?.binding) {
-                // Why "Run the test" is unavailable, once, and where to fix it.
-                NoticeLabel(text: notice, symbol: model.missingKeys.isEmpty ? "exclamationmark.triangle.fill" : "key.fill", tint: .attention)
-            }
-            if model.serverProblem == nil {
-            HStack(spacing: 10) {
-                Button {
-                    model.update { $0.onboardingDone = true }
-                    onTestRun(Self.testTask)
-                } label: {
-                    Label("Run the test", systemImage: "play.fill")
+                if model.banner.style == .none, let notice = model.runHint {
+                    // Why "Run the test" is unavailable, once (the banner says it when there is one).
+                    NoticeLabel(text: notice, symbol: "exclamationmark.triangle.fill", tint: .attention)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .disabled(!model.canRun(Self.testTask))
-                if model.banner.notTested, model.serverProblem == nil {
-                    // The banner asks for the check: here it is (it needs the key first).
-                    Button { model.runCheck() } label: { Label("Check this setup", systemImage: "stopwatch") }
+                HStack(alignment: .top, spacing: 16) {
+                    // Each action with a caption, so the two do not sound alike.
+                    VStack(alignment: .leading, spacing: 4) {
+                        Button {
+                            model.update { $0.onboardingDone = true }
+                            onTestRun(Self.testTask)
+                        } label: {
+                            Label("Run the test", systemImage: "play.fill")
+                        }
+                        .mainAction(!OnboardingCopy.testPassed(model.recent)) // after a pass, Done is
                         .controlSize(.large)
-                        .disabled(model.check == .running || !model.missingKeys.isEmpty || model.serverProblem != nil)
-                        .help("Sends 10 drawn test screens to the actor model and times its clicks. Uses your API key; never touches your screen.")
+                        .disabled(!model.canRun(Self.testTask))
+                        Text(OnboardingCopy.testCaption).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if model.banner.notTested {
+                        // The banner asks for the check: here it is.
+                        VStack(alignment: .leading, spacing: 4) {
+                            Button { model.runCheck() } label: { Label("Check this setup", systemImage: "stopwatch") }
+                                .controlSize(.large)
+                                .disabled(model.check == .running || !model.banner.allowsCheck)
+                                .help("Sends 10 drawn test screens to the actor model and times its clicks. Uses your API key; never touches your screen.")
+                            Text(OnboardingCopy.checkCaption).font(.caption).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                 }
-            }
-            if model.missingKeys.isEmpty { CheckStatusLine(model: model) }
+                CheckStatusLine(model: model)
             }
             if model.hotkeyAvailable {
                 Text(OnboardingCopy.shortcutLine(model.settings.hotkey, available: true))
@@ -380,5 +397,18 @@ struct OnboardingView: View {
     private func finish() {
         model.update { $0.onboardingDone = true }
         onFinish()
+    }
+}
+
+private extension View {
+    /// The window's main button (blue, Return) while `on`; otherwise the plain button, so
+    /// a disabled or secondary button never looks like the main one.
+    @ViewBuilder
+    func mainAction(_ on: Bool) -> some View {
+        if on {
+            buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+        } else {
+            buttonStyle(.bordered)
+        }
     }
 }

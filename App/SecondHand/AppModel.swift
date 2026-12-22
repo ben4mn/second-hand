@@ -277,12 +277,20 @@ final class AppModel {
     var setup: ModelSetup { snapshot.setup }
     var preset: CatalogPreset? { snapshot.preset }
     var readiness: SetupReadiness { snapshot.readiness }
-    /// The setup's readiness; with a key missing it says "Needs a key", as the menu does,
-    /// and which key ("Add the key for gateway.example.com to check this setup.").
+    /// The setup's readiness. It follows the saved key source: a key that is missing, a
+    /// command typed and not saved, an empty command, or a saved command whose latest
+    /// test failed reads "Needs a key", as the menu does, with its own line.
     var banner: ReadinessBanner {
         var b = snapshot.banner
-        if keysLoaded, let p = missingKeys.first { b.markNeedsKey(KeyName.addToCheck(p, server: keyServer?.binding)) }
+        b.applyKeyState(missingKeys: keysLoaded ? missingKeys : [], draft: keyCommandDraft, commandFailed: keyCommandFailed,
+                        server: keyServer?.binding)
         return b
+    }
+
+    /// The address caption says "A server on this Mac needs no key." (the default address
+    /// on this Mac), so the key field does not say it again.
+    var addressCaptionSaysNoKey: Bool {
+        savedServerAddress == nil && preset?.baseURL == nil && keyServer?.kind == .thisMac
     }
     var providersNeedingKeys: [ProviderKind] { snapshot.providersNeedingKeys }
     var usesCompatibleProvider: Bool { snapshot.usesCompatibleProvider }

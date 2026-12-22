@@ -113,6 +113,11 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
             m.loadPreview(unsavedKeyCommand: Fixtures.keyCommand + " --profile work")
             return Self.onboarding(m, step: 2)
         }
+        add("onboarding-step3-key-command-long", "Onboarding", "Step 3, a command longer than the field: it truncates in the middle") {
+            let m = Fixtures.gatewayModel(settings: Fixtures.gatewaySettings(keyCommand: true), keys: [])
+            m.loadPreview(unsavedKeyCommand: Fixtures.keyCommand + " --profile work --region eu-west --scope models.read --output raw --quiet")
+            return Self.onboarding(m, step: 2)
+        }
         add("onboarding-step3-network", "Onboarding", "Step 3, a server on the local network over https: key optional") {
             Self.onboarding(Fixtures.model(settings: Fixtures.localSettings(Fixtures.networkURL), keys: []), step: 2)
         }
@@ -124,6 +129,13 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
         }
         add("onboarding-step4-http-refused", "Onboarding", "Step 4, plain http to a server elsewhere: this setup cannot run, and why") {
             Self.onboarding(Fixtures.model(settings: Fixtures.localSettings(Fixtures.httpElsewhereURL), keys: []), step: 3)
+        }
+        add("onboarding-step4-test-passed", "Onboarding", "Step 4 after the test passed: Done is the main button") {
+            let m = Fixtures.gatewayModel()
+            var recent = RecentRuns()
+            recent.record(task: OnboardingCopy.testTask, result: RunResult(.done(summary: "Typed hello", verified: true)), duration: 6)
+            m.loadPreview(recent: recent)
+            return Self.onboarding(m, step: 3)
         }
         add("onboarding-step4-shortcut-taken", "Onboarding", "Step 4, the shortcut did not register") {
             let m = Fixtures.gatewayModel()
@@ -651,6 +663,11 @@ private enum Fixtures {
         var opened = running()
         opened.apply(.command(openNotes))
         opened.apply(.stepDone(AgentLoop.opened("Notes")))
+        var opening = running()
+        opening.apply(.command(openNotes))
+        var inFront = running()
+        inFront.apply(.command(openNotes))
+        inFront.apply(.stepDone(AgentLoop.alreadyInFront("Notes")))
         var openFailed = running()
         openFailed.apply(.command(ParsedCommand(seq: 0, frame: nil, sourceLine: Command.openApp("Notez").line, command: .openApp("Notez"))))
         openFailed.apply(.receipt(Receipt(seq: 5, outcome: .failed(reason: AgentLoop.noSuchApp("Notez")), startedAt: .now(), finishedAt: .now())))
@@ -691,7 +708,9 @@ private enum Fixtures {
                 ("hud-focus-moved", "Keyboard focus moved before typing: looked again", focusMoved),
                 ("hud-paused-target", "Paused: the target app is not in front (Resume)", targetPaused),
                 ("hud-confirm-send", "Confirmation for Return in Messages, with the policy's reason", sendConfirm),
+                ("hud-open-app-opening", "open-app: the step in progress", opening),
                 ("hud-open-app", "open-app: the step line after the app came to the front", opened),
+                ("hud-open-app-in-front", "open-app: the app was already in front", inFront),
                 ("hud-open-app-failed", "open-app: no app has the name, in plain words", openFailed),
                 ("hud-done", "Done", done),
                 ("hud-done-not-checked", "Done, the result not checked", notChecked),

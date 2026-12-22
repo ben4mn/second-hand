@@ -20,7 +20,8 @@ private func local(_ address: String) -> AppSettings {
 @Test func aSetupThatCannotRunShowsNoGradeAndNeverReady() {
     let snap = SetupSnapshot(settings: local("http://gateway.example.com/v1"), catalog: cat)
     #expect(snap.banner.cannotRun == ServerKeyText.httpBlocked)
-    #expect(snap.banner.title == "Cannot run" && snap.banner.basis == ServerKeyText.httpBlocked)
+    // Screen check 12: the address field says the reason in full; the card points to it.
+    #expect(snap.banner.title == "Cannot run" && snap.banner.basis == ReadinessBanner.fixAddressLine)
     #expect(snap.banner.chipGrade == nil && !snap.banner.showsGrade, "no badge, not even a dash")
     #expect(snap.banner.messages.isEmpty)
     #expect(snap.presetDetail?.cannotRun == true && snap.presetDetail?.chipGrade == nil)

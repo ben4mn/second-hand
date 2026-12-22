@@ -193,11 +193,11 @@ struct CheckStatusLine: View {
         case .idle:
             if model.setupProblem != nil {
                 Text("Choose a setup to check it.").font(.caption).foregroundStyle(.secondary)
-            } else if model.serverProblem != nil {
-                Text(ReadinessBanner.cannotCheckLine).font(.caption).foregroundStyle(.secondary)
+            } else if model.serverProblem != nil || model.banner.needsKey != nil {
+                EmptyView() // the card says it: "Fix the address above.", or what the key needs
             } else if let line = model.keyCommandDraft.checkLine {
                 Text(line).font(.caption).foregroundStyle(.secondary)
-            } else if model.banner.needsKey == nil, let p = model.missingKeys.first {
+            } else if let p = model.missingKeys.first {
                 // Once: under "Needs a key" the headline's own line says which key.
                 Text(KeyName.addToCheck(p, server: model.keyServer?.binding)).font(.caption).foregroundStyle(.secondary)
             }
@@ -279,8 +279,6 @@ struct KeySourceEditor<SavedKey: View>: View {
     @State private var useCommand = false
     @State private var command = ""
 
-    static var caption: String { "Second Hand runs this command on your Mac and uses what it prints as the key." }
-    static var unsavedLine: String { "Not saved yet. Press Save to use this command." }
 
     private var saved: String? { model.settings.keyCommand(for: server) }
     private var trimmed: String { command.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -289,7 +287,7 @@ struct KeySourceEditor<SavedKey: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(ServerKeyText.keyFor(server)).font(labelFont)
+                Text(ServerKeyText.keyLabel(server)).font(labelFont)
                 Spacer()
                 Picker("Key", selection: $useCommand) {
                     Text("Saved key").tag(false)
@@ -301,9 +299,12 @@ struct KeySourceEditor<SavedKey: View>: View {
                 .disabled(model.isRunning)
             }
             if useCommand {
+                // The command takes the whole width (it truncates in the middle when it must);
+                // its buttons sit under it, on the right.
+                CommandTextField(text: $command, placeholder: "my-gateway-cli token", isEnabled: !model.isRunning)
+                    .accessibilityLabel("Command")
                 HStack {
-                    CommandTextField(text: $command, placeholder: "my-gateway-cli token", isEnabled: !model.isRunning)
-                        .accessibilityLabel("Command")
+                    Spacer()
                     Button("Test command") { model.testKeyCommand(command, for: server) }
                         .disabled(trimmed.isEmpty || model.keyTest.isRunning)
                         .help("Runs the command in the field now, saved or not, and says whether it printed a key. The key is never shown, and the server is not contacted.")
@@ -323,11 +324,11 @@ struct KeySourceEditor<SavedKey: View>: View {
                         .help("Use this command for \(server.displayHost)")
                         .fixedSize()
                 }
-                Text(Self.caption)
+                Text(KeyCommandText.caption)
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if unsaved {
-                    NoticeLabel(text: Self.unsavedLine, symbol: "square.and.arrow.down", tint: .attention)
+                    NoticeLabel(text: KeyCommandText.unsavedNotice, symbol: "square.and.arrow.down", tint: .attention)
                 }
                 testStatus
             } else {
@@ -403,6 +404,11 @@ struct CommandTextField: NSViewRepresentable {
         f.delegate = context.coordinator
         f.setContentHuggingPriority(.defaultLow, for: .horizontal)
         f.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // A command longer than the field shows its start and its end.
+        f.usesSingleLineMode = true
+        f.lineBreakMode = .byTruncatingMiddle
+        f.cell?.lineBreakMode = .byTruncatingMiddle
+        f.cell?.isScrollable = false
         return f
     }
 
@@ -457,7 +463,7 @@ struct CompatibleKeyField: View {
                 }
             } else {
                 HStack {
-                    SecureField(ServerKeyText.keyFor(server), text: $text, prompt: Text(saved ? "New key" : "Paste key"))
+                    SecureField(ServerKeyText.keyLabel(server), text: $text, prompt: Text(saved ? "New key" : "Paste key"))
                         .labelsHidden()
                         .textFieldStyle(.roundedBorder)
                         .onSubmit(save)
@@ -465,7 +471,8 @@ struct CompatibleKeyField: View {
                 }
                 if !server.roundTrips {
                     NoticeLabel(text: ServerKeyText.cannotHoldKey, symbol: "xmark.octagon.fill", tint: .failure)
-                } else if !saved, let note = Self.noKeyNote(server) {
+                } else if !saved, let note = ServerKeyText.keyNote(server, captionSaysNoKey: model.addressCaptionSaysNoKey) {
+                    // Once: on this Mac's default address the caption above says it.
                     Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -473,16 +480,6 @@ struct CompatibleKeyField: View {
         .onChange(of: server) {
             text = ""
             replacing = false
-        }
-    }
-
-    /// The line under the field of a server without a key: none is needed on this Mac,
-    /// one is optional on the local network.
-    static func noKeyNote(_ server: ServerBinding) -> String? {
-        switch ServerKeyUse(server) {
-        case .notNeeded: ServerKeyText.thisMacNoKey
-        case .optional: ServerKeyText.optionalNoKey
-        case .required, .notOverHTTP: nil
         }
     }
 

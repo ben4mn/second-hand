@@ -81,9 +81,12 @@ enum ElementRules {
 
     static func descends(_ role: String?) -> Bool { !(role.map(leafRoles.contains) ?? false) }
 
+    /// A web page's content (browsers, Electron apps, web views).
+    static let webArea = "AXWebArea"
+
     /// Containers that cut off what lies outside them: content scrolled out of a scroll area
     /// or a web page's viewport is not visible.
-    static let clipRoles: Set<String> = ["AXScrollArea", "AXWebArea"]
+    static let clipRoles: Set<String> = ["AXScrollArea", webArea]
 
     /// Shown: at least `minSize` points each way inside `clip`, and its center inside `clip`
     /// and on a screen.
@@ -184,6 +187,18 @@ struct ElementWalker<Tree: ElementTree> {
         var enabled: Bool
         /// Index into the roots.
         var root: Int
+        /// It lies inside a web area (`AXWebArea`): web content.
+        var inWebArea = false
+    }
+
+    /// What a walk found, and whether it passed a web area on the way.
+    struct Walk {
+        var found: [Found]
+        var truncated: Bool
+        /// A web area (`AXWebArea`) was read: the window shows web content.
+        var sawWebArea: Bool
+        /// Of `found`, the elements inside a web area.
+        var webElements: Int { found.filter(\.inWebArea).count }
     }
 
     let tree: Tree
@@ -202,18 +217,26 @@ struct ElementWalker<Tree: ElementTree> {
         var depth: Int
         var root: Int
         var inSheet: Bool
+        var inWeb = false
     }
 
     /// What it found, by root, in walk order, and whether more exist (budget or cap ran out).
     /// A root window with a sheet keeps only the sheet's elements: the window behind it
     /// does not take clicks.
     func walk(_ roots: [Root]) -> (found: [Found], truncated: Bool) {
+        let w = run(roots)
+        return (w.found, w.truncated)
+    }
+
+    /// `walk`, and whether it passed a web area and what it found inside one.
+    func run(_ roots: [Root]) -> Walk {
         var queue = roots.enumerated().map { Entry(node: $1.node, clip: $1.clip, parentRole: nil, depth: 0, root: $0, inSheet: false) }
         var head = 0
         var found: [(Found, inSheet: Bool)] = []
         var rows = 0
         var truncated = false
         var sheetRoots = Set<Int>()
+        var sawWebArea = false
         func inTime() -> Bool { now() < deadline }
 
         walking: while head < queue.count {
@@ -236,7 +259,8 @@ struct ElementWalker<Tree: ElementTree> {
                 if ranOut { truncated = true; break walking }
                 guard let label else { continue }
                 if role == .row { rows += 1 }
-                found.append((Found(node: e.node, role: role, label: label, frame: frame, enabled: f.enabled ?? true, root: e.root),
+                found.append((Found(node: e.node, role: role, label: label, frame: frame, enabled: f.enabled ?? true, root: e.root,
+                                    inWebArea: e.inWeb),
                               e.inSheet || isSheet))
                 if found.count >= maxElements {
                     truncated = head < queue.count
@@ -244,6 +268,8 @@ struct ElementWalker<Tree: ElementTree> {
                 }
                 continue
             }
+            let isWeb = f.role == ElementRules.webArea
+            if isWeb { sawWebArea = true }
             guard ElementRules.descends(f.role), e.depth < maxDepth else { continue }
             guard inTime() else { truncated = true; break }
             var clip = e.clip
@@ -252,11 +278,12 @@ struct ElementWalker<Tree: ElementTree> {
                 if clip.isNull { continue }
             }
             for c in tree.children(e.node, role: f.role) {
-                queue.append(Entry(node: c, clip: clip, parentRole: f.role, depth: e.depth + 1, root: e.root, inSheet: e.inSheet || isSheet))
+                queue.append(Entry(node: c, clip: clip, parentRole: f.role, depth: e.depth + 1, root: e.root, inSheet: e.inSheet || isSheet,
+                                   inWeb: e.inWeb || isWeb))
             }
         }
         let kept = found.filter { !sheetRoots.contains($0.0.root) || $0.inSheet }.map(\.0)
-        return (kept, truncated)
+        return Walk(found: kept, truncated: truncated, sawWebArea: sawWebArea)
     }
 
     /// The first text inside a row or a link (a cell's text, a link's words): up to two

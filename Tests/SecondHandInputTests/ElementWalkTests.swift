@@ -2,6 +2,7 @@ import ApplicationServices
 import CoreGraphics
 import Foundation
 import SecondHandCore
+import Synchronization
 import Testing
 @testable import SecondHandInput
 
@@ -283,6 +284,81 @@ private func walk(_ tree: FakeTree, roots: [Int] = [1], budgetNs: UInt64 = 1_000
         t.add(3, "AXButton", title: "Still here", frame: box(200, 200))
         t.add(4, "AXButton", title: "Under a gone node", frame: box(300, 200))
         #expect(walk(t).found.map(\.label) == ["Still here"])
+    }
+}
+
+// MARK: - Web content
+
+/// Records the apps it was asked to build their web tree for.
+private final class CountingRequester: AccessibilityRequester {
+    private let calls = Mutex<[Int32]>([])
+    var pids: [Int32] { calls.withLock { $0 } }
+    func requestAccessibility(pid: Int32) { calls.withLock { $0.append(pid) } }
+}
+
+private func run(_ tree: FakeTree) -> ElementWalker<FakeTree>.Walk {
+    ElementWalker(tree: tree, screens: [screen], now: { tree.now }, deadline: tree.now + 1_000_000_000, maxElements: 150, maxRows: 30)
+        .run([.init(node: 1, clip: tree.facts[1]?.frame ?? screen)])
+}
+
+/// A browser window: a toolbar button, and a web area holding `links` links.
+private func browser(links: Int) -> FakeTree {
+    let t = FakeTree()
+    t.add(1, "AXWindow", title: "Page", frame: windowFrame, children: [2, 3])
+    t.add(2, "AXButton", title: "Back", frame: box(110, 55))
+    t.add(3, "AXWebArea", frame: box(100, 100, 800, 500), children: [4])
+    t.add(4, "AXGroup", frame: box(100, 100, 800, 500), children: Array(10..<(10 + links)))
+    for n in 0..<links { t.add(10 + n, "AXLink", title: "Link \(n)", frame: box(150 + CGFloat(n) * 70, 150)) }
+    return t
+}
+
+@Suite struct WebTreeRequestTests {
+    @Test func theWalkSaysWhetherItReadAWebAreaAndWhatItListedInside() {
+        let w = run(browser(links: 2))
+        #expect(w.sawWebArea && w.webElements == 2)
+        #expect(w.found.map(\.label) == ["Back", "Link 0", "Link 1"] && w.found.map(\.inWebArea) == [false, true, true])
+        let native = FakeTree()
+        native.add(1, "AXWindow", frame: windowFrame, children: [2])
+        native.add(2, "AXButton", title: "OK", frame: box(150, 150))
+        #expect(!run(native).sawWebArea && run(native).webElements == 0)
+        #expect(run(browser(links: 0)).sawWebArea, "an empty web area still counts as one")
+    }
+
+    /// A web area with fewer than 3 listed elements: the app is asked, once per run.
+    @Test func anAppIsAskedOnceAndOnlyWhenItsWebAreaListsFewerThanThree() {
+        let requester = CountingRequester()
+        let web = WebTreeRequests(requester: requester)
+        func ask(_ pid: Int32, _ tree: FakeTree) -> Bool {
+            let w = run(tree)
+            return web.shouldAsk(pid: pid, sawWebArea: w.sawWebArea, webElements: w.webElements)
+        }
+        let native = FakeTree()
+        native.add(1, "AXWindow", frame: windowFrame, children: [2])
+        native.add(2, "AXButton", title: "OK", frame: box(150, 150))
+        #expect(!ask(10, native), "no web area")
+        #expect(!ask(10, browser(links: 3)), "a web tree with 3 elements is built already")
+        #expect(ask(10, browser(links: 2)))
+        #expect(!ask(10, browser(links: 0)), "once per app")
+        #expect(ask(11, browser(links: 0)), "another app")
+        #expect(!web.shouldAsk(pid: 0, sawWebArea: true, webElements: 0), "no app")
+        web.ask(pid: 10)
+        web.ask(pid: 11)
+        #expect(requester.pids == [10, 11])
+        #expect(web.askedPIDs == [10, 11])
+    }
+
+    @Test func turnedOffNoAppIsAsked() {
+        let requester = CountingRequester()
+        let off = WebTreeRequests(enabled: false, requester: requester)
+        #expect(!off.shouldAsk(pid: 12, sawWebArea: true, webElements: 0))
+        #expect(off.askedPIDs.isEmpty && requester.pids.isEmpty)
+    }
+
+    @Test func theLiveSourceAsksByDefaultWithManualAccessibilityOnly() {
+        #expect(AXElementSource().webTree.enabled)
+        #expect(!AXElementSource(askAppsForAccessibility: false).webTree.enabled)
+        #expect(ManualAccessibilityRequester.attribute == "AXManualAccessibility")
+        #expect(WebTreeRequests.fewWebElements == 3)
     }
 }
 

@@ -12,13 +12,18 @@ import Synchronization
 ///   messaging timeout of at most 0.15 s on every element, so a slow app cannot hang it. It
 ///   stops at the time budget or the element cap and says the list is `truncated`; it never
 ///   makes a call after the budget is spent, so it blocks at most the budget plus one call.
-/// - Read only: it never sets an attribute (so it never switches on an app's accessibility
-///   or a browser's web tree), and it never reads a password field's value.
+/// - It reads, and never reads a password field's value. One write, behind
+///   `askAppsForAccessibility`: when a window shows a web area with fewer than 3 listed elements
+///   inside it, it sets `AXManualAccessibility` on that app (once per app, after the snapshot is
+///   returned), so a Chromium-based app builds its web tree for the next snapshot
+///   (`WebTreeRequests`). It never sets `AXEnhancedUserInterface`.
 public final class AXElementSource: ElementSource {
     /// Seconds an app may take to answer one call.
     public let messagingTimeout: Float
     /// Rows of lists and tables kept at most.
     public let maxRows: Int
+    /// Which apps were asked for their web tree, and whether asking is on.
+    public let webTree: WebTreeRequests
     private let queue = DispatchQueue(label: "secondhand.elements", qos: .userInitiated)
     private let state = Mutex(State())
 
@@ -31,14 +36,23 @@ public final class AXElementSource: ElementSource {
     /// Snapshots whose elements `locate` can still find.
     static let keptSnapshots = 4
 
-    public init(messagingTimeout: Float = 0.15, maxRows: Int = ElementSnapshotDefaults.maxRows) {
+    /// `askAppsForAccessibility` off: it never writes to another app (the `secondhand elements`
+    /// command reads only).
+    public init(messagingTimeout: Float = 0.15, maxRows: Int = ElementSnapshotDefaults.maxRows, askAppsForAccessibility: Bool = true,
+                requester: any AccessibilityRequester = ManualAccessibilityRequester()) {
         self.messagingTimeout = min(max(messagingTimeout, 0.01), 0.15)
         self.maxRows = maxRows
+        webTree = WebTreeRequests(enabled: askAppsForAccessibility, requester: requester)
     }
 
     public func snapshot(budgetMs: Int, maxElements: Int) async -> ElementSnapshot? {
         await withCheckedContinuation { (c: CheckedContinuation<ElementSnapshot?, Never>) in
-            queue.async { c.resume(returning: self.read(budgetMs: budgetMs, maxElements: maxElements)) }
+            queue.async {
+                let (snapshot, ask) = self.read(budgetMs: budgetMs, maxElements: maxElements)
+                c.resume(returning: snapshot)
+                // After the snapshot is handed back, so the turn never waits for it.
+                if let ask { self.webTree.ask(pid: ask) }
+            }
         }
     }
 
@@ -53,22 +67,25 @@ public final class AXElementSource: ElementSource {
 
     // MARK: Reading
 
-    private func read(budgetMs: Int, maxElements: Int) -> ElementSnapshot? {
+    /// The snapshot, and the app to ask for its web tree afterwards, if any.
+    private func read(budgetMs: Int, maxElements: Int) -> (ElementSnapshot?, ask: Int32?) {
         let start = MonotonicInstant.now()
-        guard AXIsProcessTrusted(), let front = NSWorkspace.shared.frontmostApplication else { return nil }
+        guard AXIsProcessTrusted(), let front = NSWorkspace.shared.frontmostApplication else { return (nil, nil) }
         let pid = front.processIdentifier
-        guard pid > 0, pid != ProcessInfo.processInfo.processIdentifier else { return nil }
+        guard pid > 0, pid != ProcessInfo.processInfo.processIdentifier else { return (nil, nil) }
         let tree = AXTree(timeout: messagingTimeout)
         let screens = Self.screens()
         let deadline = start.nanoseconds &+ UInt64(max(0, budgetMs)) * 1_000_000
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, messagingTimeout)
-        guard let plan = Self.roots(app: app, tree: tree, screens: screens, deadline: deadline) else { return nil }
+        guard let plan = Self.roots(app: app, tree: tree, screens: screens, deadline: deadline) else { return (nil, nil) }
         let roots = plan.roots
 
         let walker = ElementWalker(tree: tree, screens: screens, now: { MonotonicInstant.now().nanoseconds }, deadline: deadline,
                                    maxElements: max(0, maxElements), maxRows: maxRows)
-        let (found, truncated) = walker.walk(roots)
+        let walk = walker.run(roots)
+        let (found, truncated) = (walk.found, walk.truncated)
+        let ask = webTree.shouldAsk(pid: pid, sawWebArea: walk.sawWebArea, webElements: walk.webElements) ? pid : nil
         // Roots in order (an open menu, a dialog or popover, then the window), each in reading order.
         var ordered: [ElementWalker<AXTree>.Found] = []
         for r in roots.indices {
@@ -89,8 +106,8 @@ public final class AXElementSource: ElementSource {
         }
         let name = front.localizedName ?? front.bundleIdentifier ?? "the app"
         let elapsed = MonotonicInstant.now().seconds(since: start) * 1000
-        return ElementSnapshot(serial: serial, pid: pid, appName: name, windowTitle: plan.windowTitle, elements: elements, truncated: truncated,
-                               elapsedMs: elapsed)
+        return (ElementSnapshot(serial: serial, pid: pid, appName: name, windowTitle: plan.windowTitle, elements: elements, truncated: truncated,
+                                elapsedMs: elapsed), ask)
     }
 
     /// What to walk: an open menu of the app alone (a click elsewhere only closes it); else

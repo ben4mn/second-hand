@@ -228,7 +228,7 @@ public struct PermissionRowLook: Hashable, Sendable {
     public static let waitingText = "Waiting…"
     public static let waitingDetail = "Switch on Second Hand in the list that opened."
     /// While the system's request is on screen: System Settings has not opened yet.
-    public static let waitingOnRequestDetail = "Choose Open System Settings in the prompt, then switch on Second Hand."
+    public static let waitingOnRequestDetail = "Choose Open System Settings, then switch it on."
     public static let fixTitle = "Fix"
     public static let fixHelp = "Clears this permission for Second Hand and asks macOS again"
 

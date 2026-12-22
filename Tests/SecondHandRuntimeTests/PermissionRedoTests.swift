@@ -351,7 +351,7 @@ private func makeCenter(_ sys: FakePermissionSystem, _ asked: MemoryAsked = Memo
     let sys = FakePermissionSystem()
     let asked = MemoryAsked()
     let center = makeCenter(sys, asked)
-    let prompt = "Choose Open System Settings in the prompt, then switch on Second Hand."
+    let prompt = "Choose Open System Settings, then switch it on."
     let list = "Switch on Second Hand in the list that opened."
     #expect(PermissionRowLook.waitingOnRequestDetail == prompt && PermissionRowLook.waitingDetail == list)
     for p in [AppPermission.screenRecording, .accessibility, .inputMonitoring] {
@@ -398,7 +398,7 @@ private func makeCenter(_ sys: FakePermissionSystem, _ asked: MemoryAsked = Memo
     _ = f.grant(now: at(0), build: "b")
     look = PermissionRowLook(f, now: at(1))
     #expect(look.trailing == .waiting && look.statusText == "Waiting…")
-    #expect(look.detail == "Choose Open System Settings in the prompt, then switch on Second Hand.",
+    #expect(look.detail == "Choose Open System Settings, then switch it on.",
             "the row's line says what to do: macOS shows its own prompt, System Settings is not open yet")
     #expect(look.accessibilityLabel == "Screen Recording, waiting")
 

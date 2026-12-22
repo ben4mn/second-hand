@@ -202,7 +202,18 @@ time, with only six runs per mode; the ratios above are the simulated figures.
 
 - **Blocks** all input into Keychain Access, Passwords, 1Password, Bitwarden,
   Dashlane, LastPass, Terminal, iTerm2, Warp, Ghostty, kitty and WezTerm, and into
-  the privacy and security panes of System Settings.
+  the privacy and security panes of System Settings. A protected app (`isProtected`, the
+  person's blocked list included) is matched against the app in front and against who owns
+  what the input reaches (`protectedTarget`): for a click, drag (both ends), scroll or held
+  button, the app of the element at the point and the app of the topmost on-screen window
+  holding it (`ActionContext.pointerTargetBundleIDs`, front to back from the window list);
+  for keys and typing, the app of the focused element (`keyboardTargetBundleID`). Stacking
+  order decides: a terminal window under other windows at the point does not stop a click on
+  them, or nothing could be clicked while a terminal is open; a terminal window beside or
+  behind the app in front, but topmost where the agent clicks, is refused. When the focused
+  element's app cannot be read, the app in front decides, never every app with a window.
+  Same words: "<bundle id> is protected; Second Hand does not operate it". The audit's
+  `bundleID` is the same owner (the app in front only when the owner is not known).
 - **Blocks** typing into secure text fields (`ActionContext.targetIsSecureTextField`
   or an `AXSecureTextField` role). Shortcuts and clicks there are allowed.
 - **Confirms** clicks, Return and Space on a control whose title says send, delete,

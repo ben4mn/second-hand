@@ -144,12 +144,17 @@ public struct AXContextProvider: ActionContextProvider {
         var ctx = ActionContext(frontmostBundleID: backend.frontmostBundleID())
         let found = screenPoint.map({ backend.element(at: $0) }) ?? backend.focusedElement()
         if let p = screenPoint {
-            ctx.pointerOwnerBundleIDs = Self.once(backend.windowOwners(holding: p) + [found?.ownerBundleID].compactMap { $0 })
+            let windows = backend.windowOwners(holding: p)
+            ctx.pointerOwnerBundleIDs = Self.once(windows + [found?.ownerBundleID].compactMap { $0 })
+            // What the input reaches first: the element there, and the topmost window holding it.
+            ctx.pointerTargetBundleIDs = Self.once([found?.ownerBundleID, windows.first].compactMap { $0 })
         } else {
             // A click, scroll or held button without a point acts under the pointer; keys go to
             // the focus, and when it cannot be read any app with a window could have it.
             ctx.pointerOwnerBundleIDs = backend.pointerLocation().map { backend.windowOwners(holding: $0) } ?? []
+            ctx.pointerTargetBundleIDs = Array(ctx.pointerOwnerBundleIDs.prefix(1))
             ctx.keyboardOwnerBundleIDs = found?.ownerBundleID.map { [$0] } ?? backend.windowOwners(holding: nil)
+            ctx.keyboardTargetBundleID = found?.ownerBundleID
         }
         guard let info = found else { return ctx }
         let secure = info.isSecure

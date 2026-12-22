@@ -1478,6 +1478,7 @@ public actor AgentLoop {
             // A drag acts at both ends: who owns the drop point counts too (a prompt there).
             let atDrop = await untilStopped { await provider.context(at: drop) } ?? ActionContext()
             context.pointerOwnerBundleIDs += atDrop.pointerOwnerBundleIDs
+            context.pointerTargetBundleIDs += atDrop.pointerTargetBundleIDs // and a protected app there
         }
         if t.abort != nil { return }
         var reviewed = c

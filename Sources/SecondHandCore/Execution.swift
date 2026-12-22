@@ -147,6 +147,14 @@ public struct ActionContext: Hashable, Sendable {
     /// element with keyboard focus; when that cannot be read, of every app with a window on
     /// screen (any of them could have it). Empty: not looked up (a lookup at a point).
     public var keyboardOwnerBundleIDs: [String]
+    /// What a click, drag, scroll or held button reaches first (additive): the app of the
+    /// element at the point, then the app of the topmost on-screen window holding it, each
+    /// once; with no point, of the topmost window under the pointer. Windows further down do
+    /// not count (the protected-app rule). Empty: not known.
+    public var pointerTargetBundleIDs: [String]
+    /// The app of the element with keyboard focus (additive). Nil: not known, or a lookup at
+    /// a point.
+    public var keyboardTargetBundleID: String?
 
     public init(
         frontmostBundleID: String? = nil,
@@ -156,7 +164,9 @@ public struct ActionContext: Hashable, Sendable {
         targetAXValue: String? = nil,
         targetIsSecureTextField: Bool = false,
         pointerOwnerBundleIDs: [String] = [],
-        keyboardOwnerBundleIDs: [String] = []
+        keyboardOwnerBundleIDs: [String] = [],
+        pointerTargetBundleIDs: [String] = [],
+        keyboardTargetBundleID: String? = nil
     ) {
         self.frontmostBundleID = frontmostBundleID
         self.targetAXTitle = targetAXTitle
@@ -166,6 +176,8 @@ public struct ActionContext: Hashable, Sendable {
         self.targetIsSecureTextField = targetIsSecureTextField
         self.pointerOwnerBundleIDs = pointerOwnerBundleIDs
         self.keyboardOwnerBundleIDs = keyboardOwnerBundleIDs
+        self.pointerTargetBundleIDs = pointerTargetBundleIDs
+        self.keyboardTargetBundleID = keyboardTargetBundleID
     }
 }
 

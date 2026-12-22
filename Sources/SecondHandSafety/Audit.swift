@@ -50,9 +50,21 @@ public struct AuditRecord: Codable, Hashable, Sendable {
         }
         self.init(time: time, session: session, seq: command.seq, frame: command.frame?.rawValue,
                   command: Self.redactedLine(command.command), category: command.command.category.rawValue,
-                  verdict: v, reason: r, bundleID: context?.frontmostBundleID, targetTitle: context?.targetAXTitle,
+                  verdict: v, reason: r, bundleID: Self.owner(of: command.command, context), targetTitle: context?.targetAXTitle,
                   targetRole: context?.targetAXRole, outcome: receipt?.outcome.summary,
                   durationMs: receipt.map { Double($0.finishedAt.nanoseconds &- $0.startedAt.nanoseconds) / 1_000_000 })
+    }
+
+    /// Who owns what the input reached: for a pointer command the app of the element at the
+    /// point (or the topmost window holding it), for keys and typing the app of the focused
+    /// element; when that is not known, the app in front.
+    static func owner(of command: Command, _ context: ActionContext?) -> String? {
+        guard let context else { return nil }
+        switch command.category {
+        case .pointer: return context.pointerTargetBundleIDs.first ?? context.frontmostBundleID
+        case .keyboard: return context.keyboardTargetBundleID ?? context.frontmostBundleID
+        default: return context.frontmostBundleID
+        }
     }
 
     /// Wire-ish form of a command; typed text that looks like a credential is replaced.

@@ -50,6 +50,29 @@ private let editor = (owner: "com.apple.TextEdit", frame: CGRect(x: 0, y: 0, wid
         #expect(u.pointerOwnerBundleIDs.isEmpty)
     }
 
+    /// M2: what the input reaches first: the element's app, then the app of the topmost window
+    /// holding the point; windows further down are left out.
+    @Test func theTargetsAreTheElementAndTheTopmostWindowOnly() async {
+        let terminal = (owner: "com.apple.Terminal", frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+        let ax = WindowsAX(windows: [editor, terminal], atPoint: AXElementInfo(role: "AXTextArea", ownerBundleID: "com.apple.TextEdit"))
+        let c = await AXContextProvider(backend: ax).context(at: CGPoint(x: 150, y: 150))
+        #expect(c.pointerTargetBundleIDs == ["com.apple.TextEdit"], "the terminal under the editor does not count")
+        #expect(c.pointerOwnerBundleIDs == ["com.apple.TextEdit", "com.apple.Terminal"], "the prompt rule still sees every window")
+        var panel = ax
+        panel.atPoint = AXElementInfo(role: "AXButton", ownerBundleID: "com.1password.1password")
+        #expect(await AXContextProvider(backend: panel).context(at: CGPoint(x: 150, y: 150)).pointerTargetBundleIDs
+            == ["com.1password.1password", "com.apple.TextEdit"], "the element's app first")
+        // Without a point: the topmost window under the pointer, and the focused element's app.
+        let noPoint = WindowsAX(windows: [terminal, editor], pointer: CGPoint(x: 10, y: 10),
+                                focused: AXElementInfo(role: "AXTextArea", ownerBundleID: "com.apple.TextEdit"))
+        let n = await AXContextProvider(backend: noPoint).context(at: nil)
+        #expect(n.pointerTargetBundleIDs == ["com.apple.Terminal"])
+        #expect(n.keyboardTargetBundleID == "com.apple.TextEdit")
+        var unknown = noPoint
+        unknown.focused = nil
+        #expect(await AXContextProvider(backend: unknown).context(at: nil).keyboardTargetBundleID == nil, "not known: not guessed")
+    }
+
     @Test func theSystemBackendReadsOwnersWithoutSideEffects() {
         // Reads the window list only; Second Hand's own windows never count.
         let ax = SystemAXBackend()

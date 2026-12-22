@@ -186,6 +186,24 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
         systemPromptBundleIDs.contains { AppFamily.covers($0, bundleID) }
     }
 
+    /// The protected app (`isProtected`) that owns what `command` reaches first, if any: for a
+    /// click, drag, scroll or held button the app of the element at the point or of the
+    /// topmost window holding it (`pointerTargetBundleIDs`; a protected window further down,
+    /// under other windows, does not count, or nothing could be clicked while a terminal is
+    /// open); for keys and typing the app of the focused element (`keyboardTargetBundleID`).
+    /// Moving the pointer acts on nothing. Nil: none, or not known (the app in front decides).
+    func protectedTarget(_ command: Command, context: ActionContext) -> String? {
+        switch command.category {
+        case .pointer:
+            if case .move = command { return nil }
+            return context.pointerTargetBundleIDs.first(where: isProtected)
+        case .keyboard:
+            return context.keyboardTargetBundleID.flatMap { isProtected($0) ? $0 : nil }
+        default:
+            return nil
+        }
+    }
+
     /// The reason input that would reach such a prompt is blocked. The agent loop matches it
     /// to pause the run for the person (`AgentLoop.systemPromptMessage`).
     public static let systemPromptReason = "macOS is asking for a permission or a password here; only the user answers it"
@@ -228,6 +246,11 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
         // Before every other rule: such a prompt is answered by the person, never confirmed.
         if reachesSystemPrompt(cmd, context: context) { return .block(reason: Self.systemPromptReason) }
 
+        // The owner of what the input reaches, too: a protected app's window can be visible
+        // beside or behind the app in front.
+        if let owner = protectedTarget(cmd, context: context) {
+            return .block(reason: "\(owner) is protected; Second Hand does not operate it")
+        }
         if let bundle = context.frontmostBundleID {
             if isProtected(bundle) {
                 return .block(reason: "\(bundle) is protected; Second Hand does not operate it")

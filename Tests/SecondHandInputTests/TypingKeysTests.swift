@@ -108,7 +108,8 @@ struct TestLayouts: KeyboardLayoutProviding {
         #expect(keys.count == 4)
         #expect(keys[1].time - keys[0].time >= 12_000_000, "down to up")
         #expect(keys[2].time - keys[1].time >= 16_000_000, "up to the next down")
-        #expect(InputExecutor.Configuration().typingKeyInterval == 0.016 && InputExecutor.Configuration().pressDuration == 0.012)
+        #expect(InputExecutor.Configuration().typingKeyInterval == 0.008 && InputExecutor.Configuration().pressDuration == 0.012)
+        #expect(InputExecutor.Configuration().typingInterval == 0.002, "between chunks")
     }
 
     @Test func anInterruptMidWordLeavesNothingHeld() async {

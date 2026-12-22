@@ -29,12 +29,12 @@ public actor InputExecutor: ActionExecutor {
         /// Notches beyond this are dropped (garbage protection).
         public var maxScrollNotches = 200
         /// Between typed chunks.
-        public var typingInterval: Double = 0.004
+        public var typingInterval: Double = 0.002
         /// Between one typed key's up and the next key's down (each held `pressDuration`). With
-        /// 12 ms down and 16 ms between, a key every 28 ms (about 36 a second): every press is a
-        /// separate down and up at least one 60 Hz frame apart, so an app that reads keys once
-        /// per frame or per run-loop pass still sees each one.
-        public var typingKeyInterval: Double = 0.016
+        /// 12 ms down and 8 ms between, a key every 20 ms (50 a second): every press is a
+        /// separate down and up, and each key goes down more than one 60 Hz frame after the
+        /// last, so an app that reads keys once per frame or per run-loop pass still sees each one.
+        public var typingKeyInterval: Double = 0.008
         /// Between chords of one `key` command.
         public var chordInterval: Double = 0.02
         /// Longest wait for the user's quiet period before giving up with `.interrupted`.

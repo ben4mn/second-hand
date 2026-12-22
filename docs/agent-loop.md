@@ -392,9 +392,20 @@ and follows the same rule.
 **A blind `done` is not a result.** A `done` in a turn where input ran was written before the
 model could see what that input did. It is always checked by the watcher from a fresh frame,
 whatever `verifyDone` says, and never accepted unchecked: when the watcher gives no verdict,
-or already rejected `maxDoneRejections` times, it is dropped with a note and the next turn,
-with a fresh frame, may say `done` again. (With the default `verifyDone` this costs no extra
-model call; dropping it would cost one more actor turn.)
+it is dropped with a note and the next turn, with a fresh frame, may say `done` again. (With
+the default `verifyDone` this costs no extra model call; dropping it would cost one more
+actor turn.)
+
+**A wrong NO is bounded.** A NO is a note for the actor, `CheckWording.notConfirmed`: "A check
+of the screen could not confirm that the task is done: <reason>. Input whose receipt was ok has
+run: do not send it again unless the new frame shows its result is missing. If the task is
+done, say done again." (after the last check: "If the task is done, say done: it ends the task
+without another check."). After `maxDoneRejections` (2) NOs in a run, the next `done`, blind or
+not, ends the run without a third check: done, not confirmed (`verified` false; the HUD's "Done,
+not confirmed"; the CLI exits 0), with the watcher's last reason after the summary
+(`CheckWording.doneNotConfirmed`). After `maxStuckVerdicts` (2) STUCK verdicts on a stall in a
+run, the run ends as failed: "No progress: <the watcher's reason>." (the first STUCK is a note,
+as before).
 
 Cost, in actor turns, for a model that looks:
 

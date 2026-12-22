@@ -456,7 +456,7 @@ struct AgentLoopTests {
                       roles: [.watcher: [VM.reply("NO\nThe note is still empty"), VM.reply("YES\nNow it has text")]], settings: s)
         #expect(await rig.loop.run(task: "write milk") == .done(summary: "second", verified: true))
         let second = try #require(await rig.actor.sent.dropFirst().first)
-        #expect(second.notes.contains(.text("A check of the screen says the task is not finished yet: The note is still empty. Continue the task.")))
+        #expect(second.notes.contains(.text(CheckWording.notConfirmed("The note is still empty", last: false))))
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -465,7 +465,9 @@ struct AgentLoopTests {
         s.verifyDone = true
         s.maxDoneRejections = 1
         let rig = Rig(turns: [VM.turn(["done \"a\""]), VM.turn(["done \"b\""])], roles: [.watcher: [VM.reply("NO\nnope"), VM.reply("NO\nnope")]], settings: s)
-        #expect(await rig.loop.run(task: "x") == .done(summary: "b", verified: nil))
+        // T8: after the cap, done ends the run without another check: not confirmed, with the reason.
+        #expect(await rig.loop.run(task: "x") == .done(summary: "b. The check of the screen did not confirm it: nope.", verified: false))
+        #expect(await rig.role(.watcher)?.sent.count == 1)
     }
 
     @Test(.timeLimit(.minutes(1)))

@@ -1,4 +1,5 @@
-// Replies without a command: what the loop reports and tells the model, in one place.
+// Replies without a command, and the result checks' bounds: what the loop reports and tells
+// the model, in one place.
 
 /// A reply that had no command (`AgentUpdate.noCommand`).
 public enum NoCommandReply: Hashable, Sendable {
@@ -28,5 +29,35 @@ public enum ReplyWording {
         case .empty(nil, _): "The reply was empty, so nothing ran."
         case .noCommand: "The reply had no command, so nothing ran."
         }
+    }
+}
+
+/// The words after the watcher's verdicts on `done` and on a stall.
+public enum CheckWording {
+    /// The model's next turn after the watcher said NO to its `done`. `last`: this was the
+    /// last check (the next `done` is taken without one).
+    public static func notConfirmed(_ reason: String, last: Bool) -> String {
+        "A check of the screen could not confirm that the task is done: \(bare(reason)). Input whose receipt was ok has run: "
+            + "do not send it again unless the new frame shows its result is missing. "
+            + (last ? "If the task is done, say done: it ends the task without another check." : "If the task is done, say done again.")
+    }
+
+    /// A run that ends with `done` after the watcher said NO too often: the actor's summary,
+    /// then the watcher's last reason, for the person.
+    public static func doneNotConfirmed(summary: String, reason: String) -> String {
+        let s = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (s.isEmpty ? "" : (s.hasSuffix(".") ? s + " " : s + ". ")) + "The check of the screen did not confirm it: \(bare(reason))."
+    }
+
+    /// A reason without its closing full stop (the sentence adds one).
+    static func bare(_ reason: String) -> String {
+        var r = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        while r.hasSuffix(".") { r.removeLast() }
+        return r
+    }
+
+    /// Why the run ends after the watcher found it stuck too often.
+    public static func noProgress(_ reason: String) -> String {
+        bare(reason).isEmpty ? "No progress." : "No progress: \(bare(reason))."
     }
 }

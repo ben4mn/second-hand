@@ -127,8 +127,10 @@ actor's session; `SessionChannel` serializes calls so a fallback call waits for
 the actor's turn to end.
 
 - **Watcher**: verifies `done` from a fresh frame (YES/NO; NO adds a note and the task
-  continues, at most `maxDoneRejections` times), and classifies stalls after
-  `stallTurns` turns without a screen change (PROGRESSING / STUCK / BLOCKED). With
+  continues; after `maxDoneRejections` NOs the next `done` ends the run as done, not
+  confirmed, with the last reason), and classifies stalls after `stallTurns` turns without
+  a screen change (PROGRESSING / STUCK / BLOCKED; a second STUCK in a run ends it as failed,
+  "No progress: <reason>."). With
   `verifyDoneOnlyWhenUnseen` (off by default) the check of `done` is skipped when that
   turn ran no input, the screen still shows the frame the actor saw, and no NO came since
   the last input. A `done` written in the same turn as input is always checked, whatever

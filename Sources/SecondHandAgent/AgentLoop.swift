@@ -297,8 +297,11 @@ public struct AgentSettings: Hashable, Sendable {
     /// the screen has not changed since the frame the actor saw (it judged the current
     /// screen itself). Off by default, so every `done` is checked.
     public var verifyDoneOnlyWhenUnseen: Bool = false
-    /// Times the watcher may reject `done` before the loop accepts it unverified.
+    /// Times the watcher may reject `done`: the next `done` then ends the run without another
+    /// check, as done but not confirmed, with the watcher's last reason.
     public var maxDoneRejections: Int = 2
+    /// STUCK verdicts on a stall in one run before it ends as failed (`CheckWording.noProgress`).
+    public var maxStuckVerdicts: Int = 2
     /// Let the safety model approve a flagged command without asking the user.
     public var safetyModelMayAutoApprove: Bool = false
     /// Retries of a turn that failed with a retryable error before anything ran.
@@ -428,6 +431,11 @@ public actor AgentLoop {
     /// Turns in a row whose reply had no command (`noCommandTurnsLimit`).
     private var turnsWithoutCommand = 0
     private var doneRejections = 0
+    /// The watcher's reason for its last NO to a `done`.
+    private var lastDoneRejection = ""
+    /// The watcher's STUCK verdicts in this run, and the failure they end it with.
+    private var stuckVerdicts = 0
+    private var stuckFailure: String?
     /// The watcher said NO to a `done` and no input has run since.
     private var doneRejectedSinceInput = false
     private var planned = false
@@ -573,6 +581,9 @@ public actor AgentLoop {
         failedTurns = 0
         turnsWithoutCommand = 0
         doneRejections = 0
+        lastDoneRejection = ""
+        stuckVerdicts = 0
+        stuckFailure = nil
         doneRejectedSinceInput = false
         planned = false
         stopRequested = false
@@ -1031,7 +1042,9 @@ public actor AgentLoop {
                 }
                 if verdict.accepted {
                     handle(.turnDrained(done: true))
-                    return .done(summary: summary, verified: verdict.verified)
+                    // Not confirmed: the person reads the watcher's last reason with the summary.
+                    let shown = verdict.verified == false ? CheckWording.doneNotConfirmed(summary: summary, reason: lastDoneRejection) : summary
+                    return .done(summary: shown, verified: verdict.verified)
                 }
                 pendingNotes.append(.text(verdict.note))
                 handle(.turnDrained(done: false))
@@ -1041,6 +1054,11 @@ public actor AgentLoop {
             if stopRequested { return finishStopped() }
             await afterTurnChecks(result)
             if stopRequested { return finishStopped() }
+            if let message = stuckFailure {
+                stuckFailure = nil
+                handle(.failed(message))
+                return .paused(.error(message))
+            }
         }
     }
 
@@ -2591,10 +2609,14 @@ public actor AgentLoop {
     ///
     /// A blind `done` (input ran earlier in the same turn, so the actor wrote it before it
     /// could see the result) is not a result: it is always checked, whatever `verifyDone`
-    /// says, and it is never accepted unchecked. When the watcher gives no verdict, or has
-    /// already rejected `maxDoneRejections` times, the loop drops it instead and the next
-    /// turn, with a fresh frame, may say `done` again.
+    /// says, and it is never accepted unchecked. When the watcher gives no verdict, the loop
+    /// drops it instead and the next turn, with a fresh frame, may say `done` again. After the
+    /// watcher said NO `maxDoneRejections` times, any `done` ends the run without another
+    /// check: done, not confirmed (a wrong NO must not keep the actor redoing its work).
     private func verifyDone(summary: String, turn r: TurnResult) async -> (accepted: Bool, verified: Bool?, note: String) {
+        // The watcher said NO `maxDoneRejections` times: no third check (it may not read the
+        // screen); the run ends, done but not confirmed, and the person sees why.
+        if doneRejections >= settings.maxDoneRejections, doneRejections > 0 { return (true, false, "") }
         let blind = r.inputExecuted > 0
         let unchecked: (accepted: Bool, verified: Bool?, note: String) = blind ? (false, nil, Self.blindDoneNote) : (true, nil, "")
         if blind {
@@ -2621,7 +2643,8 @@ public actor AgentLoop {
         doneRejections += 1
         doneRejectedSinceInput = true
         let reason = v.reason.isEmpty ? "the screen does not show the result" : v.reason
-        return (false, false, "A check of the screen says the task is not finished yet: \(reason). Continue the task.")
+        lastDoneRejection = reason
+        return (false, false, CheckWording.notConfirmed(reason, last: doneRejections >= settings.maxDoneRejections))
     }
 
     /// Why a blind `done` was not taken.
@@ -2669,6 +2692,11 @@ public actor AgentLoop {
         updateContinuation.yield(.watcher("\(r.verdict): \(r.reason)"))
         switch r.verdict {
         case "STUCK":
+            stuckVerdicts += 1
+            if stuckVerdicts >= max(1, settings.maxStuckVerdicts) {
+                stuckFailure = CheckWording.noProgress(r.reason) // the run ends after this turn
+                return
+            }
             pendingNotes.append(.text("You seem stuck: \(r.reason). Try a different approach."))
             if planningEnabled { await during(.recovering) { await timedPlan(reason: "The assistant is stuck: \(r.reason)") } }
         case "BLOCKED":

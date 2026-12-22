@@ -232,7 +232,7 @@ public actor InputExecutor: ActionExecutor {
     /// The receipt reason for a `click eN` that reaches Hands as it was written: the agent loop
     /// resolves it to `click x,y` at the element's center first, so this only happens to a
     /// caller that skips the loop. Nothing is posted.
-    public static let unresolvedElementClick = "unsupported: the agent loop clicks an element by id at the point it finds"
+    public static let unresolvedElementClick = "unsupported: the agent loop clicks a listed element at the point it finds"
 
     /// The next command is checked with `guard` (if it is a keyboard command): after the
     /// gate's lookup and the quiet wait, right before its first post, and before each chunk of

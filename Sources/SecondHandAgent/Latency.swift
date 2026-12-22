@@ -89,16 +89,21 @@ public struct TurnElementNumbers: Hashable, Sendable {
     public var elementsCount: Int?
     /// The read stopped at its time budget or element cap. Nil: no snapshot came.
     public var elementsTruncated: Bool?
-    /// Clicks by id (`click eN`) that found their element and ran.
+    /// Clicks on listed elements (`click "Label"`, `click eN`) that found their element and ran.
     public var elementClicks: Int
+    /// Of `elementClicks`, those whose element was picked by its label (`click "Label"`, or
+    /// `click eN "Label"`).
+    public var labelClicks: Int
     /// Clicks by coordinates, or where the pointer is, that ran.
     public var pointClicks: Int
 
-    public init(elementsMs: Double? = nil, elementsCount: Int? = nil, elementsTruncated: Bool? = nil, elementClicks: Int = 0, pointClicks: Int = 0) {
+    public init(elementsMs: Double? = nil, elementsCount: Int? = nil, elementsTruncated: Bool? = nil, elementClicks: Int = 0, labelClicks: Int = 0,
+                pointClicks: Int = 0) {
         self.elementsMs = elementsMs
         self.elementsCount = elementsCount
         self.elementsTruncated = elementsTruncated
         self.elementClicks = elementClicks
+        self.labelClicks = labelClicks
         self.pointClicks = pointClicks
     }
 }
@@ -121,6 +126,7 @@ public struct LatencySample: Hashable, Sendable, Codable {
     public let elementsCount: Int?
     public let elementsTruncated: Bool?
     public let elementClicks: Int?
+    public let labelClicks: Int?
     public let pointClicks: Int?
 
     public init(stage: LatencyStage, nanoseconds: UInt64, seq: Int? = nil, turn: Int? = nil, requestsSent: Int? = nil,
@@ -134,6 +140,7 @@ public struct LatencySample: Hashable, Sendable, Codable {
         elementsCount = elements?.elementsCount
         elementsTruncated = elements?.elementsTruncated
         elementClicks = elements?.elementClicks
+        labelClicks = elements?.labelClicks
         pointClicks = elements?.pointClicks
     }
 
@@ -175,6 +182,7 @@ public struct AgentLatencyReport: Hashable, Sendable, Codable {
         public var elementsCount: Int?
         public var elementsTruncated: Bool?
         public var elementClicks: Int?
+        public var labelClicks: Int?
         public var pointClicks: Int?
     }
 }
@@ -222,7 +230,8 @@ public final class AgentLatency: Sendable {
                                   samples: samples.map { .init(stage: $0.stage, ms: $0.milliseconds, seq: $0.seq, turn: $0.turn,
                                                                requestsSent: $0.requestsSent, elementsMs: $0.elementsMs,
                                                                elementsCount: $0.elementsCount, elementsTruncated: $0.elementsTruncated,
-                                                               elementClicks: $0.elementClicks, pointClicks: $0.pointClicks) },
+                                                               elementClicks: $0.elementClicks, labelClicks: $0.labelClicks,
+                                                               pointClicks: $0.pointClicks) },
                                   task: TaskLatency(samples))
     }
 

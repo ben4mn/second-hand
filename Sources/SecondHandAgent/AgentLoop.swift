@@ -301,9 +301,15 @@ public struct AgentSettings: Hashable, Sendable {
     /// complete. Recovery planning after failed turns runs either way.
     public var planFirst: Bool = false
     /// Ask the watcher to confirm `done` from a fresh frame (every `done`, and always one
-    /// written in the same turn as input). Off by default: `done` is taken at once, with no
-    /// watcher call.
+    /// written in the same turn as input). Off by default: no watcher call; a `done` is taken
+    /// when the model has seen a picture after the last input that ran (`doneUnseen`).
     public var verifyDone: Bool = false
+    /// Without `verifyDone`: take a `done` at once when no input by coordinates ran in its turn
+    /// (keys, typing, `open-app` and clicks on listed elements only), as before. Off by
+    /// default: a `done` in the same turn as any input waits for the next picture. On is
+    /// faster by one model call, but a wrong result can be reported as done. The actor's
+    /// prompt says which rule holds (`AgentPrompts.system(for:coordinateSpace:doneUnseen:)`).
+    public var doneUnseen: Bool = false
     /// With `verifyDone`: skip the check when the turn that wrote `done` ran no input and
     /// the screen has not changed since the frame the actor saw (it judged the current
     /// screen itself). Off, so with `verifyDone` every `done` is checked.
@@ -441,6 +447,9 @@ public enum AgentUpdate: Hashable, Sendable {
     case activity(AgentActivity?)
     /// The reply had no command (`ReplyWording.line` says it in a log).
     case noCommand(NoCommandReply)
+    /// A line of the reply that would have been a command did not parse (`invalidArguments`,
+    /// `lineTooLong`), so nothing after it in the turn ran. Sent when it is found.
+    case parseIssue(ParseIssue)
 }
 
 /// The coordinator. Drives turns on the actor session and executes each command as
@@ -1430,6 +1439,9 @@ public actor AgentLoop {
                     if self.state == .thinking { handle(.firstCommand) }
                 }
                 await process(c, parsedAt: parsedAt, turn: state)
+            case .issue(let i):
+                updateContinuation.yield(.parseIssue(i))
+                await stopAfterBadLine(i, turn: state)
             case .error(let e):
                 state.error = e
             case .finished(let u, let reason, let parseIssues):
@@ -1466,6 +1478,7 @@ public actor AgentLoop {
 
         marks.commands = commandSeqs.count
         marks.elementClicks = state.elementClicks
+        marks.labelClicks = state.labelClicks
         marks.pointClicks = state.pointClicks
         var result = TurnResult(end: .continue, error: state.error, inputExecuted: state.inputExecuted, inputOK: state.inputOK,
                                 startFrame: startFrame, abort: state.abort, noReply: state.stalledWithoutReply, marks: marks)
@@ -1650,7 +1663,15 @@ public actor AgentLoop {
         var held: [TurnItem] = []
         var sawToken = false
         func emit(_ i: TurnItem) {
-            if buffered, case .command = i { held.append(i) } else { sink.yield(i) }
+            if buffered, i.isParsed { held.append(i) } else { sink.yield(i) }
+        }
+        func emit(_ items: [ParserItem]) {
+            for item in items {
+                switch item {
+                case .command(let c): emit(.command(c, clock.now()))
+                case .issue(let i): if i.kind.dropsALine { emit(.issue(i)) }
+                }
+            }
         }
         defer { sink.finish() }
         while let e = await channel.next() {
@@ -1664,7 +1685,7 @@ public actor AgentLoop {
             case .actionText(let t):
                 if !sawToken { sawToken = true; sink.yield(.firstToken(clock.now())) }
                 if !t.allSatisfy(\.isWhitespace) { hadText.set() } // reasoning (`textDelta`) never counts
-                for c in parser.feed(t) { emit(.command(c, clock.now())) }
+                emit(parser.feedItems(t))
             case .textDelta(let t):
                 if !sawToken { sawToken = true; sink.yield(.firstToken(clock.now())) }
                 sink.yield(.thought(t))
@@ -1674,7 +1695,7 @@ public actor AgentLoop {
                 sink.yield(.error(m))
             case .turnFinished(let usage, let reason):
                 finished.set()
-                for c in parser.finish() { emit(.command(c, clock.now())) }
+                emit(parser.finishItems())
                 for h in held { sink.yield(h) }
                 sink.yield(.finished(usage, reason, parser.takeIssues()))
                 await channel.release()
@@ -1705,6 +1726,10 @@ public actor AgentLoop {
             if acts, case .unseen(let h)? = t.abort {
                 addReceipt(Receipt(seq: c.seq, outcome: h.receipt, startedAt: clock.now(), finishedAt: clock.now()), t)
             }
+            if t.badLine != nil, case .done = cmd, case .unseen(let h)? = t.abort {
+                // After a line that did not parse, `done` is not taken: the model is told so.
+                addReceipt(Receipt(seq: c.seq, outcome: h.receipt, startedAt: clock.now(), finishedAt: clock.now()), t)
+            }
             return
         }
         if t.doneSummary != nil, acts { return } // nothing runs after `done`
@@ -1730,8 +1755,27 @@ public actor AgentLoop {
         }
     }
 
-    /// `located`: a click by id, resolved to the center of the element `locate` just found.
-    private func runInput(_ c: ParsedCommand, parsedAt: MonotonicInstant, turn t: TurnState, located: Bool = false) async {
+    /// A line that would have been a command did not parse (`ParseIssue.Kind.dropsALine`):
+    /// nothing after it in the turn runs, because the model wrote the rest expecting it to
+    /// run first (a `key return` whose `type` was lost would send what is in the box), and a
+    /// `done` after it is not taken. What ran before it stands. Once a `done` was taken, or
+    /// the turn was already cut short, it changes nothing.
+    private func stopAfterBadLine(_ issue: ParseIssue, turn t: TurnState) async {
+        guard t.abort == nil, t.doneSummary == nil else { return }
+        t.badLine = issue.line
+        await abortTurn(.unseen(.afterBadLine(issue.line)))
+    }
+
+    /// A click on a listed element, resolved to the center of the element `locate` just found.
+    struct LocatedClick: Sendable {
+        /// Picked by its label (`ElementListText.pick`).
+        var labelChecked: Bool
+        /// For the receipt: which element the label picked, when the id written was another.
+        var note: String?
+    }
+
+    /// `located`: a click on a listed element, resolved to the center `locate` just found.
+    private func runInput(_ c: ParsedCommand, parsedAt: MonotonicInstant, turn t: TurnState, located: LocatedClick? = nil) async {
         let sentID = t.sentFrame.encoded.frameID
         let frameID = c.frame ?? sentID
         guard let mapper = mapper(for: frameID) else {
@@ -1743,12 +1787,13 @@ public actor AgentLoop {
             return
         }
 
-        if let id = c.command.element {
-            // A click by id: the element is found again now, before the review and before
-            // anything is posted, and its center is clicked like any click below.
-            guard let at = await locateElement(id, frame: frameID, mapper: mapper, command: c, turn: t) else { return }
-            let resolved = ParsedCommand(seq: c.seq, frame: c.frame, sourceLine: c.sourceLine, command: c.command.resolved(at: at))
-            await runInput(resolved, parsedAt: parsedAt, turn: t, located: true)
+        if let target = c.command.elementTarget {
+            // A click on a listed element (by label or id): the element is picked from the
+            // list and found again now, before the review and before anything is posted, and
+            // its center is clicked like any click below.
+            guard let found = await locateElement(target, frame: frameID, mapper: mapper, command: c, turn: t) else { return }
+            let resolved = ParsedCommand(seq: c.seq, frame: c.frame, sourceLine: c.sourceLine, command: c.command.resolved(at: found.at))
+            await runInput(resolved, parsedAt: parsedAt, turn: t, located: found.click)
             return
         }
 
@@ -1757,7 +1802,7 @@ public actor AgentLoop {
         // typing into one field must not make the click on the next field stale. A click by
         // id skips it: `locate` has just found its element there and on top.
         let point = c.command.anchor.map { mapper.screenPoint($0) }
-        if !located, let point, dependencies.frames.hasChanged(since: frameID, until: t.frameBeforeFirstInput, near: point,
+        if located == nil, let point, dependencies.frames.hasChanged(since: frameID, until: t.frameBeforeFirstInput, near: point,
                                                                radius: CGFloat(settings.staleRadiusPoints)) {
             // The same drop twice in a row (no input between): the pixels near the target keep
             // changing (a caret, a spinner). If the element under it is the one under it last
@@ -1906,7 +1951,7 @@ public actor AgentLoop {
             if stopRequested || t.abort != nil { return }
             // Just outside the working app's window, on another app: it would come to the front.
             // Every click by coordinates (any button, any count); a click by id was located.
-            if !located, let h = await nearMiss(under: clicked, at: p, turn: t, targets) {
+            if located == nil, let h = await nearMiss(under: clicked, at: p, turn: t, targets) {
                 if stopRequested || t.abort != nil { return }
                 await refuseUnseen(c, h, verdict: verdict, context: context, turn: t)
                 return
@@ -1930,14 +1975,20 @@ public actor AgentLoop {
         if t.frameBeforeFirstInput == nil { t.frameBeforeFirstInput = t.frameBeforeLastInput }
         var receipt = if let steps { await runKeyboard(c, steps: steps, mapper: mapper, turn: t) } else { await execute(c, mapper: mapper) }
         if c.command.category == .pointer {
-            // Whatever its receipt says, the model has not seen what it did (a `done` waits),
-            // unless it was a click by id that found its element and ran: it cannot miss.
+            // Whatever its receipt says, the model has not seen what it did (a `done` waits).
+            // With `doneUnseen`, clicks on listed elements that found their element and ran
+            // are the exception: they cannot miss it.
             t.pointerInputRan = true
             if case .click = c.command {} else { t.onlyClicksRan = false }
-            if !located || receipt.outcome != .ok { t.onlyElementClicksRan = false }
+            if located == nil || receipt.outcome != .ok { t.onlyElementClicksRan = false }
         }
         if case .click = c.command, receipt.outcome == .ok {
-            if located { t.elementClicks += 1 } else { t.pointClicks += 1 }
+            if let located {
+                t.elementClicks += 1
+                if located.labelChecked { t.labelClicks += 1 }
+            } else {
+                t.pointClicks += 1
+            }
         }
         switch c.command {
         case .click(let at, _, _):
@@ -1983,6 +2034,7 @@ public actor AgentLoop {
             }
         }
         if !c.textAlreadyStreamed { await record(.commandToExecuted, from: parsedAt, to: receipt.finishedAt, seq: c.seq, turn: t.number) }
+        if receipt.outcome == .ok, let note = located?.note { receipt = receipt.noting(note) }
         addReceipt(receipt, t)
         await audit(c, verdict: verdict, context: context, receipt: receipt)
         t.inputExecuted += 1
@@ -2219,7 +2271,9 @@ public actor AgentLoop {
             guard let targets = dependencies.targets else { return true }
             if let now = await focusAfterOpenApp(bundleID, since: at, targets), !stopRequested {
                 t.expectedFocus = .reading(now, .notSeen)
-                t.workingApp = now.frontmostPID
+                // The app `open-app` brought forward, as its focus names it (the front-app
+                // reading agrees by now): the turn's keys and typing go there and nowhere else.
+                t.workingApp = now.pid ?? now.frontmostPID
                 return true
             }
             t.expectedFocus = .none
@@ -2294,12 +2348,16 @@ public actor AgentLoop {
     static func isTypedText(_ step: KeyboardStep) -> Bool { step.kind == .inPlace && step.command.keyword == "type" }
 
     /// Rule 3: the focus of the app `open-app` brought to the front (its bundle id), once it is
-    /// there, waiting up to `shortcutFocusWaitMs` from `since`. Nil if it did not arrive.
+    /// there and the front-app reading agrees, waiting up to `shortcutFocusWaitMs` from `since`.
+    /// Nil if it did not arrive. Live, right after the app comes forward, the focus can already
+    /// be in it while the reading still names the app in front before (the workspace's
+    /// frontmost app refreshes only when the main run loop turns): accepting the focus then
+    /// made the old app the working app, and the turn's `type` was held back.
     private func focusAfterOpenApp(_ bundleID: String?, since: MonotonicInstant, _ targets: any TargetIdentifying) async -> TargetIdentity? {
         let deadline = since.nanoseconds &+ UInt64(max(0, settings.shortcutFocusWaitMs)) * 1_000_000
         while !stopRequested {
             if let now = await untilStopped({ await targets.identity(at: nil) }) ?? nil, now.isUsableFocus,
-               bundleID.map({ now.bundleID == $0 }) ?? (now.pid == now.frontmostPID) {
+               bundleID.map({ now.bundleID == $0 && (now.frontmostPID == nil || now.frontmostPID == now.pid) }) ?? (now.pid == now.frontmostPID) {
                 return now
             }
             if clock.now().nanoseconds >= deadline { return nil }
@@ -2567,25 +2625,46 @@ public actor AgentLoop {
         return .nearMiss(app: workingFacts.name, other: under.appName ?? otherFacts.name)
     }
 
-    /// `click eN`: finds element N of the list sent with `frame` again, right before the click
-    /// (`ElementSource.locate`), and answers its center in `mapper`'s picture coordinates. A
-    /// miss (no list held for that frame, the id not in it, the element gone, disabled,
-    /// covered, or off the screen or the picture) gives the command its receipt and drops the
-    /// rest of the turn like a stale click, so the next turn has a new picture and list. Nil
-    /// then, and when the turn was stopped or dropped meanwhile.
-    private func locateElement(_ id: ElementID, frame: FrameID, mapper: CoordinateMapper, command c: ParsedCommand, turn t: TurnState) async -> ActionPoint? {
-        var miss = ElementMiss.notListed
-        if let list = heldLists[frame], let source = dependencies.elements {
-            guard let found = await untilStopped({ await source.locate(id, in: list) }), t.abort == nil, !stopRequested else { return nil }
-            switch found {
-            case .success(let rect):
-                if let at = ElementListText.pictureCoordinates(CGPoint(x: rect.midX, y: rect.midY), mapper) { return at }
-                miss = .offScreen // it moved off the picture the command's frame was taken from
-            case .failure(let m):
-                miss = m
+    /// `click "Label"`, `click eN`, `click eN "Label"`: picks the element from the list sent
+    /// with `frame` (`ElementListText.pick`: only what the model was shown counts), finds it
+    /// again right before the click (`ElementSource.locate`), and answers its center in
+    /// `mapper`'s picture coordinates. A miss (no list held for that frame, no element or
+    /// several with the label, an id the list does not hold or did not show, the element
+    /// gone, disabled, covered, or off the screen or the picture) gives the command its
+    /// receipt and drops the rest of the turn like a stale click, so the next turn has a new
+    /// picture and list. Nil then, and when the turn was stopped or dropped meanwhile.
+    private func locateElement(_ target: ElementTarget, frame: FrameID, mapper: CoordinateMapper, command c: ParsedCommand,
+                               turn t: TurnState) async -> (at: ActionPoint, click: LocatedClick)? {
+        let list = heldLists[frame]
+        let held: HeldBack
+        switch ElementListText.pick(target, in: list?.elements ?? []) {
+        case .element(let id, let checked, let instead):
+            // A click by label names the element by its label; one by id, by its id.
+            let name = checked ? ElementListText.quoted(list?.element(id)?.label ?? target.label ?? "") : "\(id)"
+            var miss = ElementMiss.notListed
+            if let list, let source = dependencies.elements {
+                guard let found = await untilStopped({ await source.locate(id, in: list) }), t.abort == nil, !stopRequested else { return nil }
+                switch found {
+                case .success(let rect):
+                    if let at = ElementListText.pictureCoordinates(CGPoint(x: rect.midX, y: rect.midY), mapper) {
+                        return (at, LocatedClick(labelChecked: checked, note: instead.map { "clicked \(name) (\(id), not \($0))" }))
+                    }
+                    miss = .offScreen // it moved off the picture the command's frame was taken from
+                case .failure(let m):
+                    miss = m
+                }
             }
+            held = .elementMissed(name, miss)
+        case .notListed(let id):
+            held = .elementMissed(id, .notListed)
+        case .idNotShown(let id):
+            held = .idNotShown(id)
+        case .noSuchLabel(let label):
+            held = .noSuchLabel(label)
+        case .sharedLabel(let label, let ids):
+            held = .sharedLabel(label, ids)
         }
-        let r = Receipt(seq: c.seq, outcome: HeldBack.elementMissed(id, miss).receipt, startedAt: clock.now(), finishedAt: clock.now())
+        let r = Receipt(seq: c.seq, outcome: held.receipt, startedAt: clock.now(), finishedAt: clock.now())
         addReceipt(r, t)
         await audit(c, verdict: nil, context: nil, receipt: r)
         t.missedSeq = c.seq
@@ -2957,11 +3036,10 @@ public actor AgentLoop {
             addReceipt(Receipt(seq: c.seq, outcome: answer == .approved ? .ok : answer.receiptOutcome(turn: t, replan: replanPending),
                                startedAt: now, finishedAt: clock.now()), t)
         case .done(let summary):
-            if !settings.verifyDone, t.pointerInputRan, !t.onlyElementClicksRan {
-                // Written before the model could see what its clicks did (they may have missed):
-                // the turn ends, and the next one, with the picture after them, may say done.
-                // Clicks by id that found their element cannot miss it: then `done` is taken.
-                let h = HeldBack.doneBeforeSeeing(clicksOnly: t.onlyClicksRan)
+            if !settings.verifyDone, let h = doneWaits(t) {
+                // Written before the model could see what its input did (a click may miss, a
+                // line may be lost, Return may repeat a sum): the turn ends, and the next one,
+                // with the picture after that input, may say done.
                 addReceipt(Receipt(seq: c.seq, outcome: h.receipt, startedAt: now, finishedAt: now), t)
                 await abortTurn(.unseen(h))
                 break
@@ -2972,6 +3050,18 @@ public actor AgentLoop {
             break
         }
         await audit(c, verdict: nil, context: nil, receipt: t.receipts.last { $0.seq == c.seq })
+    }
+
+    /// Why a `done` in turn `t` waits for the next picture; nil when it is taken now. By
+    /// default it waits after any input of the turn (keys, typing, clicks, `open-app`): the
+    /// model has not seen a picture taken after it. With `doneUnseen` it waits only after
+    /// input by coordinates (a click on a listed element that ran cannot miss it).
+    private func doneWaits(_ t: TurnState) -> HeldBack? {
+        if settings.doneUnseen {
+            guard t.pointerInputRan, !t.onlyElementClicksRan else { return nil }
+            return .doneBeforeSeeing(t.onlyClicksRan ? "clicks" : "mouse input")
+        }
+        return t.inputExecuted > 0 ? .doneBeforeSeeing("actions") : nil
     }
 
     /// Blocks on the user's approval. A decline drops the rest of the turn. What the agent
@@ -3797,8 +3887,18 @@ private enum TurnItem: Sendable {
     case firstToken(MonotonicInstant)
     case thought(String)
     case command(ParsedCommand, MonotonicInstant)
+    /// A line that did not parse (`ParseIssue.Kind.dropsALine`), in stream order.
+    case issue(ParseIssue)
     case error(ModelError)
     case finished(TokenUsage, StopReason, [ParseIssue])
+
+    /// What the parser gives: held back to the end of the turn in classic mode.
+    var isParsed: Bool {
+        switch self {
+        case .command, .issue: true
+        default: false
+        }
+    }
 }
 
 /// Mutable state of the turn in flight. Only touched on the loop's actor.
@@ -3842,15 +3942,19 @@ private final class TurnState {
     var inputExecuted = 0
     var inputOK = 0
     /// Pointer input went to Hands in this turn (a click, drag, scroll, move or held button):
-    /// without `verifyDone` a `done` in the same reply waits for the next picture, unless all
-    /// of it was clicks by id that found their element and ran (`onlyElementClicksRan`).
-    /// `onlyClicksRan`: all of it was clicks (for the receipt's words).
+    /// with `doneUnseen` a `done` in the same reply waits for the next picture, unless all of
+    /// it was clicks on listed elements that found their element and ran
+    /// (`onlyElementClicksRan`). `onlyClicksRan`: all of it was clicks (for the receipt's words).
     var pointerInputRan = false
     var onlyClicksRan = true
     var onlyElementClicksRan = true
-    /// Clicks that ran with an ok receipt: by id, and by coordinates or where the pointer is.
+    /// Clicks that ran with an ok receipt: on listed elements (of them, those picked by their
+    /// label), and by coordinates or where the pointer is.
     var elementClicks = 0
+    var labelClicks = 0
     var pointClicks = 0
+    /// The line of the reply that did not parse and stopped the turn (`stopAfterBadLine`).
+    var badLine: Int?
     /// The click by id that did not find its element (the rest of the turn is held back).
     var missedSeq: Int?
     var lastInputFinishedAt: MonotonicInstant?
@@ -3986,12 +4090,13 @@ private struct TurnMarks {
     var elementsMs: Double?
     var elementsCount: Int?
     var elementsTruncated: Bool?
-    /// Clicks that ran: by id, and by coordinates.
+    /// Clicks that ran: on listed elements (of them, by label), and by coordinates.
     var elementClicks = 0
+    var labelClicks = 0
     var pointClicks = 0
 
     var elementNumbers: TurnElementNumbers {
         TurnElementNumbers(elementsMs: elementsMs, elementsCount: elementsCount, elementsTruncated: elementsTruncated,
-                           elementClicks: elementClicks, pointClicks: pointClicks)
+                           elementClicks: elementClicks, labelClicks: labelClicks, pointClicks: pointClicks)
     }
 }

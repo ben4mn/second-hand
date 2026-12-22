@@ -294,10 +294,10 @@ struct HeldBack: Hashable, Sendable {
     static let focusMovedWhileTyping = HeldBack(why: "the keyboard focus moved while typing",
                                                 then: "you now see where it is. Check what was typed, then send the rest again if it still applies.")
 
-    /// `done` in the same reply as pointer input, without `verifyDone`: the model has not seen
-    /// what that input did. `clicksOnly`: every pointer command that ran was a click.
-    static func doneBeforeSeeing(clicksOnly: Bool) -> HeldBack {
-        HeldBack(why: "you have not seen the result of your \(clicksOnly ? "clicks" : "mouse input") yet",
+    /// `done` in the same reply as input, without `verifyDone`: the model has not seen what
+    /// that input did. `what`: `actions`; with `doneUnseen`, `clicks` or `mouse input`.
+    static func doneBeforeSeeing(_ what: String) -> HeldBack {
+        HeldBack(why: "you have not seen the result of your \(what) yet",
                  then: "look at the new picture and write done if it shows the task is complete, or correct it.",
                  advice: "Look at the new picture and write done if it shows the task is complete, or correct it.")
     }
@@ -311,14 +311,41 @@ struct HeldBack: Hashable, Sendable {
                         advice: "Aim inside the window, or use open-app to switch apps.")
     }
 
-    /// A click by id whose element was not found again (`ElementMiss`): `e7 is gone`. Ids mean
-    /// something only in their own list, so the model picks again from the new one.
-    static func elementMissed(_ id: ElementID, _ miss: ElementMiss) -> HeldBack {
-        HeldBack(why: "\(id) \(miss.words)", then: "you now see the newest screen. Pick it from the new list.",
+    /// A click on a listed element that was not found again (`ElementMiss`): `e7 is gone`, or
+    /// by label `"Save" is disabled`. Ids mean something only in their own list, so the model
+    /// picks again from the new one.
+    static func elementMissed(_ id: ElementID, _ miss: ElementMiss) -> HeldBack { elementMissed("\(id)", miss) }
+
+    /// `name`: the id (`e7`) or the quoted label (`"Save"`).
+    static func elementMissed(_ name: String, _ miss: ElementMiss) -> HeldBack {
+        HeldBack(why: "\(name) \(miss.words)", then: "you now see the newest screen. Pick it from the new list.",
                  advice: "Pick it from the new list.")
     }
 
-    /// The rest of a turn after a click by id that did not find its element (`#3`).
+    /// `click "Label"` where no listed element has the label.
+    static func noSuchLabel(_ label: String) -> HeldBack {
+        HeldBack(why: "no element is labelled \(ElementListText.quoted(label))", then: "you now see the newest screen. Pick it from the new list.",
+                 advice: "Pick it from the new list.")
+    }
+
+    /// `click "Label"` where several listed elements have the label (their lines show ids).
+    static func sharedLabel(_ label: String, _ ids: [ElementID]) -> HeldBack {
+        HeldBack(why: "\(ElementListText.quoted(label)) is the label of \(ids.map(String.init(describing:)).joined(separator: ", "))",
+                 then: "click one by id from the new list.", advice: "Click one by id from the new list.")
+    }
+
+    /// `click eN` where the list did not show `eN` (its label names it).
+    static func idNotShown(_ id: ElementID) -> HeldBack {
+        HeldBack(why: "\(id) is not an id in the newest list", then: "click by label.", advice: "Click by label.")
+    }
+
+    /// The rest of a turn after a line of the reply that did not parse (`line`).
+    static func afterBadLine(_ line: Int) -> HeldBack {
+        HeldBack(why: "line \(line) of your reply was not understood, so the rest of the turn did not run",
+                 then: "you now see the newest screen. Send this again if it still applies.")
+    }
+
+    /// The rest of a turn after a click on a listed element that did not find it (`#3`).
     static func afterMissed(_ seq: Int) -> HeldBack {
         HeldBack(why: "#\(seq) did not find its element, so the rest of the turn did not run",
                  then: "you now see the newest screen. Send this again if it still applies.")

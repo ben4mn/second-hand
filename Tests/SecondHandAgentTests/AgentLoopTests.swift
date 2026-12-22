@@ -415,17 +415,18 @@ struct AgentLoopTests {
         #expect(await rig.loop.run(task: "x") == .done(summary: "open", verified: true))
     }
 
-    /// Change 2: by default `done` is taken at once. No watcher call, not even for a `done`
-    /// written in the same turn as keyboard input. (After pointer input it waits for the next
-    /// picture, still with no watcher call: SpeedLoopTests.)
+    /// Change 2: by default no watcher checks `done`. One written in the same turn as input
+    /// (keyboard input too) waits for the next picture, still with no watcher call; with
+    /// `doneUnseen` one after keyboard input is taken at once (SpeedLoopTests).
     @Test(.timeLimit(.minutes(1)))
-    func doneIsTakenAtOnceByDefaultEvenAfterInput() async throws {
-        #expect(!AgentSettings().verifyDone && !AgentSettings().verifyDoneOnlyWhenUnseen)
-        let rig = Rig(turns: [VM.turn(["type \"milk\"", "done \"wrote milk\""])], roles: [.watcher: [VM.reply("NO\nnot there")]],
+    func doneHasNoWatcherCallByDefaultAndWaitsForThePictureAfterInput() async throws {
+        #expect(!AgentSettings().verifyDone && !AgentSettings().verifyDoneOnlyWhenUnseen && !AgentSettings().doneUnseen)
+        let rig = Rig(turns: [VM.turn(["type \"milk\"", "done \"wrote milk\""]), VM.turn(["done \"wrote milk\""])],
+                      roles: [.watcher: [VM.reply("NO\nnot there")]],
                       settings: { var s = AgentSettings(); s.promptMinVisibleMs = 0; return s }())
         #expect(await rig.loop.run(task: "write milk") == .done(summary: "wrote milk", verified: nil))
         #expect(await rig.role(.watcher)?.sent.isEmpty == true, "no watcher call")
-        #expect(await rig.actor.sent.count == 1, "and no extra actor turn")
+        #expect(await rig.actor.sent.count == 2, "one more actor turn, with the picture after the typing")
     }
 
     /// A slow local watcher timed out and an unfinished task was reported as plainly done.
@@ -696,7 +697,8 @@ struct AgentLoopTests {
 
     @Test(.timeLimit(.minutes(1)))
     func modelConfirmWaitsForTheUser() async throws {
-        let rig = Rig(turns: [VM.turn(["confirm \"Delete 3 files?\"", "key cmd+delete", "done \"deleted\""])], safety: AllowAll())
+        let rig = Rig(turns: [VM.turn(["confirm \"Delete 3 files?\"", "key cmd+delete", "done \"deleted\""]), VM.turn(["done \"deleted\""])],
+                      safety: AllowAll())
         let outcome = await whileRunning(rig) { loop in
             #expect(await waitForConfirmation(loop) == "Delete 3 files?")
             await loop.confirmPending(true)
@@ -718,7 +720,7 @@ struct AgentLoopTests {
 
     @Test(.timeLimit(.minutes(1)))
     func credentialLikeStreamedTextNeedsApprovalOncePerLine() async throws {
-        let rig = Rig(turns: [VM.turn(["type \"token: abc123\"", "done \"typed\""])], roles: [.safety: [VM.reply("CONFIRM")]])
+        let rig = Rig(turns: [VM.turn(["type \"token: abc123\"", "done \"typed\""]), VM.turn(["done \"typed\""])], roles: [.safety: [VM.reply("CONFIRM")]])
         let outcome = await whileRunning(rig) { loop in
             #expect(await waitForConfirmation(loop) == "The text looks like a password or key")
             await loop.confirmPending(true)
@@ -1014,10 +1016,12 @@ struct AgentLoopTests {
 
     @Test(.timeLimit(.minutes(1)))
     func invalidLinesAreReportedBack() async throws {
-        let rig = Rig(turns: [VM.turn(["click here please", "type hello"]), VM.turn(["done"])])
+        let rig = Rig(turns: [VM.turn(msPerLine: 0, ["click here please", "type hello"]), VM.turn(["done"])])
         _ = await rig.loop.run(task: "x")
         let second = try #require(await rig.actor.sent.dropFirst().first)
-        #expect(second.notes.contains { if case .parseIssues(let i) = $0 { i.count == 2 } else { false } })
+        let issues: [ParseIssue] = second.notes.compactMap { n -> [ParseIssue]? in if case .parseIssues(let i) = n { i } else { nil } }.first ?? []
+        #expect(issues.first?.line == 1 && issues.first?.kind == .invalidArguments, "the line that stopped the turn")
+        #expect(issues.allSatisfy { $0.kind == .invalidArguments })
     }
 
     @Test(.timeLimit(.minutes(1)))

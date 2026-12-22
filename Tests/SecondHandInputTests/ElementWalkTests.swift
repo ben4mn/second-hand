@@ -365,13 +365,15 @@ private func browser(links: Int) -> FakeTree {
 // MARK: - Hands
 
 @Suite struct ElementClickExecutorTests {
-    /// The agent loop resolves a click by id to a point first; one that reaches Hands as written
+    /// The agent loop resolves a click on a listed element to a point first; one that reaches Hands as written
     /// is refused and posts nothing (it has no point: it must never click where the pointer is).
     @Test func anUnresolvedElementClickIsRefused() async {
         let rig = Rig()
-        let r = await rig.run(.clickElement(ElementID(7), button: .left, count: 1))
-        #expect(r.outcome == .failed(reason: "unsupported: the agent loop clicks an element by id at the point it finds"))
-        #expect(InputExecutor.unresolvedElementClick == "unsupported: the agent loop clicks an element by id at the point it finds")
+        let r = await rig.run(.clickElement(.id(ElementID(7)), button: .left, count: 1))
+        #expect(r.outcome == .failed(reason: "unsupported: the agent loop clicks a listed element at the point it finds"))
+        let byLabel = await rig.run(.clickElement(.label("Save"), button: .left, count: 1))
+        #expect(byLabel.outcome == .failed(reason: InputExecutor.unresolvedElementClick))
+        #expect(InputExecutor.unresolvedElementClick == "unsupported: the agent loop clicks a listed element at the point it finds")
         #expect(rig.events.isEmpty)
     }
 }

@@ -147,6 +147,12 @@ private struct WindowRig {
         let watcher = VirtualModel(clock: clock, turns: watcherTurns ?? Array(repeating: VM.reply("YES\nthe screen shows it"), count: 20))
         var settings = testAgentSettings()
         settings.interruptEventGraceMs = 2000
+        // These suites check the focus rules and the window around prompts, with flows
+        // written as one turn that ends with `done` after keyboard input. The `done` rule
+        // (a `done` waits for the picture after input) has its own tests (SpeedLoopTests,
+        // ElementLoopTests, and below where a test sets this off), so here `done` is taken
+        // at once after keys, as before.
+        settings.doneUnseen = true
         configure(&settings)
         let clock = self.clock
         let source: any FrameSource = settling ? SettlingFrames(inner: frames, clock: clock) : frames
@@ -1366,17 +1372,22 @@ func aSheetThatOpensBeforeTypeDropsIt() async throws {
     #expect(sent[1].focus == "TextEdit, text field \"Save As\"")
 }
 
-/// Change 2: without `verifyDone` (the default, `--verify-done never`) a `done` written in the
-/// same turn as input is taken at once: no watcher call, no extra turn.
-@Test(.timeLimit(.minutes(1)))
-func aBlindDoneIsTakenAtOnceWithVerificationOff() async throws {
+/// Change 2: without `verifyDone` (the default, `--verify-done never`) no watcher call is made.
+/// A `done` written in the same turn as input waits for the next picture (live, a `done` taken
+/// at once after keys reported wrong results); with `doneUnseen` it is taken at once.
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func aBlindDoneHasNoWatcherCallWithVerificationOff(doneUnseen: Bool) async throws {
     let clock = VirtualClock()
     let desktop = Desktop(clock: clock, focus: document)
     let rig = WindowRig(turns: [VM.turn(["type \"milk\"", "done \"wrote milk\""]), VM.turn(["done \"wrote milk\""])],
-                        clock: clock, policy: AllowAllPolicy(), targets: desktop, watcher: []) { $0.verifyDone = false }
+                        clock: clock, policy: AllowAllPolicy(), targets: desktop, watcher: []) {
+        $0.verifyDone = false
+        $0.doneUnseen = doneUnseen
+    }
     desktop.watch(rig.sink)
     #expect(await rig.loop.run(task: "write milk") == .done(summary: "wrote milk", verified: nil), "taken as given")
-    #expect(await rig.actor.sent.count == 1, "no extra actor turn")
+    #expect(await rig.actor.sent.count == (doneUnseen ? 1 : 2), doneUnseen ? "no extra actor turn" : "one more turn, with the picture after the typing")
+    #expect(desktop.typed == [.init(app: "TextEdit", text: "milk")], "typed once")
 }
 
 /// With `verifyDone` (`--verify-done always` or `unseen`) a blind `done` is still always checked.
@@ -2451,6 +2462,72 @@ private let untitledWindow = focus("TextEdit", pid: 41, bundle: "com.apple.TextE
                                    says: "standard window")
 private let untitledText = focus("TextEdit, Untitled", pid: 41, bundle: "com.apple.TextEdit", window: "untitled", element: "text", role: "AXTextArea",
                                  says: "text area")
+
+/// Live (22 Dec): Calculator in front; `open-app "TextEdit"`, `key cmd+n`, `type` in one turn.
+/// TextEdit's focus was there at once, but the front-app reading still named Calculator for a
+/// moment, so Calculator became the working app and the `type` was held back after cmd+n. The
+/// loop now waits (inside open-app's focus wait) for the reading to agree, and TextEdit is the
+/// working app: all three run in the one turn.
+@Test(.timeLimit(.minutes(1)))
+func aStaleFrontAppReadingAfterOpenAppDoesNotHoldTheTypeBack() async throws {
+    let clock = VirtualClock()
+    let desktop = Desktop(clock: clock, focus: calculator)
+    let workspace = FakeWorkspace(clock: clock, installed: [LaunchableApp(name: "TextEdit", bundleID: "com.apple.TextEdit", isRunning: true)],
+                                  front: "com.apple.calculator")
+    // TextEdit's document has the focus at once; the front app reads as Calculator for 150 ms.
+    let stale = { var t = document; t.frontmostPID = calculator.pid; return t }()
+    workspace.cameToFront = { _ in
+        desktop.setFocus(stale)
+        desktop.later(150) { $0.setFocus(document) }
+    }
+    desktop.react = { d, code, flags in if code == 45, flags.contains(.maskCommand) { d.later(300) { $0.setFocus(untitledText) } } } // cmd+n
+    let rig = WindowRig(turns: [VM.turn(["open-app \"TextEdit\"", "key cmd+n", "type \"x\""]), VM.turn(["done \"written\""])],
+                        clock: clock, policy: AllowAllPolicy(), targets: desktop, launcher: workspace)
+    desktop.watch(rig.sink)
+    #expect(await rig.loop.run(task: "Write x in a new TextEdit document.") == .done(summary: "written", verified: nil))
+    #expect(desktop.typed == [.init(app: "TextEdit, Untitled", text: "x")], "into the new window, in the first turn")
+    let sent = await rig.actor.sent
+    try #require(sent.count == 2)
+    #expect(sent[1].receipts.map(\.outcome) == [.ok, .ok, .ok], "all three ran in the one turn")
+}
+
+/// The mirror: when the focus really goes to a third app after cmd+n, the `type` is still
+/// held back, and nothing is typed anywhere.
+@Test(.timeLimit(.minutes(1)))
+func aTypeAfterOpenAppIsStillHeldBackWhenTheFocusGoesToAThirdApp() async throws {
+    let clock = VirtualClock()
+    let desktop = Desktop(clock: clock, focus: calculator)
+    let workspace = FakeWorkspace(clock: clock, installed: [LaunchableApp(name: "TextEdit", bundleID: "com.apple.TextEdit", isRunning: true)],
+                                  front: "com.apple.calculator")
+    let stale = { var t = document; t.frontmostPID = calculator.pid; return t }()
+    workspace.cameToFront = { _ in
+        desktop.setFocus(stale)
+        desktop.later(150) { $0.setFocus(document) }
+    }
+    desktop.react = { d, code, flags in if code == 45, flags.contains(.maskCommand) { d.later(300) { $0.setFocus(chatPrompt) } } } // cmd+n
+    let rig = WindowRig(turns: [VM.turn(["open-app \"TextEdit\"", "key cmd+n", "type \"x\""]), VM.turn(["done \"no\""])],
+                        clock: clock, policy: AllowAllPolicy(), targets: desktop, launcher: workspace)
+    desktop.watch(rig.sink)
+    #expect(await rig.loop.run(task: "x") == .done(summary: "no", verified: nil))
+    #expect(desktop.typed.isEmpty, "nothing typed into the chat app, or anywhere")
+    let sent = await rig.actor.sent
+    try #require(sent.count == 2)
+    #expect(sent[1].receipts.map(\.outcome) == [.ok, .ok, heldBack(after: "key cmd+n")])
+}
+
+/// A `done` after an `open-app` that ran waits for the picture after it, like any input.
+@Test(.timeLimit(.minutes(1)))
+func aDoneAfterOpenAppWaitsForTheNextPicture() async throws {
+    let clock = VirtualClock()
+    let workspace = FakeWorkspace(clock: clock, installed: [calculatorApp])
+    let rig = WindowRig(turns: [VM.turn(["open-app \"Calculator\"", "done \"opened\""]), VM.turn(["done \"opened\""])], clock: clock,
+                        policy: AllowAllPolicy(), launcher: workspace) { $0.doneUnseen = false }
+    #expect(await rig.loop.run(task: "x") == .done(summary: "opened", verified: nil))
+    let sent = await rig.actor.sent
+    try #require(sent.count == 2)
+    #expect(sent[1].receipts.map(\.modelText).last == "#2 not run: you have not seen the result of your actions yet; look at the new picture "
+                + "and write done if it shows the task is complete, or correct it.")
+}
 
 /// Live: `open-app "TextEdit"`, `key cmd+n`, `type`: the new window was there, but its text area
 /// had no keyboard focus yet at the first settled focus read, so the text was held back. The

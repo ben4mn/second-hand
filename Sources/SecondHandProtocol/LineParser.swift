@@ -208,6 +208,21 @@ struct ArgScanner {
         return ElementID(n)
     }
 
+    /// A label in quotes (`"Save"`, a JSON string like `type`'s) at the cursor; nil when the
+    /// next character is not `"`. Unterminated or blank labels are errors: a click must name
+    /// exactly what it means.
+    mutating func optionalLabel() throws -> String? {
+        skipSpaces()
+        guard peek() == 0x22 else { return nil }
+        i += 1
+        let d = JSONString.decode(b, from: i, end: end, final: true)
+        i = d.next
+        guard d.closed else { throw ArgError(message: "unterminated label") }
+        let label = String(decoding: d.bytes, as: UTF8.self)
+        guard !label.allSatisfy(\.isWhitespace) else { throw ArgError(message: "empty label") }
+        return label
+    }
+
     /// Optional `,` separator between numbers (spaces also separate).
     mutating func comma() { skipSpaces(); _ = eat(0x2C) }
 
@@ -504,10 +519,17 @@ enum LineParser {
         }
     }
 
-    /// `click [x,y | eN] [left|right|middle] [xN]` and its aliases.
+    /// `click [x,y | eN | "Label" | eN "Label"] [left|right|middle] [xN]` and its aliases.
     private static func click(_ s: inout ArgScanner, _ button: MouseButton, _ count: Int) throws -> Command {
         let element = try s.optionalElement()
-        var at = element == nil ? try s.optionalPoint() : nil
+        let label = try s.optionalLabel()
+        let target: ElementTarget? = switch (element, label) {
+        case let (id?, l?): .idAndLabel(id, l)
+        case let (id?, nil): .id(id)
+        case let (nil, l?): .label(l)
+        case (nil, nil): nil
+        }
+        var at = target == nil ? try s.optionalPoint() : nil
         var button = button, count = count
         while !s.isDone() {
             let w = s.word()!
@@ -515,13 +537,13 @@ enum LineParser {
                 button = b
             } else if w.hasPrefix("x"), let n = Int(w.dropFirst()), (1...10).contains(n) {
                 count = n
-            } else if w == "at", at == nil, element == nil {
+            } else if w == "at", at == nil, target == nil {
                 at = try s.point()
             } else {
                 throw ArgError(message: "unexpected '\(w)'")
             }
         }
-        if let element { return .clickElement(element, button: button, count: count) }
+        if let target { return .clickElement(target, button: button, count: count) }
         return .click(at: at, button: button, count: count)
     }
 

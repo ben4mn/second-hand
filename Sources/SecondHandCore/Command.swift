@@ -59,6 +59,35 @@ public enum MoveSpeed: String, Hashable, Sendable, Codable, CaseIterable {
     case smooth
 }
 
+/// What a click on a listed element names (`click e7`, `click "Save"`, `click e7 "Save"`).
+/// The agent loop picks the element from the list sent with the command's frame
+/// (`ElementListText.pick`), then finds it again at click time.
+public enum ElementTarget: Hashable, Sendable {
+    /// `e7`: the element listed under id 7.
+    case id(ElementID)
+    /// `"Save"`: the one listed element with this label.
+    case label(String)
+    /// `e7 "Save"`: element 7 when its label is "Save"; otherwise the one element labelled
+    /// "Save", if there is exactly one.
+    case idAndLabel(ElementID, String)
+
+    /// The id written, if any.
+    public var id: ElementID? {
+        switch self {
+        case .id(let id), .idAndLabel(let id, _): id
+        case .label: nil
+        }
+    }
+
+    /// The label written, if any.
+    public var label: String? {
+        switch self {
+        case .label(let l), .idAndLabel(_, let l): l
+        case .id: nil
+        }
+    }
+}
+
 /// What the agent loop does with a command. Used for routing.
 public enum CommandCategory: String, Hashable, Sendable, CaseIterable {
     /// `frame`: changes parser state only, nothing executes.
@@ -91,10 +120,11 @@ public enum Command: Hashable, Sendable {
     case move(to: ActionPoint, speed: MoveSpeed?)
     /// `click [x,y] [left|right|middle] [xN]`. `at == nil` clicks where the pointer is.
     case click(at: ActionPoint?, button: MouseButton, count: Int)
-    /// `click eN [left|right|middle] [xN]`: clicks the center of element `eN` of the element
-    /// list sent with the turn. The agent loop finds the element again at click time
-    /// (`ElementSource.locate`) and runs it as a `click` at that point (`resolved(at:)`).
-    case clickElement(ElementID, button: MouseButton, count: Int)
+    /// `click eN|"Label"|eN "Label" [left|right|middle] [xN]`: clicks the center of a listed
+    /// element of the element list sent with the turn. The agent loop picks the element by
+    /// its id or label, finds it again at click time (`ElementSource.locate`) and runs it as
+    /// a `click` at that point (`resolved(at:)`).
+    case clickElement(ElementTarget, button: MouseButton, count: Int)
     /// `drag x,y -> x,y` with the left button.
     case drag(from: ActionPoint, to: ActionPoint)
     /// `scroll dy[,dx] [at x,y]`, in wheel notches. Positive `dy` reveals content
@@ -192,14 +222,14 @@ public enum Command: Hashable, Sendable {
     /// True for commands that send synthetic input to the Mac.
     public var isInput: Bool { category == .pointer || category == .keyboard }
 
-    /// The element this command targets (`click e7`), if any. Resolve it to a point with
-    /// `resolved(at:)` before review and execution.
-    public var element: ElementID? {
-        if case .clickElement(let id, _, _) = self { return id }
+    /// The listed element this command targets (`click e7`, `click "Save"`), if any. Resolve
+    /// it to a point with `resolved(at:)` before review and execution.
+    public var elementTarget: ElementTarget? {
+        if case .clickElement(let target, _, _) = self { return target }
         return nil
     }
 
-    /// This command with its element target replaced by `point`: `click e7 right` becomes
+    /// This command with its element target replaced by `point`: `click "Save" right` becomes
     /// `click 412,88 right`. Any other command comes back unchanged.
     public func resolved(at point: ActionPoint) -> Command {
         if case .clickElement(_, let button, let count) = self { return .click(at: point, button: button, count: count) }

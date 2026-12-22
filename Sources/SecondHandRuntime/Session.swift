@@ -543,6 +543,7 @@ public actor Session {
                 case .activity(let a): emit(.activity(a.map(SessionActivity.init)))
                 case .turnFinished: emit(.latency(latency.recorder.summaries()))
                 case .noCommand(let r): emit(.noCommand(r))
+                case .parseIssue(let i): emit(.parseIssue(i))
                 }
             }
         })

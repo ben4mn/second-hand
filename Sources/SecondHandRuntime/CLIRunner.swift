@@ -53,11 +53,14 @@ public struct CLIRunner: Sendable {
 
     /// The real components for `args` (keys from the environment, then the Keychain).
     /// `setup`: the `--setup` value, whose preset may carry its own server address.
-    public func liveConfiguration(baseURL: String?, audit: String?, showOverlay: Bool, setup: String? = nil) -> LiveConfiguration {
+    /// `doneUnseen`: the actor's prompt has that `done` rule (`--done-unseen`).
+    public func liveConfiguration(baseURL: String?, audit: String?, showOverlay: Bool, setup: String? = nil,
+                                  doneUnseen: Bool = false) -> LiveConfiguration {
         var c = LiveConfiguration(catalog: catalog, keys: keys(baseURL: baseURL),
                                   compatibleBaseURL: try? compatibleServer(flag: baseURL, setup: setup).get().url, auditLocation: audit.map(Self.fileURL),
                                   showOverlay: showOverlay)
         c.missingKeyAdvice = .cli
+        c.doneUnseen = doneUnseen
         return c
     }
 
@@ -129,6 +132,7 @@ public struct CLIRunner: Sendable {
         case nil: break
         }
         s.elementList = args.elementList
+        s.doneUnseen = args.doneUnseen
         return s
     }
 
@@ -272,6 +276,7 @@ public struct CLIRunner: Sendable {
         case .receipt(let r): return r.outcome == .ok ? nil : "  < \(r.modelText)"
         case .stepDone(let s): return "  \(s)"
         case .noCommand(let r): return "  \(ReplyWording.line(r))"
+        case .parseIssue(let i): return "  < line \(i.line) \(i.kind.rawValue): \(i.message)" // never the line itself
         case .say(let s): return "say: \(s)"
         case .plan(let p): return "plan: \(p)"
         case .watcher(let w): return "watcher: \(w)"

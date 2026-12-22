@@ -7,7 +7,7 @@ import SecondHandCore
 public enum ActionLanguagePrompt {
     public enum LoadError: Error, Hashable, Sendable { case missingResource }
 
-    /// The raw template, with its `{{COORDINATES}}` placeholder.
+    /// The raw template, with its `{{COORDINATES}}` and `{{DONE}}` placeholders.
     public static func template() throws -> String {
         guard let url = Bundle.module.url(forResource: "action-language-prompt", withExtension: "md") else {
             throw LoadError.missingResource
@@ -16,9 +16,31 @@ public enum ActionLanguagePrompt {
     }
 
     /// The prompt for a coordinate space. Deterministic, so it is safe for prompt caching.
-    public static func render(coordinateSpace: CoordinateSpace) throws -> String {
-        try template().replacingOccurrences(of: "{{COORDINATES}}", with: coordinateSentence(coordinateSpace))
+    /// `doneUnseen`: the loop takes `done` in the same reply as keyboard input and clicks on
+    /// listed elements (`AgentSettings.doneUnseen`); otherwise only after a new picture.
+    public static func render(coordinateSpace: CoordinateSpace, doneUnseen: Bool = false) throws -> String {
+        try template()
+            .replacingOccurrences(of: "{{COORDINATES}}", with: coordinateSentence(coordinateSpace))
+            .replacingOccurrences(of: "{{DONE}}", with: doneUnseen ? doneAtOnceRule : doneAfterLookingRule)
     }
+
+    /// When to write `done`: after a picture that shows the result of the last input.
+    static let doneAfterLookingRule = """
+        - Write `done` only once a picture shows the task is complete. After any
+          command that acts (keys, typing, clicks, scrolls, `open-app`), end your
+          reply and look at the new frame: Second Hand does not take a `done` in the
+          same reply as such a command. Write `done` in the next reply if the frame
+          shows the task is complete, or correct what is wrong.
+        """
+
+    /// When to write `done` with `doneUnseen`: at once after keys and clicks on listed elements.
+    static let doneAtOnceRule = """
+        - After keyboard commands, write `done` in the same reply when the last one
+          plainly completes the task, and after clicks on listed elements
+          (`click "Save"`) too. After clicks by coordinates, drags or scrolls, look
+          at the new frame first: end your reply, and write `done` in the next one if
+          the frame shows the task is complete.
+        """
 
     static func coordinateSentence(_ space: CoordinateSpace) -> String {
         switch space {

@@ -76,8 +76,13 @@ public struct ActionStreamParser: Sendable {
     public mutating func bind(frame: FrameID?) { currentFrame = frame }
 
     /// Feeds a chunk of model output. Returns the commands completed by it, in order.
-    public mutating func feed(_ chunk: String) -> [ParsedCommand] {
-        var out: [ParsedCommand] = []
+    public mutating func feed(_ chunk: String) -> [ParsedCommand] { feedItems(chunk).compactMap(\.command) }
+
+    /// Feeds a chunk of model output. Returns the commands completed by it and the issues
+    /// found in it, in stream order: an issue comes after the commands of the lines before
+    /// its line and before those after it. The issues are also kept for `takeIssues`.
+    public mutating func feedItems(_ chunk: String) -> [ParserItem] {
+        var out: [ParserItem] = []
         buffer.append(contentsOf: chunk.utf8)
         while let nl = buffer.firstIndex(of: 0x0A) {
             let line = Array(buffer[..<nl])
@@ -90,8 +95,11 @@ public struct ActionStreamParser: Sendable {
 
     /// Ends the stream: the last line counts even without a newline. The parser can
     /// be reused afterwards; sequence numbers keep counting.
-    public mutating func finish() -> [ParsedCommand] {
-        var out: [ParsedCommand] = []
+    public mutating func finish() -> [ParsedCommand] { finishItems().compactMap(\.command) }
+
+    /// `finish`, with the issues of the last line in stream order (as `feedItems`).
+    public mutating func finishItems() -> [ParserItem] {
+        var out: [ParserItem] = []
         let pending: Bool = switch state {
         case .typeStreaming: true
         default: !buffer.isEmpty
@@ -113,12 +121,14 @@ public struct ActionStreamParser: Sendable {
 
     // MARK: - Internals
 
-    private mutating func addIssue(_ kind: ParseIssue.Kind, _ message: String, line: [UInt8], seq: Int? = nil) {
+    private mutating func addIssue(_ kind: ParseIssue.Kind, _ message: String, line: [UInt8], seq: Int? = nil, into out: inout [ParserItem]) {
         let text = String(decoding: line.prefix(800), as: UTF8.self)
-        issues.append(ParseIssue(line: lineNumber, text: String(text.prefix(200)), kind: kind, message: message, seq: seq))
+        let issue = ParseIssue(line: lineNumber, text: String(text.prefix(200)), kind: kind, message: message, seq: seq)
+        issues.append(issue)
+        out.append(.issue(issue))
     }
 
-    private mutating func completeLine(_ rawLine: [UInt8], into out: inout [ParsedCommand]) {
+    private mutating func completeLine(_ rawLine: [UInt8], into out: inout [ParserItem]) {
         var line = rawLine
         if line.last == 0x0D { line.removeLast() }
         lineNumber += 1
@@ -126,7 +136,7 @@ public struct ActionStreamParser: Sendable {
         state = .undetermined
         if case .overflow = previous { return }
         if line.count > options.maxLineBytes, !previous.isStreaming, !Self.isTypeLine(line) {
-            addIssue(.lineTooLong, "line longer than \(options.maxLineBytes) bytes", line: line)
+            addIssue(.lineTooLong, "line longer than \(options.maxLineBytes) bytes", line: line, into: &out)
             return
         }
         let text = String(decoding: line, as: UTF8.self)
@@ -138,7 +148,7 @@ public struct ActionStreamParser: Sendable {
             var typed = outcome
             if case .framed(_, _, let rest) = outcome { typed = rest }
             guard case .command(.type(let full), let notes) = typed else {
-                addIssue(.invalidArguments, "streamed type line did not parse", line: line, seq: ts.seq)
+                addIssue(.invalidArguments, "streamed type line did not parse", line: line, seq: ts.seq, into: &out)
                 return
             }
             var source = text
@@ -149,13 +159,13 @@ public struct ActionStreamParser: Sendable {
                 var rest = ""
                 rest.unicodeScalars.append(contentsOf: fullScalars[emittedScalars.count...])
                 if !rest.isEmpty {
-                    out.append(ParsedCommand(seq: ts.seq, frame: ts.frame, sourceLine: "", command: .typeDelta(rest)))
+                    out.append(.command(ParsedCommand(seq: ts.seq, frame: ts.frame, sourceLine: "", command: .typeDelta(rest))))
                 }
             } else {
-                addIssue(.repaired, "streamed text diverged from final text", line: line, seq: ts.seq)
+                addIssue(.repaired, "streamed text diverged from final text", line: line, seq: ts.seq, into: &out)
             }
-            for n in notes { addIssue(.repaired, n, line: line, seq: ts.seq) }
-            out.append(ParsedCommand(seq: ts.seq, frame: ts.frame, sourceLine: source, command: .type(full), textAlreadyStreamed: true))
+            for n in notes { addIssue(.repaired, n, line: line, seq: ts.seq, into: &out) }
+            out.append(.command(ParsedCommand(seq: ts.seq, frame: ts.frame, sourceLine: source, command: .type(full), textAlreadyStreamed: true)))
             return
         }
 
@@ -168,18 +178,18 @@ public struct ActionStreamParser: Sendable {
         emit(outcome, sourceLine: text, line: line, into: &out)
     }
 
-    private mutating func emit(_ outcome: LineOutcome, sourceLine: String, line: [UInt8], into out: inout [ParsedCommand]) {
+    private mutating func emit(_ outcome: LineOutcome, sourceLine: String, line: [UInt8], into out: inout [ParserItem]) {
         switch outcome {
         case .ignorable, .framed:
             return
         case .issue(let kind, let message):
-            addIssue(kind, message, line: line)
+            addIssue(kind, message, line: line, into: &out)
         case .command(let cmd, let notes):
             let seq = nextSeq
             nextSeq += 1
             if case .frame(let id) = cmd { currentFrame = id }
-            for n in notes { addIssue(.repaired, n, line: line, seq: seq) }
-            out.append(ParsedCommand(seq: seq, frame: currentFrame, sourceLine: sourceLine, command: cmd))
+            for n in notes { addIssue(.repaired, n, line: line, seq: seq, into: &out) }
+            out.append(.command(ParsedCommand(seq: seq, frame: currentFrame, sourceLine: sourceLine, command: cmd)))
         }
     }
 
@@ -189,14 +199,14 @@ public struct ActionStreamParser: Sendable {
         return false
     }
 
-    private mutating func progressPartial(into out: inout [ParsedCommand]) {
+    private mutating func progressPartial(into out: inout [ParserItem]) {
         if case .overflow = state {
             buffer.removeAll()
             return
         }
         if !state.isStreaming, buffer.count > options.maxLineBytes, !Self.isTypeLine(buffer) {
             lineNumber += 1
-            addIssue(.lineTooLong, "line longer than \(options.maxLineBytes) bytes", line: buffer)
+            addIssue(.lineTooLong, "line longer than \(options.maxLineBytes) bytes", line: buffer, into: &out)
             lineNumber -= 1 // the line number is consumed when its newline arrives
             buffer.removeAll()
             state = .overflow
@@ -213,8 +223,8 @@ public struct ActionStreamParser: Sendable {
                     let seq = nextSeq
                     nextSeq += 1
                     currentFrame = prefix.id
-                    out.append(ParsedCommand(seq: seq, frame: prefix.id, sourceLine: String(decoding: buffer[..<prefix.end], as: UTF8.self),
-                                             command: .frame(prefix.id)))
+                    out.append(.command(ParsedCommand(seq: seq, frame: prefix.id, sourceLine: String(decoding: buffer[..<prefix.end], as: UTF8.self),
+                                                      command: .frame(prefix.id))))
                 }
                 state = .typeStreaming(TypeStream(seq: nextSeq, frame: currentFrame, decodePos: start, emitted: "", closed: false))
                 nextSeq += 1
@@ -229,10 +239,25 @@ public struct ActionStreamParser: Sendable {
         if !d.bytes.isEmpty {
             let s = String(decoding: d.bytes, as: UTF8.self)
             ts.emitted += s
-            out.append(ParsedCommand(seq: ts.seq, frame: ts.frame, sourceLine: "", command: .typeDelta(s)))
+            out.append(.command(ParsedCommand(seq: ts.seq, frame: ts.frame, sourceLine: "", command: .typeDelta(s))))
         }
         state = .typeStreaming(ts)
     }
+}
+
+/// What `ActionStreamParser.feedItems` finds, in stream order.
+public enum ParserItem: Hashable, Sendable {
+    case command(ParsedCommand)
+    case issue(ParseIssue)
+
+    public var command: ParsedCommand? { if case .command(let c) = self { c } else { nil } }
+    public var issue: ParseIssue? { if case .issue(let i) = self { i } else { nil } }
+}
+
+extension ParseIssue.Kind {
+    /// A line that would have been a command but did not run (`invalidArguments`,
+    /// `lineTooLong`). Prose (`notACommand`) and repaired lines do not count.
+    public var dropsALine: Bool { self == .invalidArguments || self == .lineTooLong }
 }
 
 extension ActionStreamParser.PartialState {

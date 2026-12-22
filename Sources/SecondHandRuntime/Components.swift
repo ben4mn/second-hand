@@ -57,6 +57,10 @@ public struct SessionComponents: Sendable {
     /// element identities (`TargetIdentifying`) to compare keyboard focus with, or it does
     /// not start. Scripted and test runs leave it false.
     public var live = false
+    /// The name of the running app with a bundle id, nil when none runs (or for Second
+    /// Hand itself). A pause because another app came to the front names the app the agent
+    /// was working in with it. Nil: the pause says "the app the agent was working in".
+    public var appName: (@Sendable (String) -> String?)?
 
     public init(frames: any FrameSource, executor: any ActionExecutor, overlay: any OverlayRenderer,
                 context: (any ActionContextProvider)? = nil, safety: any SafetyPolicy, audit: (any AuditSink)? = nil,

@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import SecondHandAgent
@@ -123,7 +124,15 @@ public struct LiveEnvironment: SessionEnvironment {
                 stopCapture: { await capture.stop() },
                 closeAudit: { await audit.close() }))
         components.live = true // fails closed without a focus source (`Session.noFocusSource`)
+        components.appName = Self.runningAppName
         return components
+    }
+
+    /// The name of the running app with `bundleID` ("Finder"), nil for none or for Second
+    /// Hand itself (a pause never asks the person to click Second Hand).
+    @Sendable static func runningAppName(_ bundleID: String) -> String? {
+        guard bundleID != Bundle.main.bundleIdentifier else { return nil }
+        return NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first?.localizedName
     }
 
     static func makeOverlay(_ show: Bool) async -> any OverlayRenderer {

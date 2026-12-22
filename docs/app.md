@@ -145,11 +145,11 @@ the line under it, in plain words:
 | Headline | Line under it |
 |---|---|
 | Getting ready | the task |
-| Thinking / Working | what it is doing: "Clicking", "Typing", "Scrolling", "Waiting for the screen", ...; while the session waits: "Planning", "Checking the result", "Trying another way" (`SessionActivity`); while a failed or silent turn is sent again: "The model is slow. Trying again."; after you used the Mac during or just after a prompt: "You used the Mac, so I looked again." |
+| Thinking / Working | what it is doing: "Clicking", "Typing", "Scrolling", "Waiting for the screen", ...; while the session waits: "Planning", "Checking the result", "Trying another way" (`SessionActivity`), also after a step failed and the run goes on (Thinking, with the failure on the line under it, such as "No app named Notez is installed."); while a failed or silent turn is sent again: "The model is slow. Trying again."; after you used the Mac during or just after a prompt: "You used the Mac, so I looked again." |
 | Listening | the task (voice: you are talking over the agent) |
-| Needs your OK | the task, with the reason and Deny / Allow |
+| Needs your OK | the task, with the reason and Deny / Allow, and under them "Deny skips this action, and the agent goes on without it. Stop ends the task." (`ConfirmCopy`: on Deny the action and the rest of its turn do not run, the model is told, and the run goes on) |
 | Has a question | the task, with the question and an answer field |
-| Paused, you took over / Paused / Paused on an error | the task, with Resume (an error in plain words) |
+| Paused, you took over / Paused / Paused on an error | the task, with Resume (an error in plain words; another app in front: "Finder is not in front. Click it, then Resume.", the app the newest command reached, or "The app the agent was working in is no longer in front. Click its window, then Resume." when its name is not known) |
 
 The agent's latest `say` line shows under the headline (up to three lines) while the run
 is active. With voice on, the listening orb and the live caption show too.
@@ -189,10 +189,14 @@ is under it, and takes the mouse only while your own pointer is over it
 checked" when the watcher gave no verdict (a neutral symbol and "The agent says it finished.
 The check of the result did not run."), "Failed", "Timed out", "Did not start", "Stopped", "Stopped after an error")
 and the full summary or message. A provider failure says what happened and what to do
-(`ProviderProblem`): "The server refused the key. Check the key in Settings." (401, 403),
-"The model provider is limiting requests. Try again in a moment." (429), "The model
-provider is having trouble. Try again." (5xx, 529, overloaded), "The model did not answer
-in time.", "No connection to the model server." Copy details puts the headline, that line and the
+(`ProviderProblem.text(message:)`), with the cause the message names and whether to wait:
+"The server refused the key. Check the key in Settings." (401, 403), "Too many requests to
+the model provider (HTTP 429). Wait a minute, then try again.", "The model provider is
+overloaded (HTTP 529). Wait a minute, then try again.", "The model provider's server had an
+error (HTTP 500). Wait a moment, then try again." (503: "is unavailable"), "The model did not
+answer in time. You can try again right away.", "No connection to the model server. Check
+the network and the server address, then try again." Only a failure that names no cause
+reads "The model provider is having trouble. Try again." Copy details puts the headline, that line and the
 provider's own message on the clipboard. A failure stays until you close it or start a
 task, with Copy details and Try again; a refused or missing saved key adds "Open Settings" as
 the main button, at the API Keys tab. A key from a command that was refused names the tool
@@ -208,14 +212,17 @@ the pointer is over the pill.
 ### Settings
 
 The window opens at the top with no field focused, is resizable down to 560 x 440, and
-each tab scrolls.
+each tab scrolls, with the same room under its last row and a scroll indicator that stays
+while the page is longer than the window.
 
 - **Setup**: one "Setup" menu (each setup with its grade, "(not tested yet)" when there
   is none; closed, it shows the name only) and a card with its summary, warning and the
   model per role ("No planner" when it has none). For an OpenAI-compatible server the card
   has a "Server address" group: the selected setup's own address, editable and checked
   when you press Return, saved for that setup only ("Saved for this setup.", with "Reset to
-  the default address"; "Set by this setup." for a catalog address) and, for
+  the default address"; "Set by this setup." for a catalog address; an address that is
+  saved but refused says both in one line: "Saved, but Second Hand will not use it: no key
+  goes over http to a server elsewhere. Change it to https.") and, for
   a server a key can go to, "Key for gateway.example.com" with "Saved key" (the key field
   for that server) or "Key from a command" (the command, a "Test command" button that tries
   the text in the field, and Save, which alone stores it; what Test found: "The command
@@ -227,11 +234,14 @@ each tab scrolls.
   saved for this server. Add one if it needs it.", and over http "This server is on your
   network. It will be used without a key, because Second Hand does not send a key over
   http." Plain http to a server elsewhere says "This setup cannot run until the address is
-  https. Second Hand does not send a key over http.", in Settings, in the command bar
-  (with Open Settings) and in the guide's step 4; a local preset's "Nothing leaves your
+  https. Second Hand does not send a key over http." in the guide's step 4; the address
+  field says it is saved but not used, and the command bar names the address and the fix
+  ("Second Hand will not use http://gateway.example.com/v1: no key goes over http to a
+  server elsewhere. Change it to https in Settings.", with Open Settings and Run drawn as
+  the plain button); a local preset's "Nothing leaves your
   network." is not shown then (see docs/model-setups.md, "Gateways with short-lived keys").
   Right under it, Readiness: the grade with what it rests on ("Tested: passed 20 of 20
-  real test tasks (14 Dec 2026)", "Measured on this Mac ...", "Estimated from the model
+  real test tasks (14 Dec 2026)", "Measured on this Mac on 11 Dec 2026", "Estimated from the model
   catalog"; a setup that failed most test tasks says so as its headline; a preset's test
   results show only while the setup talks to the server they ran on), "Check this
   setup", and a better setup to switch to, with one sentence saying why and which key it
@@ -240,6 +250,10 @@ each tab scrolls.
   accuracy." in plain text, not as a warning. A setup whose key is missing reads "Needs a
   key", the menu's words, with which key under it ("Add the key for gateway.example.com
   to check this setup."): an OpenAI-compatible key is named by its server everywhere.
+  A provider's own key ("Add the Anthropic key to check this setup.") has "Open API Keys"
+  beside it, and the card draws the setup's grade in the neutral grey while it cannot run
+  now, never a green letter beside "Needs a key". While a check runs the headline reads
+  "Checking again" ("Checking" for a setup not tested yet).
   The card follows the saved key source: a command typed and not saved, an empty command,
   or a saved command whose latest test failed ("The key command failed. Change it and
   press Test command.") also read "Needs a key", and "Check this setup" stays off until
@@ -306,13 +320,17 @@ their name, summary and selected state (the app is driven through Accessibility,
 test fails on a symbol-only button without a name).
 
 On first launch, a window titled "Set up Second Hand" with four steps: Permissions; pick a setup (the list opens at the top, and
-scrolls to the saved setup only when it is not in the first screenful); connect it (named
+scrolls to the saved setup only when it is not in the first screenful; the key to the grade
+chips is pinned under the list, and a soft fade at the list's bottom edge, and at its top
+once scrolled, shows that more rows are there); connect it (named
 by what the setup needs, "Connect My Gateway" or "Add your Anthropic key": the server
 address when it uses an OpenAI-compatible server, a key per provider it needs, and for a
 server that needs a key the choice of a key from a command; a server on this Mac says
 once that it needs no key); try
 it ("open TextEdit and type hello", with "Check this setup" for a setup not tested yet,
-the reason when Run cannot start, and the shortcut or why it does not work). The short
+the reason when Run cannot start, and the shortcut or why it does not work; with a
+permission off, the ones really off are named and "Back to permissions" is the main
+button). The short
 test and the readiness check are kept apart: a setup not tested yet reads "Speed and
 accuracy are not measured yet. Check this setup to measure them." in this step only, and
 the test's newest result shows with "Run the test" ("The test passed.", or "The test did

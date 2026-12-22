@@ -86,7 +86,9 @@ struct OnboardingView: View {
                     .padding(.vertical, 16)
                     .coordinateSpace(.named(Self.stepSpace))
                 }
-                .visibleScroller() // a long list shows that it scrolls
+                // A long list shows that it scrolls: the indicator, and a soft fade at an edge
+                // while more rows are past it.
+                .visibleScroller(fadesEdges: true)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { visibleHeight = $0 }
                 // The list opens at the top; only a saved setup below the first screenful
                 // is scrolled into view (a user preset is last).
@@ -96,6 +98,18 @@ struct OnboardingView: View {
                     scrollDecided = false
                     showSelectedPreset(proxy)
                 }
+            }
+
+            if step == 1 {
+                // The key to the grade chips, pinned under the list: the rows in the first
+                // view are explained without scrolling to the end.
+                Divider()
+                Text(GradeBadge.legend)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 10)
             }
 
             Divider()
@@ -203,7 +217,7 @@ struct OnboardingView: View {
                     if p.id == choice.selected { selectedRowBottom = bottom }
                 }
             }
-            Text(GradeBadge.legend).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            // The grades' key is pinned under the list (see `body`).
             Text("You can change models per role later in Settings.").font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -223,7 +237,7 @@ struct OnboardingView: View {
         }
         let others = needed.filter { $0 != .openAICompatible }
         return VStack(alignment: .leading, spacing: 14) {
-            Text("Uses the model \(model.actorName).").font(.callout).foregroundStyle(.secondary)
+            Text(OnboardingCopy.modelLine(model.actorName)).font(.callout).foregroundStyle(.secondary)
             if model.needsServerURL {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Server address").font(.body.weight(.medium))
@@ -357,9 +371,9 @@ struct OnboardingView: View {
                     // Why "Run the test" is unavailable, once (the banner says it when there is one).
                     NoticeLabel(text: notice, symbol: "exclamationmark.triangle.fill", tint: .attention)
                 }
-                // A permission the test needs is off: say which, with the way back to step 1
-                // (or the restart). The test cannot run; the check, which never touches the
-                // screen, is the main action instead.
+                // A permission the test needs is off: say which (only the ones really off),
+                // with the way back to step 1 (or the restart) as the main action: that is what
+                // blocks the test. The check, which never touches the screen, stays beside it.
                 let permissionsOff = model.permissionNotice
                 if let off = permissionsOff {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -369,9 +383,11 @@ struct OnboardingView: View {
                         switch off.action {
                         case .openPermissions:
                             Button { step = 0 } label: { Label(OnboardingCopy.backToPermissionsTitle, systemImage: "arrow.uturn.backward") }
+                                .mainAction(true)
                                 .fixedSize()
                         case .restart:
                             Button("Restart") { AppRestart.relaunch(resume: ResumePoint(window: .onboarding, step: 3)) }
+                                .mainAction(true)
                                 .fixedSize()
                         }
                     }
@@ -400,7 +416,7 @@ struct OnboardingView: View {
                         // The banner asks for the check: here it is (and while the test cannot run).
                         VStack(alignment: .leading, spacing: 4) {
                             Button { model.runCheck() } label: { Label("Check this setup", systemImage: "stopwatch") }
-                                .mainAction(permissionsOff != nil)
+                                .mainAction(false) // with a permission off, the way back to it is the main action
                                 .controlSize(.large)
                                 .disabled(model.check == .running || !model.banner.allowsCheck)
                                 .help("Sends 10 drawn test screens to the actor model and times its clicks. Uses your API key; never touches your screen.")

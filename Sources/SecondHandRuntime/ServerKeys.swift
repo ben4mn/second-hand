@@ -183,6 +183,32 @@ public enum ServerKeyText {
     /// Its address field's placeholder: plainly an example, not a value.
     public static let oldKeyPlaceholder = "Server address, like https://gateway.example.com/v1"
 
+    /// Why Second Hand keeps an address but will not use it, and the fix, for the two
+    /// refusals of an address that is valid (and so is saved): plain http to a server
+    /// elsewhere, and a host a key cannot be saved for. Nil for any other problem.
+    private static func refusal(_ problem: String) -> (reason: String, fix: String)? {
+        switch problem {
+        case httpBlocked: ("no key goes over http to a server elsewhere", "Change it to https")
+        case cannotHoldKey: ("its host has characters a key cannot be saved for", "Use the server's plain name")
+        default: nil
+        }
+    }
+
+    /// The address field's one status line for an address that is kept but refused:
+    /// "Saved, but Second Hand will not use it: no key goes over http to a server elsewhere.
+    /// Change it to https." `saved`: the person saved it (else the setup sets it). Nil for
+    /// another problem (the field says that one as it is).
+    public static func keptButNotUsed(_ problem: String, saved: Bool) -> String? {
+        refusal(problem).map { "\(saved ? "Saved" : "Set by this setup"), but Second Hand will not use it: \($0.reason). \($0.fix)." }
+    }
+
+    /// The command bar's line when the address keeps the setup from running: the address
+    /// it refuses and the fix ("... Change it to https in Settings."); another problem as it is.
+    public static func runRefusal(_ problem: String, address: String?) -> String {
+        guard let r = refusal(problem), let address, !address.isEmpty else { return problem }
+        return "Second Hand will not use \(address): \(r.reason). \(r.fix) in Settings."
+    }
+
     /// The caption under the server address: the no-key hint only for a server on this Mac.
     public static func addressCaption(_ server: ServerAddress?) -> String {
         "Ollama, LM Studio, vLLM or OpenRouter." + (server?.kind == .thisMac ? " A server on this Mac needs no key." : "")

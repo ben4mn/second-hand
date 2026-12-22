@@ -46,6 +46,38 @@ public enum ProviderProblem: String, Hashable, Sendable, CaseIterable {
         return "The server refused the key from \(tool). Sign in with it again, then try again."
     }
 
+    /// The problem in plain words with the cause `message` names, and whether to wait
+    /// before trying again: "The model provider is overloaded (HTTP 529). Wait a minute,
+    /// then try again." A refused key reads as `text(commandTool:)`. Only a message that
+    /// names no cause (a server failure with no status and no words for it) keeps the
+    /// general `text`.
+    public func text(message: String, commandTool: String? = nil) -> String {
+        let m = message.lowercased()
+        let status = Self.httpStatus(m)
+        let code = status.map { " (HTTP \($0))" } ?? ""
+        switch self {
+        case .keyRefused, .commandKeyRefused:
+            return text(commandTool: commandTool)
+        case .rateLimited:
+            return "Too many requests to the model provider\(code). Wait a minute, then try again."
+        case .providerTrouble:
+            if status == 529 || m.contains("overloaded") {
+                return "The model provider is overloaded\(code). Wait a minute, then try again."
+            }
+            if status == 503 || m.contains("service unavailable") {
+                return "The model provider's server is unavailable\(code). Wait a minute, then try again."
+            }
+            if status != nil || ["api_error", "server_error", "internal server error", "bad gateway"].contains(where: m.contains) {
+                return "The model provider's server had an error\(code). Wait a moment, then try again."
+            }
+            return text
+        case .timedOut:
+            return "The model did not answer in time\(code). You can try again right away."
+        case .noConnection:
+            return "No connection to the model server. Check the network and the server address, then try again."
+        }
+    }
+
     /// From a typed error: the message first (it holds the HTTP status), then the kind.
     public init?(_ error: ModelError) {
         if let p = ProviderProblem(message: error.message) {

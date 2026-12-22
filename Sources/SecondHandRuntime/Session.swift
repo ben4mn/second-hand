@@ -52,6 +52,8 @@ public actor Session {
     private var warmRunAnyway = false
     private var components: SessionComponents?
     private var hands: ObservingExecutor?
+    /// The audit sink the loop writes to, which keeps the app the newest command reached.
+    private var auditTrail: ObservingAudit?
     private var loop: AgentLoop?
     private var forwarders: [Task<Void, Never>] = []
     private nonisolated let activity = ActivityCounter()
@@ -213,10 +215,14 @@ public actor Session {
         // The real Hands has an interrupt latch: keep it watching while the user answers.
         // The real Hands knows the person's input around a prompt; the loop asks it.
         let latch = (c.executor as? InputExecutor).map(InputExecutorLatch.init)
+        // The audit trail keeps the app the newest command reached, so a pause because
+        // another app came to the front can name it.
+        let trail = ObservingAudit(inner: c.audit)
+        auditTrail = trail
         // The live context also names elements by identity, for the last-moment check.
         let deps = AgentDependencies(frames: c.frames, executor: hands, overlay: ObservingOverlay(inner: c.overlay, emit: emit),
                                      model: actor.session, safety: c.safety, context: c.context, clock: c.clock,
-                                     roles: roles, audit: c.audit, latch: latch, targets: c.context as? any TargetIdentifying,
+                                     roles: roles, audit: trail, latch: latch, targets: c.context as? any TargetIdentifying,
                                      launcher: (c.context as? any AppLauncher).map { ObservingLauncher(inner: $0, emit: emit) })
         let loop = AgentLoop(dependencies: deps, settings: options.agent)
         self.loop = loop
@@ -247,8 +253,9 @@ public actor Session {
                 switch reason {
                 case .userInterrupt(let kind): info = pauseRequested ? .requested : .userTookOver(kind)
                 case .error(let m): info = .error(m)
-                // Its own pause: the words say what to do, with Resume, not an error look.
-                case .targetChanged(let m): info = .targetChanged(m)
+                // Its own pause: the words say what to do, with Resume, not an error look,
+                // naming the app the agent was working in when it is known.
+                case .targetChanged(let m): info = .targetChanged(LoopWording.targetChanged(m, app: targetAppName()))
                 }
                 pauseRequested = false
                 if options.pausePolicy == .end {
@@ -277,6 +284,13 @@ public actor Session {
                 }
             }
         }
+    }
+
+    /// The name of the app the newest command reached (`ObservingAudit`), nil when it is
+    /// not known or the environment cannot name apps.
+    private func targetAppName() -> String? {
+        guard let id = auditTrail?.lastBundleID, let name = components?.appName else { return nil }
+        return name(id)
     }
 
     /// What the model is told when the person resumes after `info`.

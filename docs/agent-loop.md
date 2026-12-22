@@ -444,7 +444,9 @@ turn's latest successful `open-app` brought to the front. *Takes typing* is
    application (docs/hands.md, "The app in front"); the workspace's frontmost app, refreshed
    only when the main run loop turns, had named the old app: first the `type` after `key
    cmd+n` was held back, then, while waiting for it to agree, every command after `open-app`
-   in the command-line tool. While it is not seen, a shortcut
+   in the command-line tool. A click by coordinates that comes before the next keyboard
+   command reads the opened app's focus the same way, so the near-miss guard judges it
+   against the opened app, not the one in front before. While it is not seen, a shortcut
    runs; a `type` runs only into an element that takes typing; Return, Enter, Space and
    Escape are held back (`open-app ended this turn`). The mark clears when a shortcut of
    this turn ran (rule 2 then applies, also when the focus did not move: Command-L on an
@@ -645,7 +647,9 @@ alike. On one, nothing more from that turn runs: later input and `open-app` get 
 `not run: line 2 of your reply was not understood, so the rest of the turn did not run; you
 now see the newest screen. Send this again if it still applies.`, a `done` after it gets the
 same receipt and is not taken, and the model's stream is cut off. What ran before the line
-stands. The next turn carries the issue (`These lines were not understood and did not run:
+stands. A line whose keyword is not all lower case and does not parse (`Click "=" to see the
+total.`, `Wait for the page to load.`) is prose, not a command line (`LineParser`): it never
+stops a turn. The next turn carries the issue (`These lines were not understood and did not run:
 line 2 (invalidArguments): ...`) and one line about what ran (`#1 ran; #2 was not run because
 line 2 of your reply was not understood, ...`), after the usual settle. Prose (`notACommand`)
 stays ignored and never stops a turn; a repaired line (`repaired`) runs. A bad line after a

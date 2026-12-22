@@ -278,7 +278,12 @@ time, with only six runs per mode; the ratios above are the simulated figures.
   behind the app in front, but topmost where the agent clicks, is refused. When the focused
   element's app cannot be read, the app in front decides, never every app with a window.
   Same words: "<bundle id> is protected; Second Hand does not operate it". The audit's
-  `bundleID` is the same owner (the app in front only when the owner is not known).
+  `bundleID` is the same owner (the app in front only when the owner is not known). The
+  privacy and security panes of System Settings (a target titled with one of
+  `protectedSettingsWords`) are matched the same two ways: when System Settings (or a pane's
+  extension process) is the app in front or owns what the input reaches
+  (`DefaultSafetyPolicy.targetOwners`). A non-activating panel can hold key focus while
+  another app is in front, so the app in front alone is not enough (review, 22 Dec).
 - **Blocks** typing into secure text fields (`ActionContext.targetIsSecureTextField`
   or an `AXSecureTextField` role). Shortcuts and clicks there are allowed.
 - **Confirms** clicks, Return and Space on a control whose title says send, delete,

@@ -57,7 +57,7 @@ Then you pick a model and paste your API key. The key is kept in your Mac's Keyc
 
 ## Updating
 
-Because the app has no Apple certificate, macOS treats each new version as a different app. After an update you may have to allow it again and turn its permissions off and on in System Settings.
+Because the app has no Apple certificate, macOS treats each new version as a different app, and keeps the old version's permissions apart from the new one's. Turning a switch off and on in System Settings does not fix that. After an update, open Permissions from the menu bar and press Turn on for each one that is off: Second Hand clears the old entry for itself and macOS asks again.
 
 ## Uninstall
 

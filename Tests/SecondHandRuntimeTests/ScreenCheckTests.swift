@@ -78,12 +78,12 @@ private func local(_ address: String) -> AppSettings {
     #expect(AppVersionLine.text(version: "0.3.0", marker: "test build 1") == "Second Hand 0.3.0 (test build 1)")
     #expect(AppVersionLine.text(version: "0.3.0", marker: " ") == "Second Hand 0.3.0", "a release has no marker")
     #expect(AppVersionLine.text(version: nil, marker: nil) == "Second Hand")
-    // What this build's Info.plist gives the menu.
+    // What this build's Info.plist gives the menu: the 0.3.0 release, no marker.
     let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     let data = try Data(contentsOf: root.appending(path: "App/SecondHand/Info.plist"))
     let plist = try #require(try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
     #expect(AppVersionLine.text(version: plist["CFBundleShortVersionString"] as? String, marker: plist["SHBuildMarker"] as? String)
-        == "Second Hand 0.3.0 (test build 1)")
+        == "Second Hand 0.3.0")
 }
 
 // MARK: - A QA copy keeps to itself

@@ -38,6 +38,6 @@
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Second Hand turns your speech into text on this Mac so you can talk to the agent.</string>
 	<key>SHBuildMarker</key>
-	<string>test build 1</string>
+	<string></string>
 </dict>
 </plist>

@@ -81,6 +81,8 @@ model.events:
      .app:     open-app ─► launcher: resolve, safety, the person's input, open, wait until in front
      .overlay: overlay.draw(cmd, mapper)
      .user:    say ─► UI/TTS; ask/confirm ─► waitingForUser; done ─► remember done
+               (without verifyDone, after pointer input in the same turn: not run, the next
+               turn looks first; see "`done` is taken at once by default")
   .textDelta ─► UI only;  .speech ─► audio out
   .turnFinished ─► parser.finish() (run the rest) ─► turnDrained(done:)
   .retrying(error, afterSeconds:) ─► not a reply: the first-byte clock restarts when the
@@ -335,9 +337,10 @@ turn. Send them again if they still apply." The causes and their words:
 | Written for a frame the model was never sent | `not run: frame N was never sent to you; frames come only with a new turn, and you now see the newest one. Send this again if it still applies.` |
 | After a stale command, the rest of the turn | `not run: #4 was stale, so the rest of the turn did not run; you now see the newest screen. Send this again if it still applies.` |
 | A click just outside the working app's window, on another app (and the rest of the turn) | `not run: that point is just outside Calculator's window, on Finder; aim inside the window, or use open-app to switch apps.` |
+| `done` in the same reply as pointer input, without `verifyDone` (and the rest of the turn) | `not run: you have not seen the result of your clicks yet; look at the new picture and write done if it shows the task is complete, or correct it.` ("your mouse input" when a drag, scroll, move or held button ran) |
 
-The next turn's line ends with "Send it again if it still applies." except for that last
-cause, where sending the same click again would not help: there it ends with the receipt's
+The next turn's line ends with "Send it again if it still applies." except for the last two
+causes, where sending the same thing again would not help: there it ends with the receipt's
 advice ("Aim inside the window, or use open-app to switch apps.").
 
 Hands' own reason when it sees the focus move (`InputExecutor.focusMovedReason`, "Focus
@@ -465,8 +468,17 @@ reads that list.) A Return still needs a yes where the safety policy asks for on
 **Sending needs a yes.** The safety policy asks before a send (docs/brain.md, Safety).
 
 **`done` is taken at once by default.** Without `verifyDone` (off by default) the loop makes
-no watcher call for `done` in any case, also when input ran in the same turn: the model is
-told to write `done` in the same reply when its last command plainly completes the task.
+no watcher call for `done`. A `done` in a turn that ran keyboard input only, or no input, is
+taken at once: the model is told to write `done` in the same reply when its last keyboard
+command plainly completes the task. A `done` in the same reply as pointer input (a click of
+any button and count, a drag, a scroll, a move, a held or released button), whatever that
+input's receipt, is not: it was written before the model could see what the clicks did, and
+in live runs they had often missed (a wrong result on screen, reported as success). It does
+not run (`not run: you have not seen the result of your clicks yet; look at the new picture
+and write done if it shows the task is complete, or correct it.`), nor does anything after
+it in that reply; the turn ends as a normal turn, the screen settles, and the next turn, with
+the picture after the clicks, may say `done` (taken at once if it runs no pointer input). The
+prompt says so: after clicks, drags or scrolls, look at the new frame first.
 With `verifyDone` (`--verify-done always` or `unseen`) a blind `done` is not a result: a
 `done` in a turn where input ran was written before the model could see what that input did,
 so it is always checked by the watcher from a fresh frame, whatever
@@ -500,8 +512,10 @@ Cost, in actor turns, for a model that looks:
 | Three lines into a document (TextEdit) | 1 |
 | Three lines into a browser text area | 1 |
 | `open-app "TextEdit"`, Command-N, type (the new window's text area focused 600 ms after Command-N) | 1 |
+| Clicks that complete the task (Calculator's keys), `done` in the same reply | 2 (the second only says `done`) |
 
-With `verifyDone`, the flows with a `done` after input add one watcher check.
+Without `verifyDone`, a flow whose clicks end the task takes one more turn (the `done` after
+it). With `verifyDone`, the flows with a `done` after input add one watcher check instead.
 
 ## A click just outside the working window
 
@@ -754,7 +768,8 @@ without element identities (tests, the script runner) every drop re-plans as bef
 radius 48 pt, JPEG quality 0.7, longest wait for a barged-in utterance to end
 (`maxSpeechWaitMs`) 30 s. No planner call before the first turn (`planFirst` false;
 `secondhand run --plan-first` turns it on; the app's "Plan before acting" is off by default).
-`done` is taken at once, with no watcher call (`verifyDone` false; `--verify-done never`).
+`done` is taken at once, with no watcher call (`verifyDone` false; `--verify-done never`),
+except one in the same reply as pointer input: it waits for the next turn's picture.
 `--verify-done always` checks every `done` with the watcher, and a `done` written in the same
 turn as input always (see "See before you type"); `verifyDoneOnlyWhenUnseen` (off;
 `--verify-done unseen`) then skips the check when the turn that wrote `done` ran no input,

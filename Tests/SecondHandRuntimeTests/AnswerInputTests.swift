@@ -94,7 +94,8 @@ private func isQuestion(_ s: AgentState) -> Bool { if case .waitingForUser(.ques
 
 @Test(.timeLimit(.minutes(1)))
 func clickingAllowInTheHUDDoesNotPauseTheRun() async throws {
-    let rig = AnswerRig(turns: [[.action("key a\n"), .action("click 100,100\n"), .action("done \"sent\"\n")]])
+    // The `done` after the click waits for the next picture: the second turn says it.
+    let rig = AnswerRig(turns: [[.action("key a\n"), .action("click 100,100\n"), .action("done \"sent\"\n")], [.action("done \"sent\"\n")]])
     await rig.start()
     async let outcome = rig.loop.run(task: "send it")
     #expect(await rig.waitFor(isConfirmation))
@@ -143,7 +144,7 @@ func typingTheAnswerToAQuestionDoesNotPauseTheRun() async throws {
 /// can reach the loop after the answer did.
 @Test(.timeLimit(.minutes(1)))
 func anAnswerWhoseInterruptArrivesLateDoesNotPauseTheRun() async throws {
-    let rig = AnswerRig(turns: [[.action("key a\n"), .action("click 100,100\n"), .action("done \"sent\"\n")]],
+    let rig = AnswerRig(turns: [[.action("key a\n"), .action("click 100,100\n"), .action("done \"sent\"\n")], [.action("done \"sent\"\n")]],
                         wrap: { LateInterrupts(inner: $0, delay: .milliseconds(150)) })
     await rig.start()
     async let outcome = rig.loop.run(task: "send it")
@@ -259,7 +260,8 @@ func inputAfterASpokenApprovalPausesTheRun() async throws {
 /// never counts against the answer. Input after the answer: see PreCommandWindowTests.
 @Test(.timeLimit(.minutes(1)))
 func aLateEventForTheAnsweringClickNeverCountsAgainstIt() async throws {
-    let rig = AnswerRig(turns: [[.action("key a\n"), .action("click 100,100\n"), .action("wait 1500\n"), .action("key b\n"), .action("done \"x\"\n")]],
+    let rig = AnswerRig(turns: [[.action("key a\n"), .action("click 100,100\n"), .action("wait 1500\n"), .action("key b\n"), .action("done \"x\"\n")],
+                                [.action("done \"x\"\n")]],
                         wrap: { LateInterrupts(inner: $0, delay: .milliseconds(900)) })
     await rig.start()
     async let outcome = rig.loop.run(task: "send it")

@@ -440,7 +440,8 @@ func run(_ chunks: [String], instantTyping: Bool) -> Normalized {
                  "`open-app \"Safari\"`, `key cmd+l`, `type \"example.com\"`, `key return` in one reply",
                  "Second Hand checks the focus before each keyboard command and holds the rest back when the focus is not where it should be; a new frame follows.",
                  "A new frame comes after every turn, taken when the screen has settled. Do not spend a turn on `wait-change` alone.",
-                 "When the last command plainly completes the task, write `done` in the same reply.",
+                 "After keyboard commands, write `done` in the same reply when the last one plainly completes the task.",
+                 "After clicks, drags or scrolls, look at the new frame first: end your reply, and write `done` in the next one if the frame shows the task is complete.",
                  "Do not narrate routine steps with `say`.",
                  "Use `confirm` before anything destructive, irreversible, or involving money, messages to other people, or account settings."] {
         #expect(flat.contains(rule), "\(rule)")

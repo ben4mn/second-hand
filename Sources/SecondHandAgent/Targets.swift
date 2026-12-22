@@ -294,6 +294,14 @@ struct HeldBack: Hashable, Sendable {
     static let focusMovedWhileTyping = HeldBack(why: "the keyboard focus moved while typing",
                                                 then: "you now see where it is. Check what was typed, then send the rest again if it still applies.")
 
+    /// `done` in the same reply as pointer input, without `verifyDone`: the model has not seen
+    /// what that input did. `clicksOnly`: every pointer command that ran was a click.
+    static func doneBeforeSeeing(clicksOnly: Bool) -> HeldBack {
+        HeldBack(why: "you have not seen the result of your \(clicksOnly ? "clicks" : "mouse input") yet",
+                 then: "look at the new picture and write done if it shows the task is complete, or correct it.",
+                 advice: "Look at the new picture and write done if it shows the task is complete, or correct it.")
+    }
+
     /// A click just outside the working app's focused window, on another app's window
     /// (`AgentSettings.nearMissPoints`). Nil names: not known.
     static func nearMiss(app: String?, other: String?) -> HeldBack {

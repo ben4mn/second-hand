@@ -51,8 +51,10 @@ circle x,y,r   arrow x,y -> x,y   box x,y,w,h   label x,y "text"   clear
   command that starts a slow change, or when the frame shows a page that is
   still loading. When what comes next depends on what you cannot see yet, end
   your reply and look at the new frame.
-- When the last command plainly completes the task, write `done` in the same
-  reply.
+- After keyboard commands, write `done` in the same reply when the last one
+  plainly completes the task. After clicks, drags or scrolls, look at the new
+  frame first: end your reply, and write `done` in the next one if the frame
+  shows the task is complete.
 - Do not narrate routine steps with `say`.
 - To open or switch to an app, use `open-app "Name"`, not the panel shortcut or
   the Dock.

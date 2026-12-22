@@ -47,7 +47,8 @@ private final class Lookups: ActionContextProvider {
     }
 }
 
-private func run(_ turn: [ScriptStep], policy: any SafetyPolicy, lookups: Lookups = Lookups(), answer: Bool? = nil)
+/// `then`: the turns after the first (a `done` after a click waits for the next turn).
+private func run(_ turn: [ScriptStep], then later: [[ScriptStep]] = [], policy: any SafetyPolicy, lookups: Lookups = Lookups(), answer: Bool? = nil)
     async -> (RunOutcome, Lookups, RecordingEventSink) {
     let clock = StepClock()
     let handoff = ContextHandoff(provider: lookups, clock: clock)
@@ -60,7 +61,7 @@ private func run(_ turn: [ScriptStep], policy: any SafetyPolicy, lookups: Lookup
         return .allow
     }, contextProvider: lookups, contextHandoff: handoff, configuration: c)
     sink.onPost { e in if e.type == .keyUp, e.keyCode == 48 { lookups.tabPosted() } } // 48: Tab
-    let actor = ScriptedModelSession(turns: [turn], capabilities: ProviderCapabilities(preferredCoordinates: .pixels, maxImageLongSide: 1440))
+    let actor = ScriptedModelSession(turns: [turn] + later, capabilities: ProviderCapabilities(preferredCoordinates: .pixels, maxImageLongSide: 1440))
     let safety = ScriptedModelSession(turns: [[.action("CONFIRM\nsends it")]])
     let watcher = ScriptedModelSession(turns: Array(repeating: [.action("YES\nthe screen shows it")], count: 4))
     try? await watcher.start(SessionConfig(systemPrompt: "w", modelID: "m", apiKey: APIKeyReference(keychainAccount: "t"), role: .watcher))
@@ -81,7 +82,7 @@ private func run(_ turn: [ScriptStep], policy: any SafetyPolicy, lookups: Lookup
 
 @Test(.timeLimit(.minutes(1)))
 func anAnchoredCommandIsLookedUpOnce() async {
-    let (outcome, lookups, sink) = await run([.action("click 100,100\n"), .action("done\n")], policy: AllowAllPolicy())
+    let (outcome, lookups, sink) = await run([.action("click 100,100\n"), .action("done\n")], then: [[.action("done\n")]], policy: AllowAllPolicy())
     #expect(outcome == .done(summary: "", verified: nil))
     #expect(lookups.all == [CGPoint(x: 100, y: 100)], "the executor's gate reused the loop's lookup")
     #expect(sink.events.filter { $0.type == .leftMouseDown }.count == 1)
@@ -89,7 +90,7 @@ func anAnchoredCommandIsLookedUpOnce() async {
 
 @Test(.timeLimit(.minutes(1)))
 func aConfirmedCommandIsLookedUpAgainAfterTheWait() async {
-    let (outcome, lookups, sink) = await run([.action("click 100,100\n"), .action("done\n")], policy: ConfirmClicksPolicy(), answer: true)
+    let (outcome, lookups, sink) = await run([.action("click 100,100\n"), .action("done\n")], then: [[.action("done\n")]], policy: ConfirmClicksPolicy(), answer: true)
     #expect(outcome == .done(summary: "", verified: nil))
     #expect(lookups.all == [CGPoint(x: 100, y: 100), nil, CGPoint(x: 100, y: 100)],
             "the review, the focus when the prompt was raised, and one at the last moment (which Hands' gate reuses)")

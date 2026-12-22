@@ -1805,6 +1805,11 @@ public actor AgentLoop {
         t.frameBeforeLastInput = dependencies.frames.latest()?.id ?? frameID
         if t.frameBeforeFirstInput == nil { t.frameBeforeFirstInput = t.frameBeforeLastInput }
         var receipt = if let steps { await runKeyboard(c, steps: steps, mapper: mapper, turn: t) } else { await execute(c, mapper: mapper) }
+        if c.command.category == .pointer {
+            // Whatever its receipt says, the model has not seen what it did (a `done` waits).
+            t.pointerInputRan = true
+            if case .click = c.command {} else { t.onlyClicksRan = false }
+        }
         switch c.command {
         case .click(let at, _, _):
             // The next keyboard command waits for the focus to arrive where this clicked (rule C).
@@ -2797,6 +2802,14 @@ public actor AgentLoop {
             addReceipt(Receipt(seq: c.seq, outcome: answer == .approved ? .ok : answer.receiptOutcome(turn: t, replan: replanPending),
                                startedAt: now, finishedAt: clock.now()), t)
         case .done(let summary):
+            if !settings.verifyDone, t.pointerInputRan {
+                // Written before the model could see what its clicks did (they may have missed):
+                // the turn ends, and the next one, with the picture after them, may say done.
+                let h = HeldBack.doneBeforeSeeing(clicksOnly: t.onlyClicksRan)
+                addReceipt(Receipt(seq: c.seq, outcome: h.receipt, startedAt: now, finishedAt: now), t)
+                await abortTurn(.unseen(h))
+                break
+            }
             t.doneSummary = summary
             addReceipt(Receipt(seq: c.seq, outcome: .ok, startedAt: now, finishedAt: now), t)
         default:
@@ -3077,13 +3090,14 @@ public actor AgentLoop {
     /// Asks the watcher whether `done` is real, from a fresh frame.
     ///
     /// Without `verifyDone` (the default) nothing is asked: `done` is taken at once, also in a
-    /// turn that ran input. With it, a blind `done` (input ran earlier in the same turn, so the
-    /// actor wrote it before it could see the result) is not a result: it is always checked,
-    /// whatever `verifyDoneOnlyWhenUnseen` says, and never accepted unchecked. When the watcher
-    /// gives no verdict, the loop drops it instead and the next turn, with a fresh frame, may say
-    /// `done` again. After the watcher said NO `maxDoneRejections` times, any `done` ends the run
-    /// without another check: done, not confirmed (a wrong NO must not keep the actor redoing its
-    /// work).
+    /// turn that ran keyboard input (one in the same reply as pointer input never gets here: it
+    /// is held back, and the next turn looks first). With it, a blind `done` (input ran earlier
+    /// in the same turn, so the actor wrote it before it could see the result) is not a result:
+    /// it is always checked, whatever `verifyDoneOnlyWhenUnseen` says, and never accepted
+    /// unchecked. When the watcher gives no verdict, the loop drops it instead and the next turn,
+    /// with a fresh frame, may say `done` again. After the watcher said NO `maxDoneRejections`
+    /// times, any `done` ends the run without another check: done, not confirmed (a wrong NO
+    /// must not keep the actor redoing its work).
     private func verifyDone(summary: String, turn r: TurnResult) async -> (accepted: Bool, verified: Bool?, note: String) {
         guard settings.verifyDone else { return (true, nil, "") }
         // The watcher said NO `maxDoneRejections` times: no third check (it may not read the
@@ -3668,6 +3682,11 @@ private final class TurnState {
     var stopReason: StopReason?
     var inputExecuted = 0
     var inputOK = 0
+    /// Pointer input went to Hands in this turn (a click, drag, scroll, move or held button):
+    /// without `verifyDone` a `done` in the same reply waits for the next picture.
+    /// `onlyClicksRan`: all of it was clicks (for the receipt's words).
+    var pointerInputRan = false
+    var onlyClicksRan = true
     var lastInputFinishedAt: MonotonicInstant?
     var frameBeforeLastInput: FrameID?
     /// The newest frame just before this turn's first input ran (bounds the stale check).

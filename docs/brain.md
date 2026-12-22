@@ -166,9 +166,11 @@ the actor's turn to end.
   (PROGRESSING / STUCK / BLOCKED; a second STUCK in a run ends it as failed, "No progress:
   <reason>."). It checks `done` only with `verifyDone` (off by default, `--verify-done
   never`): without it `done` is taken at once with no watcher call, also in a turn that ran
-  input. With it the watcher verifies `done` from a fresh frame (YES/NO; NO adds a note and
-  the task continues; after `maxDoneRejections` (2) NOs the next `done` ends the run as
-  done, not confirmed, with the last reason). `verifyDoneOnlyWhenUnseen` (off by default,
+  keyboard input; one in the same reply as pointer input (a click, drag or scroll) does not
+  run, and the actor's next turn, with the picture after that input, may say `done` again
+  (docs/agent-loop.md). With it the watcher verifies `done` from a fresh frame (YES/NO; NO
+  adds a note and the task continues; after `maxDoneRejections` (2) NOs the next `done` ends
+  the run as done, not confirmed, with the last reason). `verifyDoneOnlyWhenUnseen` (off by default,
   `--verify-done unseen`) then skips the check when that turn ran no input, the screen
   still shows the frame the actor saw, and no NO came since the last input. With
   `verifyDone`, a `done` written in the same turn as input is always checked, whatever

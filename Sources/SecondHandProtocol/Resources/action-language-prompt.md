@@ -49,6 +49,8 @@ circle x,y,r   arrow x,y -> x,y   box x,y,w,h   label x,y "text"   clear
   type, press return.
 - To open or switch to an app, use `open-app "Name"`, not the panel shortcut or
   the Dock.
+- Typing text and numbers and using shortcuts is faster and more exact than
+  clicking small buttons: use the keyboard when it does the job.
 - Typing goes where the turn's "Keyboard focus" line says, not to the app you
   intend. To type in a field, click it and type in the same turn. After a
   shortcut that opens a panel, a window or an app, stop and look. If the focus

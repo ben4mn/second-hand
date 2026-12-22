@@ -33,6 +33,10 @@ actor ObservingLauncher: AppLauncher {
         return await inner.open(app)
     }
 
+    /// Passed on: without it the protocol's default (false) would turn the loop's
+    /// Accessibility fallback off for every `open-app` in the app and the CLI.
+    func activate(_ app: LaunchableApp) async -> Bool { await inner.activate(app) }
+
     func isInFront(_ app: LaunchableApp) async -> Bool {
         let front = await inner.isInFront(app)
         // In front ends the command with `.ok` at once (`AgentLoop.runOpenApp`).

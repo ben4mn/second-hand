@@ -303,6 +303,12 @@ public struct AgentSettings: Hashable, Sendable {
     public var safetyModelMayAutoApprove: Bool = false
     /// Retries of a turn that failed with a retryable error before anything ran.
     public var maxTurnRetries: Int = 2
+    /// An empty reply (no text at all; reasoning does not count) is a passing server fault:
+    /// the same turn is sent again at once, this many more times, without a new turn number.
+    public var emptyReplyRetries: Int = 2
+    /// This many turns in a row without a command end the run as failed
+    /// (`ReplyWording.noCommandFailure`), long before the turn limit.
+    public var noCommandTurnsLimit: Int = 3
     /// Longest wait for a watcher, safety or planner reply.
     public var roleTimeoutMs: Int = 10_000
     /// Actor turns: the longest wait from `send` to the stream's first event. Then the
@@ -390,6 +396,8 @@ public enum AgentUpdate: Hashable, Sendable {
     case turnFinished(Int, TokenUsage)
     /// A wait started (non-nil) or ended (nil).
     case activity(AgentActivity?)
+    /// The reply had no command (`ReplyWording.line` says it in a log).
+    case noCommand(NoCommandReply)
 }
 
 /// The coordinator. Drives turns on the actor session and executes each command as
@@ -417,6 +425,8 @@ public actor AgentLoop {
     private var pendingNotes: [TurnNote] = []
     private var stalledTurns = 0
     private var failedTurns = 0
+    /// Turns in a row whose reply had no command (`noCommandTurnsLimit`).
+    private var turnsWithoutCommand = 0
     private var doneRejections = 0
     /// The watcher said NO to a `done` and no input has run since.
     private var doneRejectedSinceInput = false
@@ -561,6 +571,7 @@ public actor AgentLoop {
         pendingNotes = []
         stalledTurns = 0
         failedTurns = 0
+        turnsWithoutCommand = 0
         doneRejections = 0
         doneRejectedSinceInput = false
         planned = false
@@ -938,6 +949,12 @@ public actor AgentLoop {
             let result = await runTurnWithRetries()
             if stopRequested { return finishStopped() }
             if let paused = takeTargetPause() { return paused }
+            turnsWithoutCommand = result.reply == .commands ? 0 : turnsWithoutCommand + 1
+            if turnsWithoutCommand >= max(1, settings.noCommandTurnsLimit) {
+                let message = ReplyWording.noCommandFailure(turnsWithoutCommand)
+                handle(.failed(message))
+                return .paused(.error(message))
+            }
 
             switch result.end {
             case .replan:
@@ -1096,11 +1113,27 @@ public actor AgentLoop {
         }
     }
 
-    /// Runs a turn; retries the same input after a retryable error if nothing ran yet.
+    /// Runs a turn; retries the same input after a retryable error if nothing ran yet, and
+    /// at once after an empty reply (`emptyReplyRetries`, the same turn number). A reply
+    /// without a command is noted for the model's next turn.
     private func runTurnWithRetries() async -> TurnResult {
         var attempt = 0
+        var emptyRetries = 0
         while true {
-            let r = await runTurn()
+            let r = await runTurn(again: emptyRetries > 0)
+            if r.reply == .empty, emptyRetries < settings.emptyReplyRetries, !stopRequested {
+                emptyRetries += 1
+                updateContinuation.yield(.noCommand(.empty(retry: emptyRetries, of: settings.emptyReplyRetries)))
+                turnNumber -= 1 // the same turn again
+                continue
+            }
+            if r.reply != .commands {
+                updateContinuation.yield(.noCommand(r.reply == .empty ? .empty(retry: nil, of: settings.emptyReplyRetries) : .noCommand))
+                // Said once: the note about lines it did not understand says it already.
+                if !pendingNotes.contains(where: { if case .parseIssues = $0 { true } else { false } }) {
+                    pendingNotes.append(.text(ReplyWording.noCommandNote))
+                }
+            }
             guard case .failed = r.end, let e = r.error, e.retryable, r.inputExecuted == 0,
                   attempt < settings.maxTurnRetries, !stopRequested else { return r }
             attempt += 1
@@ -1112,11 +1145,12 @@ public actor AgentLoop {
 
     // MARK: - One turn
 
-    private func runTurn() async -> TurnResult {
+    /// `again`: the same turn sent again after an empty reply (no new `turnStarted`).
+    private func runTurn(again: Bool = false) async -> TurnResult {
         turnNumber += 1
         let number = turnNumber
         let turnStart = clock.now()
-        updateContinuation.yield(.turnStarted(number))
+        if !again { updateContinuation.yield(.turnStarted(number)) }
 
         // Frame
         guard let sent = await encodeLatest(maxLongSide: actorCaps.maxImageLongSide) else {
@@ -1192,8 +1226,9 @@ public actor AgentLoop {
         if stopRequested { await abortTurn(.stopped) }
         let finishedFlag = state.modelFinished
         let pulse = StreamPulse()
+        let hadText = Flag()
         let reader = Task { [settings, clock = dependencies.clock] in
-            await Self.read(channel: channel, sink: itemSink, finished: finishedFlag, pulse: pulse, initialFrame: sent.frame.encoded.frameID,
+            await Self.read(channel: channel, sink: itemSink, finished: finishedFlag, pulse: pulse, hadText: hadText, initialFrame: sent.frame.encoded.frameID,
                             instantTyping: settings.instantTyping && settings.mode == .streaming,
                             buffered: settings.mode == .classic, clock: clock)
         }
@@ -1201,6 +1236,7 @@ public actor AgentLoop {
 
         var firstTokenAt: MonotonicInstant?
         var sawFirstCommand = false
+        var sawAction = false // a command other than a `frame` binding
         var usage = TokenUsage()
         var issues: [ParseIssue] = []
         for await item in items {
@@ -1211,6 +1247,7 @@ public actor AgentLoop {
             case .thought(let t):
                 updateContinuation.yield(.thought(t))
             case .command(let c, let parsedAt):
+                if c.command.category != .binding { sawAction = true }
                 if !sawFirstCommand {
                     sawFirstCommand = true
                     await record(.firstTokenToFirstCommand, from: firstTokenAt ?? parsedAt, to: parsedAt, turn: number)
@@ -1251,6 +1288,16 @@ public actor AgentLoop {
 
         var result = TurnResult(end: .continue, error: state.error, inputExecuted: state.inputExecuted, inputOK: state.inputOK,
                                 startFrame: startFrame)
+        // A finished reply without a command: empty (a passing server fault: its input is kept
+        // to send again) or prose only.
+        if !sawAction, state.abort == nil, !stopRequested, state.error == nil, state.stopReason == .completed || state.stopReason == .maxTokens {
+            result.reply = hadText.value ? .noCommand : .empty
+            if result.reply == .empty {
+                pendingUserText = input.userText
+                pendingReceipts = input.receipts + pendingReceipts
+                pendingNotes = input.notes + pendingNotes
+            }
+        }
         switch state.abort {
         case .userInterrupt(let k)?:
             result.end = .interrupted(k)
@@ -1342,7 +1389,7 @@ public actor AgentLoop {
     /// Reads one turn's events. Commands go to `sink` as soon as they parse (streaming)
     /// or all at once after `turnFinished` (classic).
     private static func read(channel: SessionChannel, sink: AsyncStream<TurnItem>.Continuation, finished: Flag, pulse: StreamPulse,
-                             initialFrame: FrameID, instantTyping: Bool, buffered: Bool, clock: any TimeSource) async {
+                             hadText: Flag, initialFrame: FrameID, instantTyping: Bool, buffered: Bool, clock: any TimeSource) async {
         var parser = ActionStreamParser(options: .init(instantTyping: instantTyping, initialFrame: initialFrame))
         var held: [TurnItem] = []
         var sawToken = false
@@ -1360,6 +1407,7 @@ public actor AgentLoop {
             switch e {
             case .actionText(let t):
                 if !sawToken { sawToken = true; sink.yield(.firstToken(clock.now())) }
+                if !t.allSatisfy(\.isWhitespace) { hadText.set() } // reasoning (`textDelta`) never counts
                 for c in parser.feed(t) { emit(.command(c, clock.now())) }
             case .textDelta(let t):
                 if !sawToken { sawToken = true; sink.yield(.firstToken(clock.now())) }
@@ -3201,9 +3249,13 @@ private struct TurnResult {
         case replan
     }
 
+    enum Reply { case commands, empty, noCommand }
+
     var end: End
     var error: ModelError?
     var inputExecuted = 0
     var inputOK = 0
     var startFrame: FrameID?
+    /// Whether the reply had a command (`commands` also for a turn that ended otherwise).
+    var reply = Reply.commands
 }

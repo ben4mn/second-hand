@@ -118,6 +118,8 @@ public enum SessionEvent: Hashable, Sendable {
     case paused(PauseInfo)
     case resumed
     case warning(String)
+    /// The model's reply had no command: empty (and maybe sent again) or prose only.
+    case noCommand(NoCommandReply)
     case plan(String)
     case watcher(String)
     /// A wait started (non-nil) or ended (nil): planning, checking the result, recovering.
@@ -150,6 +152,7 @@ extension SessionEvent {
         case .paused: "paused"
         case .resumed: "resumed"
         case .warning: "warning"
+        case .noCommand: "noCommand"
         case .plan: "plan"
         case .watcher: "watcher"
         case .activity: "activity"

@@ -388,3 +388,10 @@ func cliAsksAgainWhenTheAnswerWasTypedAhead() async throws {
     #expect(asked.all.count == 2, "asked again after the answer that came too soon")
     #expect(await env.recording?.records.count == 1)
 }
+
+/// T4: a log shows a reply without a command, and an empty reply sent again, under `turn N`.
+@Test func theCLIPrintsRepliesWithoutACommand() {
+    #expect(CLIRunner.line(for: .noCommand(.empty(retry: 1, of: 2))) == "  The reply was empty; sending the same turn again (1 of 2).")
+    #expect(CLIRunner.line(for: .noCommand(.empty(retry: nil, of: 2))) == "  The reply was empty, so nothing ran.")
+    #expect(CLIRunner.line(for: .noCommand(.noCommand)) == "  The reply had no command, so nothing ran.")
+}

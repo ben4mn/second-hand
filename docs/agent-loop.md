@@ -568,6 +568,20 @@ recorded. Version 1 reports still decode, with `task` nil. `secondhand run
 (the readiness headline) is recorded directly as `frameToFirstCommand`; it equals
 `captureToEncoded + encode→send + sendToFirstToken + firstTokenToFirstCommand`.
 
+### Replies without a command
+
+Some servers return a reply with an empty text and everything in a reasoning field; the
+loop never reads commands from reasoning. An empty reply (no text, whatever the reasoning)
+is a passing server fault: the same turn, with the same receipts and notes and the newest
+frame, is sent again at once, at most `emptyReplyRetries` (2) more times, with the same turn
+number. A reply with text but no command line is the model's answer: its next turn gets the
+note `ReplyWording.noCommandNote` ("Your last reply had no command, so nothing ran. Start
+your reply with a command."), unless the note about lines it did not understand is there.
+After `noCommandTurnsLimit` (3) turns in a row without a command (an empty reply that was not
+sent again counts as one), the run ends as failed with `ReplyWording.noCommandFailure`
+("The model answered 3 times without a command. Try again, or choose another setup in
+Settings."). Each case is an `AgentUpdate.noCommand`, which the CLI prints under `turn N`.
+
 ### Stale twice in a row
 
 The stale check compares the frame a command was written for with what came after, near

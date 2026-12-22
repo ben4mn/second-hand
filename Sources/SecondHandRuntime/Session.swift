@@ -527,6 +527,7 @@ public actor Session {
                 case .watcher(let w): emit(.watcher(w))
                 case .activity(let a): emit(.activity(a.map(SessionActivity.init)))
                 case .turnFinished: emit(.latency(latency.recorder.summaries()))
+                case .noCommand(let r): emit(.noCommand(r))
                 }
             }
         })

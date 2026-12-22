@@ -1708,6 +1708,17 @@ func openAppFallsBackToAccessibilityWhenTheWorkspaceDoesNotActivate() async thro
     #expect(notes(await rig.actor.sent[1]).contains("Opened Calculator."))
 }
 
+/// L1: the session's observing launcher passes the Accessibility fallback on (it is not the
+/// protocol's default, which does nothing).
+@Test func theObservingLauncherPassesActivateOn() async {
+    var running = calculatorApp
+    running.isRunning = true
+    let workspace = FakeWorkspace(clock: VirtualClock(), installed: [running])
+    let observed = ObservingLauncher(inner: workspace, emit: { _ in })
+    #expect(await observed.activate(running))
+    #expect(workspace.activated == ["com.apple.calculator"])
+}
+
 /// L1: neither the workspace nor Accessibility brings it forward: one fallback, then the limit.
 @Test(.timeLimit(.minutes(1)))
 func openAppThatNeverComesForwardFailsAtTheLimit() async throws {

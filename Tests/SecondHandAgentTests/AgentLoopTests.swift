@@ -167,12 +167,16 @@ struct AgentLoopTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
-    func commandBoundToAFrameNeverShownFails() async throws {
-        let rig = Rig(turns: [VM.turn(["frame 99", "click 1,1"]), VM.turn(["done"])])
+    func commandBoundToAFrameNeverShownIsHeldBack() async throws {
+        let rig = Rig(turns: [VM.turn(["frame 99", "click 1,1", "frame 1", "click 2,2"]), VM.turn(["done"])])
         _ = await rig.loop.run(task: "x")
-        #expect(await rig.hands.records.isEmpty)
+        #expect(await rig.hands.records.isEmpty, "the turn ends at the unseen frame")
         let second = try #require(await rig.actor.sent.dropFirst().first)
-        #expect(second.receipts.first?.outcome == .failed(reason: "frame 99 was not shown to you"))
+        let held = ReceiptOutcome.failed(reason: "not run: frame 99 was never sent to you; frames come only with a new turn, and you now see the newest one. "
+                                          + "Send this again if it still applies.")
+        #expect(second.receipts.map(\.outcome) == [held], "L2: held back, not failed; the model is stopped there")
+        #expect(second.receipts.map(\.modelText).allSatisfy { !$0.contains("failed") })
+        #expect(second.notes.contains(.text("Nothing ran; #2 was not run because frame 99 was never sent to you. Send it again if it still applies.")))
     }
 
     // MARK: - Settle pacing

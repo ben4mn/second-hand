@@ -110,7 +110,8 @@ expected focus against a fresh reading). Hands runs it after its own context loo
 quiet wait, in its locked start, and right before each chunk of typed text (chunks are at
 most 20 UTF-16 units, 4 ms apart). False stops the command with `failed: Focus moved, so I
 looked again.` and releases everything, so at most the chunk in flight goes out after the
-focus moved.
+focus moved. That reason is Hands' own; the agent loop tells the model the command was held
+back (`not run: ...` or `not run in full: ...`, docs/agent-loop.md, rule A), not that it failed.
 A `CGEvent`'s user data can be set only once (a later set is ignored), so the marker is
 built directly with its own value, never stamped with the tag first.
 

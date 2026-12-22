@@ -36,7 +36,8 @@ public enum TurnRenderer {
         var lines: [String] = []
         if let t = input.userText, !t.isEmpty { lines.append("User: \(t)") }
         if !input.receipts.isEmpty {
-            lines.append("Receipts: " + input.receipts.map(\.description).joined(separator: ", "))
+            // One receipt per line: a held-back one says what to do in a full sentence.
+            lines.append("Receipts: " + input.receipts.map(\.modelText).joined(separator: "\n"))
         }
         if let f = input.focus, !f.isEmpty { lines.append("Keyboard focus: \(f)") }
         for n in input.notes { lines.append("Note: " + note(n)) }

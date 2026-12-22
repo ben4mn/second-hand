@@ -356,7 +356,12 @@ import Testing
 /// needs no key; the local network (`.local`, private ranges, link-local) may take one;
 /// anything else needs one, over https.
 @Test func theKeyRuleHasThreeKindsOfServer() throws {
-    func use(_ address: String) throws -> ServerKeyUse { try ServerAddress.resolve(settings: address).get().keyUse }
+    func use(_ address: String) throws -> ServerKeyUse {
+        switch ServerAddress.resolve(settings: address) {
+        case .success(let a): return a.keyUse
+        case .failure(let e): throw e
+        }
+    }
     for local in ["http://localhost:11434/v1", "http://127.0.0.1:8000/v1", "http://[::1]:11434/v1", "https://127.3.4.5/v1"] {
         #expect(try use(local) == .notNeeded, "\(local)")
     }

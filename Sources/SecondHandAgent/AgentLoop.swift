@@ -2138,7 +2138,7 @@ public actor AgentLoop {
     public static func protectedApp(_ app: String) -> String { "\(app) is protected; Second Hand does not operate it" }
 
     /// The receipt reason when every app with the name is one `open-app` may not start.
-    static func refusedApp(_ name: String, _ why: LaunchRefusal) -> String {
+    public static func refusedApp(_ name: String, _ why: LaunchRefusal) -> String {
         switch why {
         case .notInApplicationsFolder: "\(name) is not in an Applications folder, so it was not opened."
         case .quarantined: "\(name) was downloaded and has not been opened by the person yet, so it was not opened."

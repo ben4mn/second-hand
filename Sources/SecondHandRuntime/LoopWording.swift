@@ -47,11 +47,14 @@ public enum LoopWording {
         }
     }
 
-    /// `open-app`'s failure reasons (the loop's own: `AgentLoop.noSuchApp`, `couldNotOpen`,
-    /// `didNotComeToFront`, `protectedApp`), as the pill says them; nil for any other reason.
+    /// `open-app`'s failure reasons (the loop's own: `AgentLoop.noSuchApp`, `refusedApp`,
+    /// `couldNotOpen`, `didNotComeToFront`, `protectedApp`), as the pill says them; nil for any
+    /// other reason.
     public static func openAppFailure(_ reason: String) -> String? {
         let mark = "\u{1}"
-        for template in [AgentLoop.noSuchApp(mark), AgentLoop.couldNotOpen(mark), AgentLoop.didNotComeToFront(mark), AgentLoop.protectedApp(mark)] {
+        let templates = [AgentLoop.noSuchApp(mark), AgentLoop.refusedApp(mark, .notInApplicationsFolder), AgentLoop.refusedApp(mark, .quarantined),
+                         AgentLoop.couldNotOpen(mark), AgentLoop.didNotComeToFront(mark), AgentLoop.protectedApp(mark)]
+        for template in templates {
             let parts = template.components(separatedBy: mark)
             guard parts.count == 2 else { continue }
             if reason.hasPrefix(parts[0]), reason.hasSuffix(parts[1]), reason.count > parts[0].count + parts[1].count {

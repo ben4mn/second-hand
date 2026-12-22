@@ -75,7 +75,7 @@ private final class Deliveries {
 @Test(.timeLimit(.minutes(1)))
 func pumpDropsIgnoredEventsAndBatchesTheRestInOrder() async throws {
     let (stream, cont) = AsyncStream<SessionEvent>.makeStream()
-    let got = await Deliveries()
+    let got = Deliveries()
     SessionEventPump.start(stream) { batch in got.batches.append(batch) }
 
     var expected: [SessionEvent] = [.preparing, .started(task: "t")]

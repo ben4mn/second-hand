@@ -111,6 +111,12 @@ func aScriptedRunWithoutAFocusSourceStillRuns() async {
     for (outcome, line) in [(ReceiptOutcome.failed(reason: AgentLoop.didNotComeToFront("Notes")), "Notes did not come to the front."),
                             (.failed(reason: AgentLoop.noSuchApp("Notez")), "No app named Notez is installed."),
                             (.failed(reason: AgentLoop.couldNotOpen("Notes")), "Notes could not be opened."),
+                            (.failed(reason: AgentLoop.refusedApp("Notes", .notInApplicationsFolder)),
+                             "Notes is not in an Applications folder, so it was not opened."),
+                            (.failed(reason: AgentLoop.refusedApp("Notes", .quarantined)),
+                             "Notes was downloaded and has not been opened by the person yet, so it was not opened."),
+                            (.blocked(reason: AgentLoop.protectedApp("com.apple.Terminal")),
+                             "com.apple.Terminal is protected; Second Hand does not operate it."),
                             (.blocked(reason: AgentLoop.protectedApp("Second Hand")), "Second Hand is protected; Second Hand does not operate it.")] {
         let r = Receipt(seq: 4, outcome: outcome, startedAt: .now(), finishedAt: .now())
         #expect(HUDState.shows(.receipt(r)), "\(line) reaches the pill")
@@ -120,6 +126,11 @@ func aScriptedRunWithoutAFocusSourceStillRuns() async {
         failed.apply(.receipt(r))
         #expect(failed.warning == line)
     }
+    // The same words on another command's receipt are not open-app's to say.
+    var click = HUDState(task: "t")
+    click.apply(.command(ParsedCommand(seq: 5, frame: FrameID(1), sourceLine: "click 1,1", command: .click(at: ActionPoint(1, 1), button: .left, count: 1))))
+    click.apply(.receipt(Receipt(seq: 5, outcome: .blocked(reason: AgentLoop.protectedApp("com.apple.Terminal")), startedAt: .now(), finishedAt: .now())))
+    #expect(click.warning == nil)
     var interrupted = HUDState(task: "t")
     interrupted.apply(.command(open))
     interrupted.apply(.receipt(Receipt(seq: 4, outcome: .interrupted, startedAt: .now(), finishedAt: .now())))
@@ -223,4 +234,22 @@ func aLiveRunWithoutALauncherDoesNotStart() async {
     let session = Session(setup: TestCatalog.fastSetup, catalog: TestCatalog.catalog, environment: LiveWithoutLauncher(inner: env),
                           options: SessionOptions(agent: testAgentSettings()))
     #expect(await session.run(task: "x", runAnyway: true) == .failed(Session.noLauncher))
+}
+
+// MARK: - Blocked apps in Settings match the policy
+
+@Test func theBlockedAppsFooterSaysWhatThePolicyAlwaysProtects() {
+    // A custom list adds to the protected apps; it never takes Terminal off.
+    let policy = LiveConfiguration(catalog: TestCatalog.catalog, blockedBundleIDs: ["com.example.bank"]).safetyPolicy
+    for id in ["com.apple.keychainaccess", "com.1password.1password", "com.apple.ScriptEditor2", "com.apple.Automator",
+               "com.apple.installer", "com.apple.loginwindow", "com.apple.Terminal", "com.googlecode.iterm2", "com.example.bank",
+               "COM.APPLE.TERMINAL"] {
+        #expect(policy.isProtected(id), "\(id)")
+    }
+    for words in ["Password managers", "Keychain Access", "Script Editor", "Automator", "the installer", "the login window",
+                  "every terminal", "privacy panes of System Settings", "opens"] {
+        #expect(BlockedAppsCopy.footer.contains(words), "\(words)")
+    }
+    #expect(BlockedAppsCopy.adding("COM.EXAMPLE.BANK", to: ["com.example.bank"]) == ["com.example.bank"], "the policy ignores case")
+    #expect(BlockedAppsCopy.adding(" com.example.mail ", to: ["com.example.bank"]) == ["com.example.bank", "com.example.mail"])
 }

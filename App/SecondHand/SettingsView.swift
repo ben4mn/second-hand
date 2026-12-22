@@ -563,7 +563,7 @@ struct GeneralPane: View {
             } header: {
                 Text("Blocked apps")
             } footer: {
-                Text("The agent never clicks or types in these apps. Password managers, Keychain Access, terminals and the privacy panes of System Settings are always blocked.")
+                Text(BlockedAppsCopy.footer)
                     .font(.caption).foregroundStyle(.secondary)
             }
 
@@ -626,7 +626,7 @@ struct GeneralPane: View {
     private func add(_ id: String) {
         let trimmed = id.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return }
-        model.update { if !$0.blockedApps.contains(trimmed) { $0.blockedApps.append(trimmed) } }
+        model.update { $0.blockedApps = BlockedAppsCopy.adding(trimmed, to: $0.blockedApps) }
         newBundleID = ""
     }
 

@@ -395,6 +395,21 @@ public enum KeyCommandDraft: Hashable, Sendable {
     }
 }
 
+/// The Blocked apps list in Settings: what the person adds is blocked on top of the apps
+/// the policy always protects (`LiveConfiguration.safetyPolicy`), never instead of them.
+public enum BlockedAppsCopy {
+    /// The footer under the list. It names what `DefaultSafetyPolicy.defaultBlockedBundleIDs`
+    /// and the settings rule protect (tested).
+    public static let footer = "The agent never opens, clicks or types in these apps. Password managers, Keychain Access, Script Editor, Automator, the installer, the login window, every terminal and the privacy panes of System Settings are always blocked, with their helpers."
+
+    /// The list with `id` added, unless it is there already (ignoring case, as the policy matches).
+    public static func adding(_ id: String, to list: [String]) -> [String] {
+        let trimmed = id.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, !list.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) else { return list }
+        return list + [trimmed]
+    }
+}
+
 /// Words of the welcome guide that depend on the setup and the app's state.
 public enum OnboardingCopy {
     /// Why step 3's Continue is off, said as how to go on; nil when it is on. The address
@@ -507,6 +522,8 @@ public struct HUDState: Hashable, Sendable {
     /// The loop has started the task: a failure from here on is a model's error. Before
     /// it, only a model that failed to start is ("Could not start the actor model ...").
     public private(set) var loopStarted = false
+    /// An `open-app` step is running: the next receipt says how it went.
+    private var openingApp = false
     /// Answers the user gave in the pill, counted, and the count when the newest request
     /// arrived: a request that arrived before the last answer is not answerable.
     public private(set) var answersGiven = 0
@@ -561,6 +578,7 @@ public struct HUDState: Hashable, Sendable {
         case .command(let c):
             currentCommand = Self.describe(c)
             commandCount += 1
+            if case .openApp = c.command { openingApp = true }
             modelRetrying = false
             lookedAgain = nil
         case .say(let s):
@@ -569,9 +587,11 @@ public struct HUDState: Hashable, Sendable {
         case .receipt(let r):
             if let why = LookAgainReason(r) { lookedAgain = why }
             // `open-app` that did not work says why; a takeover pauses, and the pause says it.
-            if let text = LoopWording.openAppFailure(r) { warning = text }
+            if openingApp, let text = LoopWording.openAppFailure(r) { warning = text }
+            openingApp = false
         case .stepDone(let line):
             currentCommand = line // a normal step line, such as "Opened Safari."
+            openingApp = false
             modelRetrying = false
         case .prompt(let p):
             mode = .waiting(p)

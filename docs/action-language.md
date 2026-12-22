@@ -96,6 +96,9 @@ pointer and no keyboard.
 - Name is an installed app's display name or bundle name, matched exactly ignoring case,
   or its bundle id. Paths, URLs and documents are not accepted. Anything after the
   closing quote is an error.
+- `open-app` brings a running app to the front wherever it is, but starts an app only from
+  an Applications folder, and never one that was downloaded and not yet opened by the
+  person.
 - It waits until the app is in front with a window, up to 5 seconds. Afterwards no keys
   or typing run in that turn.
 - Protected apps and Second Hand itself are refused.

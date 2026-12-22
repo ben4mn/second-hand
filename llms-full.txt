@@ -47,6 +47,7 @@ Second Hand does the looking and the clicking. The thinking comes from a model y
 | Preset | Models | First action | Notes | Grade |
 |---|---|---|---|---|
 | Anthropic Fast | Claude Sonnet 5.5 acts, Haiku 5.5 watches and checks safety, Opus 5.5 plans | 0.89 s median, 2.05 s p90 on real tasks (n=78 turns); 0.58 s and 0.51 s in an isolated test of five calls | The default recommendation. Passed 20 of 20 test tasks in the test VM, 2026-12-14. | A |
+| Anthropic Instant | Claude Haiku 5.5 for every role, no planner | Not measured yet | No test tasks run yet. | C, untested |
 | OpenAI | GPT-6.1 Terra acts, GPT-6 Luna watches | Not measured yet | No test tasks run yet. | C, untested |
 | Gemini | Gemini 4 Hydrogen acts turn by turn, Gemini 3.5 Flash-Lite watches and checks safety | Not measured yet | The realtime Gemini Live session is not built. | C, untested |
 | Local (Ollama) | Holo-3.1-9B acts, Gemma 4 e4b watches | 3.4 s on real tasks, RTX 3080 10 GB (0.9 s on the synthetic set) | Experimental. Passed 5 of 20 real test tasks, despite 100% on the synthetic grounding set. About 11 GB of VRAM for both. | C |
@@ -63,7 +64,7 @@ Voice is turned into text on your Mac by the system's on-device speech model. Th
 
 ## Install
 
-For a Mac with Apple silicon and macOS 15 or later. [Download version 0.2.0](https://github.com/ben4mn/second-hand/releases/download/v0.2.0/Second-Hand-0.2.0.dmg), or use Homebrew:
+For a Mac with Apple silicon and macOS 15 or later. [Download version 0.3.0](https://github.com/ben4mn/second-hand/releases/download/v0.3.0/Second-Hand-0.3.0.dmg), or use Homebrew:
 
 ```sh
 brew install --cask ben4mn/second-hand/second-hand
@@ -77,7 +78,7 @@ xattr -dr com.apple.quarantine "/Applications/Second Hand.app"
 
 [docs/install.md](docs/install.md) has the steps in full, and how to check your download.
 
-On first launch the app asks for Screen Recording, Accessibility, Input Monitoring and Microphone permissions (Microphone is for talking to it, which needs macOS 26; you can leave it off and type), lets you pick a preset and paste a key, then runs a small test task.
+On first launch the app asks for Screen Recording, Accessibility, Input Monitoring and Microphone permissions (Microphone is for talking to it, which needs macOS 26; you can leave it off and type), lets you pick a preset and paste a key, then runs a small test task. After an update the permissions need turning on again: see [Updating](docs/install.md#updating).
 
 ### Build from source
 
@@ -109,7 +110,7 @@ Modules and boundaries are in [AGENTS.md](AGENTS.md) and [docs/adr/0001-architec
 
 ## Status and roadmap
 
-Version 0.2.0 is an early release, not ready for everyday use. Built so far: the action language, screen capture with settle detection, synthetic input with the overlay, the Anthropic, OpenAI and OpenAI-compatible clients, the agent loop with safety checks and the audit log, the menu bar app and the `secondhand` command line tool. Voice input with on-device speech (macOS 26) is new in this version and lightly tested ([docs/ears.md](docs/ears.md)). Still ahead: realtime model sessions, a public task benchmark and a notarized release. See [docs/ROADMAP.md](docs/ROADMAP.md).
+Version 0.3.0 is an early release, not ready for everyday use. Built so far: the action language, screen capture with settle detection, synthetic input with the overlay, the Anthropic, OpenAI and OpenAI-compatible clients, the agent loop with safety checks and the audit log, voice input with on-device speech (macOS 26, lightly tested, [docs/ears.md](docs/ears.md)), the menu bar app and the `secondhand` command line tool. New in 0.3.0: less waiting in each turn, clicks on elements read through Accessibility as well as by position, `open-app` to start or switch apps, and a permission flow that asks again after an update. The app no longer has a second model check a finished task by default. The test-task results above are from 2026-12-14, before these changes. Still ahead: realtime model sessions, a public task benchmark and a notarized release. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Contributing
 
@@ -194,7 +195,7 @@ Second Hand needs a Mac with Apple silicon and macOS 15 or later.
 
 ## Download
 
-1. Download [Second-Hand-0.2.0.dmg](https://github.com/ben4mn/second-hand/releases/download/v0.2.0/Second-Hand-0.2.0.dmg) and open it.
+1. Download [Second-Hand-0.3.0.dmg](https://github.com/ben4mn/second-hand/releases/download/v0.3.0/Second-Hand-0.3.0.dmg) and open it.
 2. Drag Second Hand into Applications.
 3. Open it from Applications. macOS will block it: see [below](#macos-says-second-hand-not-opened).
 
@@ -229,10 +230,10 @@ That removes the "downloaded from the internet" mark from this one app. You don'
 ## Check the download
 
 ```sh
-shasum -a 256 ~/Downloads/Second-Hand-0.2.0.dmg
+shasum -a 256 ~/Downloads/Second-Hand-0.3.0.dmg
 ```
 
-Compare the result with the `.sha256` file on the [release page](https://github.com/ben4mn/second-hand/releases/tag/v0.2.0). A match means the file arrived intact.
+Compare the result with the `.sha256` file on the [release page](https://github.com/ben4mn/second-hand/releases/tag/v0.3.0). A match means the file arrived intact.
 
 ## First launch
 
@@ -247,7 +248,9 @@ Then you pick a model and paste your API key. The key is kept in your Mac's Keyc
 
 ## Updating
 
-Because the app has no Apple certificate, macOS treats each new version as a different app, and keeps the old version's permissions apart from the new one's. Turning a switch off and on in System Settings does not fix that. After an update, open Permissions from the menu bar and press Turn on for each one that is off: Second Hand clears the old entry for itself and macOS asks again.
+The first time you open a new version, macOS may block it again: open it the same way as [above](#macos-says-second-hand-not-opened).
+
+Because the app has no Apple certificate, macOS treats each new version as a different app, and keeps the old version's permissions apart from the new one's. Turning a switch off and on in System Settings does not fix that. After an update the menu bar says how many permissions are needed. Click that line, or choose Permissions, and press Turn on for each one that is off: Second Hand clears its old entry and macOS asks again. If a row keeps waiting, a Fix button appears after 15 seconds and does the same. When a row says Restart needed, press Restart Second Hand. If macOS offers Quit & Reopen after Screen Recording, that works too: the app opens its permissions again when it comes back.
 
 ## Uninstall
 

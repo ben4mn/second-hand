@@ -46,6 +46,35 @@ public struct ReadinessBanner: Hashable, Sendable {
     /// The chip and the Readiness row show a badge (a letter or a dash).
     public var showsGrade: Bool { cannotRun == nil }
 
+    /// What to add before the setup can run or be checked, when a key is missing
+    /// ("Add the key for gateway.example.com to check this setup."), nil when none is.
+    /// The headline is then "Needs a key", the words the menu uses.
+    public private(set) var needsKey: String?
+
+    /// The state name of a setup that lacks its key, in the menu and the Readiness row.
+    public static let needsKeyTitle = "Needs a key"
+
+    /// A key is missing: the headline says so, and `line` says which one.
+    public mutating func markNeedsKey(_ line: String) {
+        guard cannotRun == nil else { return } // a setup that cannot run says that instead
+        needsKey = line
+    }
+
+    /// The Readiness row's headline: "Cannot run", "Needs a key", "Not tested yet." or the grade's.
+    public var headline: String {
+        if cannotRun != nil { return title }
+        if needsKey != nil { return Self.needsKeyTitle }
+        return notTested ? Self.notTestedShort : title
+    }
+
+    /// The line under the headline, nil for none.
+    public var subline: String? {
+        if cannotRun != nil { return basis }
+        if let needsKey { return needsKey }
+        if notTested { return Self.notTestedAction }
+        return basis.isEmpty ? nil : basis
+    }
+
     /// Under "Check this setup" while the setup cannot run.
     public static let cannotCheckLine = "Change the address to check this setup."
 
@@ -193,13 +222,15 @@ public struct PresetDetail: Hashable, Sendable {
 
     /// `resultsApply`: false when the setup talks to another server than the one the
     /// preset's test results were run on; the card is then graded without them.
-    public init?(presetID: String?, catalog: ModelCatalog, resultsApply: Bool = true) {
+    /// `readiness`: the grade to show (`AppSettings.readiness(of:)`), so the card, the
+    /// Readiness row and the pickers say the same; nil grades the preset alone.
+    public init?(presetID: String?, catalog: ModelCatalog, resultsApply: Bool = true, readiness: SetupReadiness? = nil) {
         guard let id = presetID, var p = catalog.preset(id: id) else { return nil }
         // The warning never restates the results: the readiness headline says them, or
         // (another server) they do not apply.
         warning = p.warning.flatMap { Self.withoutTaskResults($0, p.taskResults) }.map(ReadinessBanner.sentence)
         if !resultsApply { p.taskResults = nil }
-        let graded = SetupGrader.grade(preset: p, catalog: catalog)
+        let graded = readiness ?? SetupGrader.grade(preset: p, catalog: catalog)
         name = p.name
         summary = p.summary
         hasPlanner = p.setup.planner != nil
@@ -261,10 +292,12 @@ public struct ModelOption: Hashable, Sendable, Identifiable {
 }
 
 public enum SetupPicker {
-    /// Catalog presets in catalog order; unrunnable ones last.
-    public static func presets(_ catalog: ModelCatalog) -> [PresetOption] {
+    /// Catalog presets in catalog order; unrunnable ones last. With `settings`, each is
+    /// graded as Settings would grade it once chosen (`AppSettings.readiness(of:)`: its own
+    /// address, its measured check), so a list never shows another grade than Settings.
+    public static func presets(_ catalog: ModelCatalog, settings: AppSettings? = nil) -> [PresetOption] {
         let all = catalog.presets.map { p -> PresetOption in
-            let graded = SetupGrader.grade(preset: p, catalog: catalog)
+            let graded = settings?.readiness(of: p, catalog: catalog) ?? SetupGrader.grade(preset: p, catalog: catalog)
             return PresetOption(id: p.id, name: p.name, summary: p.summary, warning: p.warning.map(ReadinessBanner.sentence),
                          grade: graded.grade, untested: graded.untested,
                          runnable: RuntimeCatalog.isRunnable(p, catalog: catalog))
@@ -316,8 +349,10 @@ public enum CommandBarLogic {
     }
 
     /// The hint under the text field, if any.
-    public static func hint(banner: ReadinessBanner, runAnyway: Bool, missingKeys: [ProviderKind]) -> String? {
-        if let p = missingKeys.first { return "Add your \(p.shortName) API key in Settings." }
+    public static func hint(banner: ReadinessBanner, runAnyway: Bool, missingKeys: [ProviderKind], server: ServerBinding? = nil) -> String? {
+        if let p = missingKeys.first {
+            return p == .openAICompatible && server != nil ? "Add \(KeyName.the(p, server: server)) in Settings." : "Add your \(p.shortName) API key in Settings."
+        }
         switch banner.style {
         case .blocked: return runAnyway ? "Running anyway: \(banner.messages.first ?? banner.title)" : banner.messages.first ?? banner.title
         case .caution: return banner.notTested ? ReadinessBanner.notTestedTitle : banner.messages.first ?? banner.title
@@ -332,6 +367,22 @@ extension ProviderKind {
     /// The name in a sentence ("Add the OpenAI-compatible key"): the display name without
     /// its examples.
     public var shortName: String { self == .openAICompatible ? "OpenAI-compatible" : displayName }
+}
+
+/// How a key is named to the person. "OpenAI-compatible" means nothing to most people (a
+/// local setup, a team gateway), and that key belongs to one server: it is named by its
+/// server, as the key field is ("Key for gateway.example.com").
+public enum KeyName {
+    /// "the Anthropic key", or "the key for gateway.example.com".
+    public static func the(_ p: ProviderKind, server: ServerBinding?) -> String {
+        if p == .openAICompatible, let server { return "the key for \(server.displayHost)" }
+        return "the \(p.shortName) key"
+    }
+
+    /// "Add the key for gateway.example.com to check this setup."
+    public static func addToCheck(_ p: ProviderKind, server: ServerBinding?) -> String {
+        "Add \(the(p, server: server)) to check this setup."
+    }
 }
 
 /// How a provider's key row reads, the same in the welcome guide's step 3, its step 4
@@ -390,7 +441,7 @@ public enum KeyCommandDraft: Hashable, Sendable {
         switch self {
         case .none: nil
         case .empty: "Enter a command and press Save to check this setup."
-        case .unsaved: "Press Save to use this command, then check this setup."
+        case .unsaved: "Save the command to check this setup."
         }
     }
 }
@@ -413,12 +464,28 @@ public enum BlockedAppsCopy {
 /// Words of the welcome guide that depend on the setup and the app's state.
 public enum OnboardingCopy {
     /// Why step 3's Continue is off, said as how to go on; nil when it is on. The address
-    /// cannot run, or the key command field is empty or holds text that is not saved.
-    public static func continueHold(serverProblem: String?, draft: KeyCommandDraft) -> String? {
+    /// cannot run, the key command field is empty or holds text that is not saved, or the
+    /// saved command failed its test. The key command's own notice says "Press Save to use
+    /// this command" already: this line does not repeat it.
+    public static func continueHold(serverProblem: String?, draft: KeyCommandDraft, commandFailed: Bool = false) -> String? {
         if let p = serverProblem {
             return p == ServerKeyText.httpBlocked ? "Change the address to https, or choose another setup." : "Change the address, or choose another setup."
         }
-        return draft.checkLine
+        switch draft {
+        case .empty: return "Enter a command and press Save to continue."
+        case .unsaved: return "Save the command to continue."
+        case .none: break
+        }
+        return commandFailed ? commandFailedHold : nil
+    }
+
+    /// Step 3 after the saved key command failed its test.
+    public static let commandFailedHold = "The command did not print a key. Change it and press Test command, or choose Saved key."
+
+    /// Step 4's first line: what the test does, or, when the setup cannot run, that it cannot.
+    public static func testIntro(actorName: String, cannotRun: Bool) -> String {
+        cannotRun ? "The short test opens TextEdit and types \u{201C}hello\u{201D}. It needs a setup that can run."
+            : "Run a short test. Second Hand will open TextEdit and type \u{201C}hello\u{201D} using \(actorName). Move your mouse or press a key at any time to take over; press Esc twice to stop."
     }
 
     /// Step 4's main button when the setup cannot run: back to step 3.
@@ -447,13 +514,13 @@ public enum OnboardingCopy {
 
     /// Step 4's line for a setup not tested yet whose key is still missing: the check
     /// cannot run either, so it says what to do first. Nil when a key is not missing.
-    public static func notTestedLine(missingKeys: [ProviderKind]) -> String? {
-        missingKeys.first.map { "\(ReadinessBanner.notTestedShort) Add the \($0.shortName) key first (step 3)." }
+    public static func notTestedLine(missingKeys: [ProviderKind], server: ServerBinding? = nil) -> String? {
+        missingKeys.first.map { "\(ReadinessBanner.notTestedShort) Add \(KeyName.the($0, server: server)) first (step 3)." }
     }
 
     /// Why "Run the test" cannot start, once, and where to fix it. Nil when it can.
-    public static func testNotice(missingKeys: [ProviderKind], runHint: String?, banner: ReadinessBanner) -> String? {
-        if let p = missingKeys.first { return "Add the \(p.shortName) key in step 3 first (Back)." }
+    public static func testNotice(missingKeys: [ProviderKind], runHint: String?, banner: ReadinessBanner, server: ServerBinding? = nil) -> String? {
+        if let p = missingKeys.first { return "Add \(KeyName.the(p, server: server)) in step 3 first (Back)." }
         // The banner says why already when there is one.
         return banner.style == .none ? runHint : nil
     }

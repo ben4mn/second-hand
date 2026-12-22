@@ -1639,7 +1639,7 @@ public actor AgentLoop {
     }
 
     /// The receipt of a keyboard command that would go somewhere other than the expected focus.
-    static let focusMoved = "Focus moved, so I looked again."
+    public static let focusMoved = "Focus moved, so I looked again."
     static let lookedAgain = "the focus moved, so I looked again"
 
     /// True if the command presses Return: a chord with Return, or a Return in typed text.
@@ -1870,7 +1870,7 @@ public actor AgentLoop {
     }
 
     /// What check A found changed.
-    enum Changed {
+    public enum Changed: Sendable {
         /// Something else is under the target, or the screen changed near it.
         case pointer
         /// Another app is in front (or the focus is in Second Hand's own UI).
@@ -1880,7 +1880,7 @@ public actor AgentLoop {
     }
 
     /// The words of a `targetChanged` pause, for the user.
-    static func targetChangedMessage(_ what: Changed) -> String {
+    public static func targetChangedMessage(_ what: Changed) -> String {
         switch what {
         case .app: "The target app is not in front. Click it, then Resume."
         case .field: "The field the agent was typing into is no longer focused. Click it, then Resume."

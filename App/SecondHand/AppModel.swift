@@ -63,8 +63,9 @@ final class AppModel {
     let catalogError: String?
     /// The setup graded once per change to it, not on every view read.
     private(set) var snapshot: SetupSnapshot
-    /// The preset picker's rows (they depend on the catalog only).
-    let presetOptions: [PresetOption]
+    /// The preset picker's rows, each graded as Settings grades it once chosen (its own
+    /// address, its measured check: `AppSettings.readiness(of:)`).
+    private(set) var presetOptions: [PresetOption]
     /// Providers with a saved key this setup can use: the OpenAI-compatible one only when a
     /// key is saved for exactly its server (`ServerBinding`) and may be sent there.
     private(set) var storedKeys: Set<ProviderKind> = []
@@ -72,6 +73,8 @@ final class AppModel {
     /// when a screen that shows keys first opens, never at launch, never a secret.
     private(set) var keyIndex = SavedKeyIndex.empty
     @ObservationIgnored private var keyIndexRequested = false
+    /// The names-only list has been read once: until then the menu says "Checking…".
+    private(set) var keysLoaded = false
     /// Providers this setup needs a key for that has none in the Keychain or the environment.
     private(set) var missingKeys: [ProviderKind] = []
     private(set) var hud = HUDState()
@@ -158,6 +161,8 @@ final class AppModel {
         var oldUnboundKey = false
         var voiceAvailability: VoiceAvailability? = .ready
         var permissions: PermissionCenter
+        /// False: the saved keys' names are still being read (the menu says "Checking…").
+        var keysLoaded = true
     }
 
     /// True in `--render-screens` mode.
@@ -197,7 +202,7 @@ final class AppModel {
             settings = loaded
         }
         snapshot = SetupSnapshot(settings: loaded, catalog: catalog)
-        presetOptions = SetupPicker.presets(catalog)
+        presetOptions = SetupPicker.presets(catalog, settings: loaded)
         permissions = preview?.permissions ?? PermissionCenter(system: SystemPermissions(), asked: UserDefaultsAskedStore())
         if let preview {
             environmentKeys = []
@@ -207,6 +212,7 @@ final class AppModel {
             keyIndex = SavedKeyIndex(providers: preview.storedKeys.subtracting([.openAICompatible]), servers: servers,
                                      hasOldCompatibleKey: preview.oldUnboundKey)
             voiceAvailability = preview.voiceAvailability
+            keysLoaded = preview.keysLoaded
             updateStoredKeys()
         } else {
             var env = ProcessInfo.processInfo.environment
@@ -250,6 +256,7 @@ final class AppModel {
         settings = s
         if SetupSnapshot.isAffected(from: previous, to: s) {
             snapshot = SetupSnapshot(settings: s, catalog: catalog)
+            presetOptions = SetupPicker.presets(catalog, settings: s) // an address or a check changes a grade
             updateStoredKeys() // another server has its own key, or none
         }
         if s != old { discardWarmSession() } // it was built with the old model, keys or blocked apps
@@ -270,7 +277,13 @@ final class AppModel {
     var setup: ModelSetup { snapshot.setup }
     var preset: CatalogPreset? { snapshot.preset }
     var readiness: SetupReadiness { snapshot.readiness }
-    var banner: ReadinessBanner { snapshot.banner }
+    /// The setup's readiness; with a key missing it says "Needs a key", as the menu does,
+    /// and which key ("Add the key for gateway.example.com to check this setup.").
+    var banner: ReadinessBanner {
+        var b = snapshot.banner
+        if keysLoaded, let p = missingKeys.first { b.markNeedsKey(KeyName.addToCheck(p, server: keyServer?.binding)) }
+        return b
+    }
     var providersNeedingKeys: [ProviderKind] { snapshot.providersNeedingKeys }
     var usesCompatibleProvider: Bool { snapshot.usesCompatibleProvider }
     var setupName: String { snapshot.name }
@@ -294,7 +307,7 @@ final class AppModel {
     /// The menu's first line and where it leads (`MenuSetupState`).
     var menuState: MenuSetupState {
         MenuSetupState(missingPermissions: missingRunPermissions, restartNeeded: restartNeededForRun, missingKeys: missingKeys,
-                       cannotRun: snapshot.serverProblem, unknownSetup: snapshot.unknownSetup)
+                       cannotRun: snapshot.serverProblem, unknownSetup: snapshot.unknownSetup, keysKnown: keysLoaded)
     }
     /// The OpenAI-compatible server keys are saved for and shown with, even when the setup
     /// does not use that provider (the API Keys tab).
@@ -338,6 +351,13 @@ final class AppModel {
     func setKeyCommand(_ command: String?, for server: ServerBinding) {
         guard !isRunning else { return }
         update { $0.setKeyCommand(command, for: server) }
+    }
+
+    /// The saved key command failed its last test: the guide's Continue waits until it is
+    /// changed and passes, or "Saved key" is chosen.
+    var keyCommandFailed: Bool {
+        guard case .failed(let c, _, _) = keyTest, let saved = activeKeyCommand?.command else { return false }
+        return c.trimmingCharacters(in: .whitespacesAndNewlines) == saved
     }
 
     /// The key command field changed (`KeySourceEditor`).
@@ -403,6 +423,7 @@ final class AppModel {
             let index = await Task.detached(priority: .userInitiated) { SavedKeyIndex.load(store) }.value
             guard let self else { return }
             if index != self.keyIndex { self.keyIndex = index }
+            if !self.keysLoaded { self.keysLoaded = true }
             self.updateStoredKeys()
         }
     }
@@ -562,7 +583,7 @@ final class AppModel {
     var runHint: String? {
         if let e = catalogError { return e }
         if let p = serverProblem { return p }
-        return CommandBarLogic.hint(banner: banner, runAnyway: runAnyway, missingKeys: missingKeys)
+        return CommandBarLogic.hint(banner: banner, runAnyway: runAnyway, missingKeys: missingKeys, server: keyServer?.binding)
     }
 
     /// Permissions a run needs that are missing, as of the last check (the command bar

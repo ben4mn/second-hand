@@ -223,12 +223,23 @@ public struct AppSettings: Codable, Hashable, Sendable {
 
     public func readiness(catalog: ModelCatalog) -> SetupReadiness {
         let s = setup(catalog: catalog)
-        if var p = catalog.presets.first(where: { $0.setup == s }) ?? preset(catalog: catalog).flatMap({ $0.setup == s ? $0 : nil }) {
-            // Test results run on another server say nothing about this one.
-            if !presetResultsApply(p, catalog: catalog) { p.taskResults = nil }
-            return SetupGrader.grade(preset: p, catalog: catalog, measured: measured(for: s))
+        // The chosen preset first: another preset with the same models has other results.
+        if let p = preset(catalog: catalog).flatMap({ $0.setup == s ? $0 : nil }) ?? catalog.presets.first(where: { $0.setup == s }) {
+            return readiness(of: p, catalog: catalog)
         }
         return SetupGrader.grade(s, catalog: catalog, measured: measured(for: s))
+    }
+
+    /// `preset` graded as it would be once chosen: its test results only while it talks to
+    /// the server they were run on (its own saved address), and its measured check. The
+    /// one grade the card, the Readiness row, the command bar and the pickers show.
+    public func readiness(of preset: CatalogPreset, catalog: ModelCatalog) -> SetupReadiness {
+        var chosen = self
+        chosen.presetID = preset.id
+        var p = preset
+        // Test results run on another server say nothing about this one.
+        if !chosen.presetResultsApply(p, catalog: catalog) { p.taskResults = nil }
+        return SetupGrader.grade(preset: p, catalog: catalog, measured: measured(for: p.setup))
     }
 
     /// A preset's test results were run on its own server (`baseURL`), else on the local

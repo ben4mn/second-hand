@@ -294,7 +294,7 @@ Your screen frames go to the model provider you pick, using your key, and nowher
 
 On real tasks in the test VM, the Anthropic Fast preset took 0.89 s from frame to first command at the median and 2.05 s at p90 (78 turns across 20 runs, all 20 passed, about $0.50 in total). In a much smaller isolated test on 2026-12-14 (five calls per model, a fresh session each, one synthetic button, from a home connection), Claude Sonnet 5.5 took 0.58 s and Claude Haiku 5.5 took 0.51 s. Locally, Holo-3.1-9B took 0.9 s on an RTX 3080, on the synthetic set. OpenAI, Gemini and the Budget preset have not been measured yet.
 
-Beyond the model, the speed comes from streaming commands line by line and running each as it arrives, waiting for the screen to settle instead of sleeping, and sending small frames. In a simulated test with a virtual clock, this filled a form in one chained turn in 2.37 s against 4.29 s for the classic screenshot, think, act loop with the same models (1.8x), and a Spotlight task that needs a new frame after each shortcut in 5.41 s against 9.31 s (1.7x); the test requires at least 1.5x. That figure shows the pacing difference and is not a measurement against real models. In matched real runs (form, grounding and wait-load tasks, two seeds each), streaming took 62.7 s in total against 68.2 s for classic, about 8% less time, with only six runs per mode. See [model-setups.md](model-setups.md) and [brain.md](brain.md).
+Beyond the model, the speed comes from streaming commands line by line and running each as it arrives, waiting for the screen to settle instead of sleeping, and sending small frames. In a simulated test with a virtual clock, this filled a form in one chained turn in 2.39 s against 4.35 s for the classic screenshot, think, act loop with the same models (1.82x), a Spotlight task that needs a new frame after each shortcut in 5.41 s against 9.31 s (1.72x), and the same task with one action per turn in 6.02 s against 9.82 s (1.63x); the test requires at least 1.7x, 1.6x and 1.5x. That figure shows the pacing difference and is not a measurement against real models. In matched real runs (form, grounding and wait-load tasks, two seeds each), streaming took 62.7 s in total against 68.2 s for classic, about 8% less time, with only six runs per mode. See [model-setups.md](model-setups.md) and [brain.md](brain.md).
 
 ## Does it work on Windows?
 
@@ -408,8 +408,23 @@ pixel). Lengths (circle radius, box size) scale the same way.
 | `box x,y,w,h` | Overlay: rectangle. Alias `rect`. |
 | `label x,y "text"` | Overlay: text callout. |
 | `clear` | Overlay: remove all drawings. |
+| `open-app "Name"` | Start the named app, or bring it to the front if it runs (below). |
 
 Overlay commands never click.
+
+`open-app "Name"` starts the named app, or brings it to the front if it runs. It uses no
+pointer and no keyboard.
+
+- Name is an installed app's display name or bundle name, matched exactly ignoring case,
+  or its bundle id. Paths, URLs and documents are not accepted. Anything after the
+  closing quote is an error.
+- `open-app` brings a running app to the front wherever it is, but starts an app only from
+  an Applications folder, and never one that was downloaded and not yet opened by the
+  person.
+- It waits until the app is in front with a window, up to 5 seconds. Afterwards no keys
+  or typing run in that turn.
+- Protected apps and Second Hand itself are refused.
+- To open or switch to an app, use `open-app`, not the panel shortcut or the Dock.
 
 Rules the agent applies to keys and typing (the language itself is unchanged):
 
@@ -420,9 +435,12 @@ Rules the agent applies to keys and typing (the language itself is unchanged):
 - After any key other than characters, Space, the arrow keys, Delete, Forward Delete,
   Home, End, Page Up, Page Down, Command-A, -C, -X, -V, -Z, -B, -I, -U, Command-Shift-Z
   and Tab, no more keys or typing run in that turn.
-- Return ends the keyboard part of a turn, except in a document's multi-line text area
-  that keeps focus. In `type`, `\n`, `\r`, `\r\n`, U+000B, U+000C, U+0085, U+2028,
-  U+2029 and U+0003 are Return, and `\t` is Tab.
+- Command or Option arrows, Delete, Forward Delete, Home, End, Page Up, Page Down, Space
+  and the edit shortcuts run in place only in a field that takes text; elsewhere no more
+  keys or typing run in that turn.
+- Return ends the keyboard part of a turn, except in a multi-line text area of a known
+  document editor that keeps focus. In `type`, `\n`, `\r`, `\r\n`, U+000B, U+000C,
+  U+0085, U+2028, U+2029 and U+0003 are Return, and `\t` is Tab.
 - `type` never types other control characters (below U+0020 except Tab, and U+007F); such
   a command is refused.
 - A `done` in the same turn as input is checked against the screen before it is accepted.
@@ -573,6 +591,7 @@ model.events:
                   focus (see "See before you type") ─► else not run, rest of the turn dropped
         overlay.showIntent(cmd); executor.execute(cmd, mapper) ─► Receipt         [command→executed]
      .timing:  wait ─► sleep (capped);  wait-change ─► frames.waitForSettle(after: latest)  [action→settle]
+     .app:     open-app ─► launcher: resolve, safety, the person's input, open, wait until in front
      .overlay: overlay.draw(cmd, mapper)
      .user:    say ─► UI/TTS; ask/confirm ─► waitingForUser; done ─► remember done
   .textDelta ─► UI only;  .speech ─► audio out
@@ -616,7 +635,12 @@ it with the prompt (`AgentUpdate.question(_:id:)`, `.confirmationNeeded(reason:i
   `programmatic`) says how the user answered; only `userInterface` excuses the press that
   gave it. Both return an `AnswerResult` the UI may ignore: `accepted`, `notPending` (not
   the prompt pending: answered, replaced, or the run ended; nothing happens), or `tooSoon`
-  (refused, see B; the prompt stays up). `Session.confirm(id:...)` and `answer(id:...)`
+  (refused; the prompt stays up): a press within 500 ms of the previous answer (see B), or
+  an answer by pointer, keyboard or typed terminal input sooner than `promptMinVisibleMs`
+  (500 ms) after the prompt appeared, since nobody reads a prompt that fast. Spoken and
+  programmatic answers are exempt from the second rule. A refused press is excused, so it
+  never counts against a deliberate answer later; the CLI asks again after an answer typed
+  ahead. `Session.confirm(id:...)` and `answer(id:...)`
   return the same.
 - The id is cleared when the wait ends (answered or stopped); a late answer for it does
   nothing.
@@ -771,13 +795,14 @@ does not name the place meant, do not type but click the target or wait.
 **A. One expected focus.** A keyboard command (`key`, `type`, and every streamed piece of a
 `type`) runs only if the focus read immediately before each of its posts is the expected
 focus. A `key` is posted chord by chord and a `type` in pieces (a run of characters, each
-Tab, each Return), each checked. With no expected focus no keyboard command runs until the
-next frame. A refused command gets the receipt `failed: Focus moved, so I looked again.`,
-the rest of the turn is dropped (`failed: not run: dropped because the focus moved, so I
-looked again`), the screen settles, and the next turn starts from a fresh frame whose
-focus line names the new place. The check runs in the loop right before the command goes
-to Hands; what it does not see is a change the app makes on its own in the moment between
-the read and the post.
+Tab, each Return), each checked by the loop before it goes to Hands, and again by Hands:
+after its own context lookup and quiet wait, in its locked start, and right before each
+20-character chunk of typed text (the loop arms the check with the expected reading,
+`InterruptLatch.armFocusGuard`). So at most the chunk in flight can go out after the focus
+moved. With no expected focus no keyboard command runs until the next frame. A refused
+command gets the receipt `failed: Focus moved, so I looked again.`, the rest of the turn is
+dropped (`failed: not run: dropped because the focus moved, so I looked again`), the screen
+settles, and the next turn starts from a fresh frame whose focus line names the new place.
 
 **B. A focus reading** (`TargetIdentity`, from the runtime's Accessibility lookups): the
 app (process id and bundle id), the window, the element (when there is one), the element's
@@ -787,7 +812,10 @@ the window seen in the frame. A reading without an app or a window is unknown, a
 equals nothing, not even another unknown reading (`isUsableFocus`, `isSameFocus`). Two
 readings are the same focus when they have the same app and the same window, and, when the
 expected one names an element, the same element (`CFEqual`), or, because some apps rebuild
-their elements, an element with the same role and a frame within 2 points in that window.
+their elements, an element with the same parent element (`CFEqual`), the same role, a frame
+within 2 points and an unchanged window title. Anything else is a different focus: a new
+page's web area or the same field in another tab never passes. This may refuse in apps that
+rebuild whole parts of their element tree; it is loosened only with evidence from live runs.
 Second Hand's own UI is never the expected focus (focus there is waited out for up to
 `ownFocusWaitMs`, 500 ms).
 
@@ -804,10 +832,15 @@ Second Hand's own UI is never the expected focus (focus there is waited out for 
 - A drag: none. A scroll, a wait or a pointer move: unchanged.
 
 **D. Keys fall into three classes.**
-1. In place, the expected focus stays: characters and space, Shift with characters, the
-   arrow keys (with any of Shift, Option, Command), Delete, Forward Delete, Home, End, Page
-   Up, Page Down, and exactly the shortcuts Command-A, -C, -X, -V, -Z, -B, -I, -U and
-   Command-Shift-Z. The next post is still read and compared (A).
+1. In place, the expected focus stays. Everywhere: characters (with or without Shift) and
+   bare or Shift arrow keys. Only when the focused element takes text (a text field, text
+   area, search field or combo box, or an element with a settable value and a selected-text
+   range; `TargetIdentity.takesText`): Command or Option arrows, Delete, Forward Delete,
+   Home, End, Page Up, Page Down, a bare Space, and the edit shortcuts Command-A, -C, -X, -V,
+   -Z, -B, -I, -U and Command-Shift-Z. On any other focus those keys act (Command-Left goes
+   back in a browser, Delete removes a selected item, Space presses a button): they run, and
+   then the keyboard part of the turn ends, as for class 3. The next post is still read and
+   compared (A).
 2. Tab and Shift-Tab: after the key the loop waits up to `keyFocusWaitMs` (150 ms) for the
    focus to settle; if the new focus is in the same app and window, it becomes the expected
    focus; otherwise there is none. A tab character in `type` is a Tab.
@@ -823,11 +856,15 @@ control characters in `type` (below U+0020 except Tab, and U+007F) are never typ
 command is refused (`failed: not run: the text has a control character that Second Hand does
 not type`) and the turn dropped; with instant typing, the text streamed before the character
 may already be typed. After a Return the keyboard part of the turn ends (class 3), with one
-exception: when the focused element is a multi-line text area (role `AXTextArea`) of an app
-that is not on the messaging, mail or terminal lists, and `keyFocusWaitMs` (150 ms) after
-the Return the very same element still has focus, the expected focus stays, so the rest of a
-multi-line `type` (or later commands) goes on in a document. Shift-Return in a text area is a
-line break and follows the same rule.
+exception: in a known document editor (`DefaultSafetyPolicy.documentEditors`: TextEdit,
+Notes, Stickies, Pages, Microsoft Word, BBEdit, Sublime Text, CotEditor, Obsidian, Bear, iA
+Writer, Ulysses), when the focused element is a multi-line text area (role `AXTextArea`)
+and `keyFocusWaitMs` (150 ms) after the Return the very same element still has focus, the
+expected focus stays, so the rest of a multi-line `type` (or later commands) goes on in the
+document. Never in a browser, a messaging, mail or terminal app, or any app not on that list,
+where a Return always ends the keyboard part of the turn. The list is deliberately short and
+holds no app with a built-in terminal or console. Shift-Return in a text area is a line break
+and follows the same rule.
 
 **Sending needs a yes.** The safety policy asks before a send (docs/brain.md, Safety).
 
@@ -842,13 +879,56 @@ Cost, in actor turns, for a model that looks:
 
 | Flow | Turns |
 |---|---|
+| Open an app with `open-app`, then type | 2 |
 | Spotlight, then the app, then type (panel focused 100 ms after cmd+space) | 4 (6 when the panel takes 1.5 s) |
 | Click a field, type, Return | 1 |
 | Click a field, select all, type the replacement | 1 |
 | A form filled with Tab | 1 |
-| Three lines into a document | 1 |
+| Three lines into a document (TextEdit) | 1 |
+| Three lines into a browser text area | 3 (one per line) |
 
 The flows with a `done` after input add one watcher check.
+
+## Opening apps (`open-app`)
+
+`open-app "Name"` starts the named app, or brings it to the front if it runs. It uses no
+pointer and no keyboard; the loop runs it through `AppLauncher` (the runtime wires the
+workspace: `AppOpener`).
+
+- **The name.** An exact match, ignoring case, on an installed app's display name or bundle
+  name, or an exact bundle id. Installed means in the standard application folders (the
+  system's own apps and utilities, `/Applications` and its utilities, the person's own
+  `~/Applications`, the system's core services), or running, or known to LaunchServices by
+  that bundle id. No near matches, no file paths, no URLs, no documents. Of several apps
+  with the name, a running one comes first, then the folders' order; the note says which
+  one was opened. No match: it does not run, receipt `failed: No app named X is
+  installed.`, so the model can find another way.
+- **Where it may start apps from.** A running app may be brought to the front wherever it
+  lives (the person started it). One that does not run is started only from an Applications
+  folder, and never while it was downloaded and not yet opened by the person (a quarantine
+  attribute without the user-approved flag). When only such copies match: `failed: X is not
+  in an Applications folder, so it was not opened.` or `failed: X was downloaded and has not
+  been opened by the person yet, so it was not opened.`
+- **Safety.** Protected apps (`blockedBundleIDs`, the person's own additions included) and
+  Second Hand itself are refused like other protected targets: `blocked: <bundle id> is
+  protected; Second Hand does not operate it`. Nothing else needs a confirmation; it is not
+  a send and not a keyboard command. There is no stale check: nothing on the screen is its
+  target.
+- **The person's input.** It is a command like any other. It never runs while a prompt is
+  open. In the window after an answer it waits out the hold and the quiet periods and then
+  begins in the arbiter's locked step, so an action by the person re-plans. Otherwise Hands
+  watches from before it starts: input before or during the wait is a takeover, the wait
+  ends at once, and the run pauses (receipt `interrupted`).
+- **Running it.** The app is opened through the workspace, then the loop waits until it is
+  the frontmost app with a window on screen, up to `openAppWaitMs` (5 s). An app already in
+  front is not opened again and nothing is waited for. Receipts and notes: `ok` with the note
+  "Opened Calculator." (or "Calculator was already in front."; with several matches, "Several
+  apps are named X; this one is at <path> (it was running)." is added); `failed: Calculator
+  did not come to the front.` at the limit; `failed: Calculator could not be opened.` when the
+  workspace refuses at once.
+- **Afterwards**, success or not, there is no expected focus: the keyboard part of the turn
+  ends, and the next keys and typing wait for the next turn's frame (after the usual settle),
+  whose focus line names the app.
 
 ## Held input
 
@@ -975,7 +1055,9 @@ waits `answerHoldMs` (400 ms) from the answer; the last-moment check of a keyboa
 waits up to `ownFocusWaitMs` (500 ms) for focus to leave Second Hand's own UI. After a click
 the next keyboard command waits up to `clickFocusWaitMs` (500 ms) for the focus to arrive;
 after Tab, and after Return in a document, the loop reads the focus again within
-`keyFocusWaitMs` (150 ms). An actor turn
+`keyFocusWaitMs` (150 ms). `open-app` waits up to `openAppWaitMs` (5 s) for the app to be in
+front with a window. An answer by pointer, keyboard or terminal sooner than
+`promptMinVisibleMs` (500 ms) after its prompt appeared is refused. An actor turn
 whose stream sends nothing for 20 s after the request goes out (`firstByteTimeoutMs`;
 120 s, `localFirstByteTimeoutMs`, for a loopback server), or goes quiet for 30 s once it
 has started (`streamIdleTimeoutMs`), is cancelled; the provider's backoff is not counted;
@@ -1564,7 +1646,10 @@ One `AgentLoop` actor per task. Each turn:
    before each chord or piece; a shortcut that may open a panel, a window or an app, and
    Return (except as a line break in a document), leaves no expected focus, so typing then
    waits for the next turn's frame (docs/agent-loop.md, "See before you type").
-7. After the turn, if input ran, wait briefly (600 ms) for a change and then for it
+7. `open-app "Name"` starts an app or brings it to the front, and waits until it is in
+   front with a window (no pointer, no keyboard); keys and typing after it wait for the next
+   turn (docs/agent-loop.md, "Opening apps").
+8. After the turn, if input ran, wait briefly (600 ms) for a change and then for it
    to settle (1.5 s total cap); the next turn starts as soon as the screen is quiet.
 
 ### Roles
@@ -1640,16 +1725,18 @@ before taking a fresh screenshot. Only the pacing differs.
 
 Speed proof (unit test `speedProofStreamingWithSettleBeatsClassic`, virtual clock,
 700 ms first token, 100 ms per line, screen reacts in 50 ms and animates 150 ms), then
-`done`. The test requires 1.5x for the chained scripts and 1.2x for one action per turn.
+`done`. The test requires 1.7x for the chained form, 1.6x for the Spotlight task and 1.5x for
+one action per turn.
 
 | Script | Streaming + settle | Classic | Ratio |
 |---|---|---|---|
-| A form filled in one chained turn (click, wait, type, Tab, type, click Save, wait) | 2.37 s | 4.29 s | 1.81x |
+| A form filled in one chained turn (click, wait, type, Tab, type, click Save, wait) | 2.39 s | 4.35 s | 1.82x |
 | Notes through Spotlight, a turn after each shortcut (typing waits for a new frame after `cmd+space`, Return, `cmd+n`) | 5.41 s | 9.31 s | 1.72x |
 | The same Spotlight task, one action per turn | 6.02 s | 9.82 s | 1.63x |
 
 These are simulated timings that show the pacing difference, not measurements
-against real models. In matched real runs (form, grounding and wait-load tasks, two
+against real models. The Spotlight scripts stay as they were so the figures compare; a
+model opens or switches apps with `open-app "Notes"`, not the panel shortcut. In matched real runs (form, grounding and wait-load tasks, two
 seeds each) streaming took 62.7 s in total against 68.2 s for classic, about 8% less
 time, with only six runs per mode; the ratios above are the simulated figures.
 
@@ -1674,11 +1761,14 @@ time, with only six runs per mode; the ratios above are the simulated figures.
   keyboard focus is on an element that takes text (any role but buttons, rows, links and
   the like; an unknown role counts) of a messaging or mail app: Slack, Messages, Mail,
   Outlook, Teams (both generations), Discord, WhatsApp, Telegram, Signal, Zoom, Messenger,
-  Spark, Superhuman, and the Claude and ChatGPT desktop apps (`defaultMessagingApps`). In
+  Spark, Superhuman, Element, Thunderbird, Mattermost, WeChat, Webex, Skype, Viber, LINE,
+  Airmail, Canary Mail, Mimestream, Proton Mail, Rocket.Chat, Zulip, Beeper, and the Claude and
+  ChatGPT desktop apps (`defaultMessagingApps`). In
   a browser (Safari, Chrome, Firefox, Edge, Brave, Arc, Opera, Vivaldi): Command+Return (or
   Control, Option) in any element that takes text; plain Return in a multi-line one whose
-  title, description, placeholder or window title says message, chat, reply, comment,
-  post, tweet, send, compose, write or say, or names a listed messaging or mail product.
+  title, description, placeholder or window title has one of the words message, chat,
+  reply, comment, post, tweet, send, compose, write or say, or names a listed messaging or
+  mail product (as whole words, a plural "s" allowed: "say" is not in "Essay").
   Listed ids match as app families (`AppFamily`): an id also covers ids that start with it
   and a dot (`com.google.Chrome.canary`, a browser's web apps `com.google.Chrome.app.<id>`)
   or a build suffix (`com.hnc.DiscordPTB`, `...Canary`, `...Beta`, `...Dev`, `...Nightly`,
@@ -1686,8 +1776,15 @@ time, with only six runs per mode; the ratios above are the simulated figures.
   uses the focused element's own app when the loop read it (`FocusFacts`: a panel may belong
   to another app than the one in front). The prompt says "This would send what is typed in
   Slack." The lists are data (`messagingApps`, `webMessagingApps`, `webMessagingWords`,
-  `terminalApps`: Terminal, iTerm2, Warp, Ghostty, kitty, Alacritty, WezTerm), so the
-  user's own additions can join them. With `--on-confirm deny` such a Return is refused.
+  `terminalApps`: Terminal, iTerm2, Warp, Ghostty, kitty, Alacritty, WezTerm;
+  `documentEditors`, the only apps where typing may go on after a Return, see
+  docs/agent-loop.md), so the user's own additions can join them. With `--on-confirm deny`
+  such a Return is refused.
+- **Blocks** `open-app` for the same protected apps (the loop resolves the name and passes
+  the app's bundle id as the context, and the ids of the bundles a helper lies inside); the
+  loop refuses Second Hand itself and its helpers the same way. Protected apps match as app
+  families, ignoring case (`isProtected`), and include Script Editor, Automator, the
+  installer, the login window and every terminal on `terminalApps` (one list for both).
 - `release` is always allowed.
 
 Streamed typing is reviewed per line: the first fragment that needs confirmation
@@ -2028,6 +2125,15 @@ instead of the tag. The tap delivers in order, so once it reports the marker
 (`InputArbiter.lastMarkerSeen`) every earlier event has been classified; if it does not
 within `tapSyncTimeout` (200 ms), the answer counts as the person having acted. Markers
 are never input, never interrupt and do not count as Hands' own input (`lastPostedAt`).
+`refuseAnswer(at:)` (after a sync) excuses the press that gave an answer the agent refused
+as too soon, so it never counts against a later answer.
+
+**Focus guard.** `armFocusGuard(_:)` gives the next keyboard command a check (the agent's
+expected focus against a fresh reading). Hands runs it after its own context lookup and
+quiet wait, in its locked start, and right before each chunk of typed text (chunks are at
+most 20 UTF-16 units, 4 ms apart). False stops the command with `failed: Focus moved, so I
+looked again.` and releases everything, so at most the chunk in flight goes out after the
+focus moved.
 A `CGEvent`'s user data can be set only once (a later set is ignored), so the marker is
 built directly with its own value, never stamped with the tag first.
 
@@ -2071,8 +2177,10 @@ with keyboard focus.
 `AXTargetLookup` reads the same element by identity for the agent's checks (`AXTarget`):
 the element itself and its window (`AXRef`, compared with `CFEqual`), its app's process id
 and bundle id, the frontmost app, whether it is Second Hand's own (`isOwnProcess`), its AX
-role and frame, and for the model's focus line and the send rule its app name, role
-description, title, placeholder and window title (never its value). When Accessibility
+role and frame, its parent element, whether it takes text (`takesText`: a text field, text
+area, search field or combo box, or an element with a settable value and a selected-text
+range), and for the model's focus line and the send rule its app name, role description,
+title, placeholder and window title (never its value). When Accessibility
 names no element (or no window), the window comes from the window list
 (`CGWindowListCopyWindowInfo`, normal layer): the window under the point, or the app's
 front window (`windowNumber`). `related(_:_:)` says whether one element is the other or an
@@ -2112,6 +2220,24 @@ runner, tests). In practice the first command of a turn reuses the agent's looku
 screen settled while the model wrote), and commands chained right after other input
 look up again. What neither lookup covers is a change the app makes on its own within
 those 50 ms. Tests: `Tests/SecondHandInputTests/ContextHandoffTests.swift`.
+
+## Opening apps
+
+`AppOpener` serves `open-app` (the runtime adapts it to the agent's `AppLauncher` in
+`LiveContext`). `apps(named:)` finds installed apps by an exact display name or bundle name
+(ignoring case) or an exact bundle id, in `folders` order (`/System/Applications`, its
+Utilities, `/Applications`, its Utilities, `~/Applications`, `/System/Library/CoreServices`),
+plus running apps and LaunchServices' apps for that bundle id; running ones first. Names with
+a `/` or a `:` match nothing (no paths, no URLs). `open(_:)` uses
+`NSWorkspace.openApplication(at:configuration:)` with `activates`. `isInFront(_:)` is true
+while the app is the frontmost one and owns a normal-layer window on screen. It posts no
+events. A running app may be brought to the front wherever it lives; one that does not run
+may be started only from an Applications folder (`isInApplicationsFolder`: the system's own
+application folders, `/Applications` and its subfolders, `~/Applications`,
+`/System/Library/CoreServices`; symbolic links resolved) and not while its quarantine
+attribute lacks the user-approved flag (downloaded, never opened); other copies come back
+with a `refusal`, and each app lists the bundle ids of the app bundles it lies inside, so a
+helper of a protected app is protected too.
 
 ## Overlay
 
@@ -2622,7 +2748,13 @@ each tab scrolls.
   setup", and a better setup to switch to, with one sentence saying why and which key it
   would still need. A setup with nothing measured or tested behind its grade shows a dash,
   not a letter, and reads "Not tested yet. Check this setup to see its speed and
-  accuracy." in plain text, not as a warning. Then the per-role model pop-ups ("Setup
+  accuracy." in plain text, not as a warning. A setup whose key is missing reads "Needs a
+  key", the menu's words, with which key under it ("Add the key for gateway.example.com
+  to check this setup."): an OpenAI-compatible key is named by its server everywhere. One
+  grade per setup: the card, Readiness, the command bar and both setup lists all grade a
+  preset as Settings would once it is chosen (`AppSettings.readiness(of:)`: its own
+  address, its measured check). An address that needs a key but whose host cannot hold
+  one (`gate%7Cway.example.com`) cannot run, and shows the host in that one form. Then the per-role model pop-ups ("Setup
   default: ...") and "Plan before acting" (`AppSettings.planFirst`, off by default;
   "Starts slower. Can help on long tasks."; disabled, with the reason, for a setup without
   a planner).
@@ -2705,7 +2837,9 @@ The menu's first line says "Ready · <setup>" only when the setup can run: a key
 it (by the names-only list), an address it may use, the permissions granted. Otherwise
 it is a short state that opens the place to fix it: "Choose a setup" (the saved setup is
 not in the catalog; nothing falls back to another setup, and Settings says so), "Cannot
-run · <setup>", "Needs permission: ...", "Needs a key · <setup>".
+run · <setup>", "Needs permission: ...", "Needs a key · <setup>". The saved keys'
+names are read once after the first window, off the main thread; until then the line
+says "Checking…" where it would depend on them.
 
 A missing key's message in the app names Settings only ("No API key for Anthropic. Add
 one in Settings."): the app does not read keys it binds from the environment. The CLI's

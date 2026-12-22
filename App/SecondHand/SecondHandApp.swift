@@ -53,6 +53,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .onboarding(let step)?: showOnboarding(step: step) // opens by itself while the guide is not done
         case nil: break
         }
+        // Which keys are saved, by name only, once: after the first window, off the main
+        // thread. Until it is read the menu says "Checking…", never a guess.
+        DispatchQueue.main.async { [model] in model.loadKeysIfNeeded() }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

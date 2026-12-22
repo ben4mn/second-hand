@@ -143,6 +143,9 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
         add("onboarding-step1-waiting", "Onboarding", "Step 1, Screen Recording waiting") {
             Self.onboarding(Fixtures.gatewayModel(permissions: await Fixtures.center(usable: [.accessibility, .microphone], waiting: .screenRecording)), step: 0)
         }
+        add("onboarding-step1-microphone-off", "Onboarding", "Step 1, the three needed permissions granted, Microphone (optional) not granted") {
+            Self.onboarding(Fixtures.gatewayModel(permissions: await Fixtures.center(usable: [.screenRecording, .accessibility, .inputMonitoring])), step: 0)
+        }
 
         // Permissions window.
         let permissionStates: [(String, String, () async -> PermissionCenter)] = [
@@ -212,6 +215,9 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
         }
         add("settings-setup-other-server", "Settings", "Setup, no key for this setup's server yet; another server has one (not used here)") {
             Self.settings(Fixtures.gatewayModel(keys: [], otherServers: [Fixtures.otherServer]), tab: .setup, height: 980)
+        }
+        add("settings-setup-local-default", "Settings", "Setup, the local setup at its default address (no Reset)") {
+            Self.settings(Fixtures.model(settings: Fixtures.settings(preset: "local"), keys: []), tab: .setup, height: 980)
         }
         add("settings-setup-http-refused", "Settings", "Setup, plain http to a server elsewhere: no key goes, no run starts") {
             Self.settings(Fixtures.model(settings: Fixtures.localSettings(Fixtures.httpElsewhereURL), keys: []), tab: .setup, height: 980)
@@ -310,6 +316,16 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
             let model = Fixtures.gatewayModel()
             let p = FloatingPanel(focusable: false)
             let host = NSHostingView(rootView: PresetMenu(model: model, onPick: {}, onOpenSettings: {}).renderedActive())
+            p.contentView = host
+            p.setContentSize(host.fittingSize)
+            return p
+        }
+
+        // The menu bar's status line: a menu cannot be drawn offscreen, so the line is drawn
+        // in each state from the same `MenuSetupState` the menu reads.
+        add("menu-status-lines", "Menu", "The status line in each state: Ready, Choose a setup, Cannot run, Needs permission, Needs a key, Checking…") {
+            let host = NSHostingView(rootView: MenuStatusStrip(lines: Fixtures.menuLines()).renderedActive())
+            let p = FloatingPanel(focusable: false)
             p.contentView = host
             p.setContentSize(host.fittingSize)
             return p
@@ -558,6 +574,20 @@ private enum Fixtures {
         return r
     }
 
+    /// The menu's first line in each state, with the setup name the menu shows.
+    static func menuLines() -> [String] {
+        let none: [RunPermission] = []
+        let states = [
+            MenuSetupState(missingPermissions: none, restartNeeded: none, missingKeys: [], cannotRun: nil, unknownSetup: nil),
+            MenuSetupState(missingPermissions: none, restartNeeded: none, missingKeys: [], cannotRun: nil, unknownSetup: "omg-fast"),
+            MenuSetupState(missingPermissions: none, restartNeeded: none, missingKeys: [], cannotRun: ServerKeyText.httpBlocked, unknownSetup: nil),
+            MenuSetupState(missingPermissions: [.screenRecording, .inputMonitoring], restartNeeded: none, missingKeys: [], cannotRun: nil, unknownSetup: nil),
+            MenuSetupState(missingPermissions: none, restartNeeded: none, missingKeys: [.openAICompatible], cannotRun: nil, unknownSetup: nil),
+            MenuSetupState(missingPermissions: none, restartNeeded: none, missingKeys: [], cannotRun: nil, unknownSetup: nil, keysKnown: false),
+        ]
+        return states.map { $0.line(setupName: "My Gateway Fast") }
+    }
+
     static func huds() -> [(String, String, HUDState)] {
         let click = ParsedCommand(seq: 3, frame: FrameID(4), sourceLine: "click 812,96",
                                   command: .click(at: ActionPoint(812, 96), button: .left, count: 1))
@@ -612,6 +642,18 @@ private enum Fixtures {
         }
         let usedTheMac = dropped("not run: the user clicked, typed or scrolled while the prompt was open or after answering")
         let screenChanged = dropped("not run: the screen or focus changed after it was approved")
+        let focusMoved = dropped(AgentLoop.focusMoved)
+        var targetPaused = running()
+        targetPaused.apply(.paused(.targetChanged(AgentLoop.targetChangedMessage(.app))))
+        var sendConfirm = running()
+        ask(&sendConfirm, .confirm(SendConfirmation.reason(bundleID: "com.apple.MobileSMS") ?? "no reason"))
+        let openNotes = ParsedCommand(seq: 0, frame: nil, sourceLine: Command.openApp("Notes").line, command: .openApp("Notes"))
+        var opened = running()
+        opened.apply(.command(openNotes))
+        opened.apply(.stepDone(AgentLoop.opened("Notes")))
+        var openFailed = running()
+        openFailed.apply(.command(ParsedCommand(seq: 0, frame: nil, sourceLine: Command.openApp("Notez").line, command: .openApp("Notez"))))
+        openFailed.apply(.receipt(Receipt(seq: 5, outcome: .failed(reason: AgentLoop.noSuchApp("Notez")), startedAt: .now(), finishedAt: .now())))
         var notChecked = running()
         notChecked.apply(.finished(.done(summary: "Renamed IMG_0412, IMG_0413 and IMG_0415 to 2026-12-01, 2026-12-03 and 2026-12-03-2.", verified: nil)),
                          now: start.addingTimeInterval(14))
@@ -646,6 +688,11 @@ private enum Fixtures {
                 ("hud-paused-error", "Paused on a rate limit, in plain words", pausedError),
                 ("hud-used-the-mac", "The user used the Mac after answering: looked again", usedTheMac),
                 ("hud-screen-changed", "The screen changed before an approved action: looked again", screenChanged),
+                ("hud-focus-moved", "Keyboard focus moved before typing: looked again", focusMoved),
+                ("hud-paused-target", "Paused: the target app is not in front (Resume)", targetPaused),
+                ("hud-confirm-send", "Confirmation for Return in Messages, with the policy's reason", sendConfirm),
+                ("hud-open-app", "open-app: the step line after the app came to the front", opened),
+                ("hud-open-app-failed", "open-app: no app has the name, in plain words", openFailed),
                 ("hud-done", "Done", done),
                 ("hud-done-not-checked", "Done, the result not checked", notChecked),
                 ("hud-failed", "Failed on an overloaded provider, in plain words", failed),
@@ -653,5 +700,25 @@ private enum Fixtures {
                 ("hud-failed-command-key", "Key from a command refused at start", commandKeyRefused),
                 ("hud-failed-key-command", "The key command failed with its own words (a timeout in them)", commandFailed),
                 ("hud-failed-missing-key", "No key saved: the app's own message, Open Settings first", missingKey)]
+    }
+}
+
+/// The menu bar's status lines, one under the other, as the menu draws its first item.
+private struct MenuStatusStrip: View {
+    let lines: [String]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(lines, id: \.self) { line in
+                Text(line)
+                    .font(.body)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 5)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Divider()
+            }
+        }
+        .frame(width: 320)
+        .padding(.vertical, 6)
     }
 }

@@ -121,14 +121,21 @@ public struct MenuSetupState: Hashable, Sendable {
     /// The saved setup id the catalog does not have.
     public var unknownSetup: String?
 
+    /// The names-only list of saved keys has loaded. Until it has, which keys are missing
+    /// is not known, and the line says "Checking…" rather than "Needs a key" or "Ready".
+    public var keysKnown: Bool
+
     public init(missingPermissions: [RunPermission], restartNeeded: [RunPermission], missingKeys: [ProviderKind],
-                cannotRun: String?, unknownSetup: String?) {
+                cannotRun: String?, unknownSetup: String?, keysKnown: Bool = true) {
         self.missingPermissions = missingPermissions
         self.restartNeeded = restartNeeded
         self.missingKeys = missingKeys
         self.cannotRun = cannotRun
         self.unknownSetup = unknownSetup
+        self.keysKnown = keysKnown
     }
+
+    public static let checkingLine = "Checking…"
 
     public func line(setupName: String) -> String {
         if unknownSetup != nil { return "Choose a setup" }
@@ -136,14 +143,16 @@ public struct MenuSetupState: Hashable, Sendable {
         if !missingPermissions.isEmpty {
             return RunPreflight.statusLine(missing: missingPermissions, restartNeeded: restartNeeded, setupName: setupName)
         }
-        if !missingKeys.isEmpty { return "Needs a key · \(setupName)" }
+        if !keysKnown { return Self.checkingLine }
+        if !missingKeys.isEmpty { return "\(ReadinessBanner.needsKeyTitle) · \(setupName)" }
         return "Ready · \(setupName)"
     }
 
-    /// Where the line leads; nil when the setup is ready.
+    /// Where the line leads; nil when the setup is ready or the keys are still being read.
     public var fix: Fix? {
         if unknownSetup != nil || cannotRun != nil { return .setup }
         if !missingPermissions.isEmpty { return .permissions }
+        if !keysKnown { return nil }
         if !missingKeys.isEmpty { return .apiKeys }
         return nil
     }

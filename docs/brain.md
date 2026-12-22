@@ -181,16 +181,18 @@ before taking a fresh screenshot. Only the pacing differs.
 
 Speed proof (unit test `speedProofStreamingWithSettleBeatsClassic`, virtual clock,
 700 ms first token, 100 ms per line, screen reacts in 50 ms and animates 150 ms), then
-`done`. The test requires 1.5x for the chained scripts and 1.2x for one action per turn.
+`done`. The test requires 1.7x for the chained form, 1.6x for the Spotlight task and 1.5x for
+one action per turn.
 
 | Script | Streaming + settle | Classic | Ratio |
 |---|---|---|---|
-| A form filled in one chained turn (click, wait, type, Tab, type, click Save, wait) | 2.37 s | 4.29 s | 1.81x |
+| A form filled in one chained turn (click, wait, type, Tab, type, click Save, wait) | 2.39 s | 4.35 s | 1.82x |
 | Notes through Spotlight, a turn after each shortcut (typing waits for a new frame after `cmd+space`, Return, `cmd+n`) | 5.41 s | 9.31 s | 1.72x |
 | The same Spotlight task, one action per turn | 6.02 s | 9.82 s | 1.63x |
 
 These are simulated timings that show the pacing difference, not measurements
-against real models. In matched real runs (form, grounding and wait-load tasks, two
+against real models. The Spotlight scripts stay as they were so the figures compare; a
+model opens or switches apps with `open-app "Notes"`, not the panel shortcut. In matched real runs (form, grounding and wait-load tasks, two
 seeds each) streaming took 62.7 s in total against 68.2 s for classic, about 8% less
 time, with only six runs per mode; the ratios above are the simulated figures.
 

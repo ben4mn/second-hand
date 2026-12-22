@@ -237,7 +237,13 @@ each tab scrolls.
   setup", and a better setup to switch to, with one sentence saying why and which key it
   would still need. A setup with nothing measured or tested behind its grade shows a dash,
   not a letter, and reads "Not tested yet. Check this setup to see its speed and
-  accuracy." in plain text, not as a warning. Then the per-role model pop-ups ("Setup
+  accuracy." in plain text, not as a warning. A setup whose key is missing reads "Needs a
+  key", the menu's words, with which key under it ("Add the key for gateway.example.com
+  to check this setup."): an OpenAI-compatible key is named by its server everywhere. One
+  grade per setup: the card, Readiness, the command bar and both setup lists all grade a
+  preset as Settings would once it is chosen (`AppSettings.readiness(of:)`: its own
+  address, its measured check). An address that needs a key but whose host cannot hold
+  one (`gate%7Cway.example.com`) cannot run, and shows the host in that one form. Then the per-role model pop-ups ("Setup
   default: ...") and "Plan before acting" (`AppSettings.planFirst`, off by default;
   "Starts slower. Can help on long tasks."; disabled, with the reason, for a setup without
   a planner).
@@ -320,7 +326,9 @@ The menu's first line says "Ready · <setup>" only when the setup can run: a key
 it (by the names-only list), an address it may use, the permissions granted. Otherwise
 it is a short state that opens the place to fix it: "Choose a setup" (the saved setup is
 not in the catalog; nothing falls back to another setup, and Settings says so), "Cannot
-run · <setup>", "Needs permission: ...", "Needs a key · <setup>".
+run · <setup>", "Needs permission: ...", "Needs a key · <setup>". The saved keys'
+names are read once after the first window, off the main thread; until then the line
+says "Checking…" where it would depend on them.
 
 A missing key's message in the app names Settings only ("No API key for Anthropic. Add
 one in Settings."): the app does not read keys it binds from the environment. The CLI's

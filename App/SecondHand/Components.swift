@@ -197,8 +197,9 @@ struct CheckStatusLine: View {
                 Text(ReadinessBanner.cannotCheckLine).font(.caption).foregroundStyle(.secondary)
             } else if let line = model.keyCommandDraft.checkLine {
                 Text(line).font(.caption).foregroundStyle(.secondary)
-            } else if let p = model.missingKeys.first {
-                Text("Add the \(p.shortName) key to check this setup.").font(.caption).foregroundStyle(.secondary)
+            } else if model.banner.needsKey == nil, let p = model.missingKeys.first {
+                // Once: under "Needs a key" the headline's own line says which key.
+                Text(KeyName.addToCheck(p, server: model.keyServer?.binding)).font(.caption).foregroundStyle(.secondary)
             }
         case .running:
             HStack(spacing: 6) {
@@ -307,6 +308,16 @@ struct KeySourceEditor<SavedKey: View>: View {
                         .disabled(trimmed.isEmpty || model.keyTest.isRunning)
                         .help("Runs the command in the field now, saved or not, and says whether it printed a key. The key is never shown, and the server is not contacted.")
                         .fixedSize()
+                    if saved != nil {
+                        // Remove before Save, as elsewhere: the saved command goes, the field empties.
+                        Button("Remove", role: .destructive) {
+                            model.setKeyCommand(nil, for: server)
+                            command = ""
+                        }
+                        .disabled(model.isRunning)
+                        .help("Stop using a command for \(server.displayHost)")
+                        .fixedSize()
+                    }
                     Button("Save") { model.setKeyCommand(command, for: server) }
                         .disabled(!unsaved || model.isRunning)
                         .help("Use this command for \(server.displayHost)")
@@ -425,7 +436,7 @@ struct CommandTextField: NSViewRepresentable {
 struct CompatibleKeyField: View {
     let model: AppModel
     let server: ServerBinding
-    /// Remove next to Replace (Settings; the welcome guide only replaces).
+    /// Remove next to Replace.
     var allowsRemove = true
     @State private var text = ""
     @State private var replacing = false
@@ -535,5 +546,49 @@ struct ServerAddressField: View {
     private func load() {
         text = model.savedServerAddress ?? model.defaultServerAddress
         error = nil
+    }
+}
+
+/// Keeps a text field from taking first focus, with its text selected, when a screen
+/// opens: the window itself keeps the focus until the person clicks a field (or presses
+/// Tab). It acts when the view enters a window and when that window becomes key, the two
+/// moments AppKit and SwiftUI pick a first field.
+struct NoInitialFieldFocus: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { FocusKeeper() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    final class FocusKeeper: NSView {
+        private var observer: (any NSObjectProtocol)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+            observer = nil
+            guard let w = window else { return }
+            clear(w)
+            observer = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: w, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let w = self.window else { return }
+                    self.clear(w)
+                    if let o = self.observer { NotificationCenter.default.removeObserver(o) }
+                    self.observer = nil // once: a field the person clicks keeps its focus
+                }
+            }
+        }
+
+        /// On the next turns of the run loop: SwiftUI assigns its first focus after layout.
+        private func clear(_ w: NSWindow) {
+            for delay in [0.0, 0.15] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak w] in
+                    guard let w, Self.isTextField(w.firstResponder) else { return }
+                    w.makeFirstResponder(nil)
+                }
+            }
+        }
+
+        static func isTextField(_ r: NSResponder?) -> Bool {
+            if let t = r as? NSTextView { return t.isFieldEditor || t.delegate is NSTextField }
+            return r is NSTextField
+        }
     }
 }

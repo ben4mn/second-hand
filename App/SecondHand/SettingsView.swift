@@ -92,13 +92,12 @@ struct SetupPane: View {
                         Image(systemName: "xmark.octagon.fill").foregroundStyle(Color.failure)
                     }
                     VStack(alignment: .leading, spacing: 2) {
-                        // Not tested yet: the headline short, what to do under it, beside the button.
-                        Text(model.banner.notTested ? ReadinessBanner.notTestedShort : model.banner.title)
+                        // "Cannot run", "Needs a key" (the menu's words), "Not tested yet." or the
+                        // grade's headline; what to do or what it rests on under it.
+                        Text(model.banner.headline)
                             .font(.headline).fixedSize(horizontal: false, vertical: true)
-                        if model.banner.notTested {
-                            Text(ReadinessBanner.notTestedAction).font(.caption).foregroundStyle(.secondary)
-                        } else if !model.banner.basis.isEmpty {
-                            Text(model.banner.basis).font(.caption).foregroundStyle(.secondary)
+                        if let line = model.banner.subline {
+                            Text(line).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     Spacer()
@@ -157,8 +156,9 @@ private struct ServerGroup: View {
             Text("Server address").font(.subheadline.weight(.semibold))
             ServerAddressField(model: model)
             // A key for exactly this server, or none: over plain http elsewhere than this
-            // Mac no key goes, and the address field says so instead.
-            if let server = model.server?.binding, server.mayCarryKey {
+            // Mac no key goes, and a host that cannot hold a key cannot have one; the address
+            // field says so instead.
+            if let server = model.server?.binding, server.mayCarryKey, model.serverProblem != ServerKeyText.cannotHoldKey {
                 KeySourceEditor(model: model, server: server, labelFont: .subheadline.weight(.semibold)) {
                     CompatibleKeyField(model: model, server: server)
                 }

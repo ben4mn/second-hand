@@ -105,9 +105,15 @@ public struct ServerBinding: Hashable, Sendable, CustomStringConvertible {
 
     /// `gateway.example.com`, or `gateway.example.com:8443` when the port is not the
     /// scheme's own: the name the key field shows ("Key for gateway.example.com").
+    /// The host is written as in the address field: characters a host cannot hold stay
+    /// percent-encoded (`gate%7Cway.example.com`), so both places show one form.
     public var displayHost: String {
-        port == (isHTTPS ? 443 : 80) ? host : "\(host):\(port)"
+        let shown = host.addingPercentEncoding(withAllowedCharacters: Self.hostCharacters) ?? host
+        return port == (isHTTPS ? 443 : 80) ? shown : "\(shown):\(port)"
     }
+
+    /// Letters, digits, `.-_~`, and the brackets and colons of an IPv6 address.
+    private static let hostCharacters = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: ".-_~[]:"))
 
     /// The Keychain account of the OpenAI-compatible key saved for this server.
     public var keychainAccount: String { "\(Self.accountPrefix)\(description)" }

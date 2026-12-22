@@ -453,6 +453,15 @@ public enum PermissionSummary {
         center.allNeededGranted && center.restartNeeded.isEmpty ? "All set. Second Hand has every permission it needs." : nil
     }
 
+    /// The welcome guide's line beside Continue while a needed permission is off: which,
+    /// and that they can wait. Nil when all are granted.
+    @MainActor
+    public static func stillOff(_ center: PermissionCenter) -> String? {
+        let off = PermissionGroups.needed.filter { center.status($0) != .granted }
+        guard !off.isEmpty else { return nil }
+        return "Still off: \(Phrase.list(off.map(\.title))). You can grant \(off.count == 1 ? "it" : "them") later from the menu bar."
+    }
+
     /// The one row that carries the Restart button when several wait for a restart.
     @MainActor
     public static func restartRow(_ center: PermissionCenter) -> AppPermission? { center.restartNeeded.first }

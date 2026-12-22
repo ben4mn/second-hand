@@ -50,8 +50,9 @@ private func local(_ address: String) -> AppSettings {
         == "Change the address to https, or choose another setup.")
     #expect(OnboardingCopy.continueHold(serverProblem: "The server address in Settings is not valid.", draft: .none)
         == "Change the address, or choose another setup.")
-    #expect(OnboardingCopy.continueHold(serverProblem: nil, draft: .empty) == "Enter a command and press Save to check this setup.")
-    #expect(OnboardingCopy.continueHold(serverProblem: nil, draft: .unsaved) == "Press Save to use this command, then check this setup.")
+    // Screen check 11: about continuing, and never the command notice's own words again.
+    #expect(OnboardingCopy.continueHold(serverProblem: nil, draft: .empty) == "Enter a command and press Save to continue.")
+    #expect(OnboardingCopy.continueHold(serverProblem: nil, draft: .unsaved) == "Save the command to continue.")
     #expect(OnboardingCopy.continueHold(serverProblem: nil, draft: .none) == nil)
     #expect(OnboardingCopy.changeAddressTitle == "Change the address")
     #expect(OnboardingCopy.cannotRunWhere == "Change the address in step 3, or choose another setup in step 2.")

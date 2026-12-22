@@ -2,6 +2,7 @@ import Foundation
 import SecondHandAgent
 import SecondHandCore
 import SecondHandProtocol
+import SecondHandSafety
 
 /// Every piece of the agent loop's own wording the app reads, in one place.
 ///
@@ -91,5 +92,18 @@ public enum LoopWording {
             }
             return nil
         }
+    }
+}
+
+/// The confirmation a Return asks for in a messaging or mail app (or a browser's message
+/// box), in the policy's own words (`DefaultSafetyPolicy`); nil when it asks none. The
+/// pill shows the reason as it is.
+public enum SendConfirmation {
+    public static func reason(bundleID: String, role: String = "AXTextArea", placeholder: String? = nil) -> String? {
+        let enter = ParsedCommand(seq: 1, frame: nil, sourceLine: "key return", command: .key([KeyChord([], .named(.return))]))
+        let verdict = DefaultSafetyPolicy().review(enter, context: ActionContext(frontmostBundleID: bundleID),
+                                                   focus: FocusFacts(bundleID: bundleID, role: role, placeholder: placeholder))
+        if case .confirm(let r) = verdict { return r }
+        return nil
     }
 }

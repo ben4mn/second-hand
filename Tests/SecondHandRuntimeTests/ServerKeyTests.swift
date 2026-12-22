@@ -479,6 +479,6 @@ final class WatchedStore: SecretStore, @unchecked Sendable {
     #expect(ServerKeyText.networkWithoutKey
         == "This server is on your network. It will be used without a key, because Second Hand does not send a key over http.")
     #expect(KeyCommandDraft.empty.checkLine == "Enter a command and press Save to check this setup.")
-    #expect(KeyCommandDraft.unsaved.checkLine == "Press Save to use this command, then check this setup.")
+    #expect(KeyCommandDraft.unsaved.checkLine == "Save the command to check this setup.") // the notice says "Press Save" once
     #expect(KeyCommandDraft.none.checkLine == nil)
 }

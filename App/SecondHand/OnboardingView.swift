@@ -24,7 +24,7 @@ struct OnboardingView: View {
     static let titles = ["Permissions", "Pick a setup", "Add your key", "Try it"]
     /// The window's content size. The header and the buttons stay put; only the step
     /// between them scrolls, so any number of presets fits.
-    static let size = CGSize(width: 580, height: 560)
+    static let size = CGSize(width: 580, height: 600)
 
     init(model: AppModel, onFinish: @escaping () -> Void, onTestRun: @escaping (String) -> Void, initialStep: Int = 0) {
         self.model = model
@@ -105,6 +105,12 @@ struct OnboardingView: View {
                     Button("Back") { step -= 1 }
                         .accessibilityLabel("Back")
                 }
+                if step == 0, let off = PermissionSummary.stillOff(model.permissions) {
+                    // Seen without scrolling, next to Continue.
+                    Text(off).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 260, alignment: .leading)
+                }
                 Spacer()
                 if step < titles.count - 1 {
                     Button("Skip setup") { finish() }
@@ -146,10 +152,6 @@ struct OnboardingView: View {
             PermissionsView(center: model.permissions, embedded: true,
                             onGrantStarted: { ResumeStore().save(ResumePoint(window: .onboarding, step: 0)) },
                             onRestart: { AppRestart.relaunch(resume: ResumePoint(window: .onboarding, step: 0)) })
-            if !model.permissions.allNeededGranted {
-                Text("You can continue now and grant these later from the menu bar.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
         }
     }
 
@@ -232,7 +234,7 @@ struct OnboardingView: View {
             }
             if let server = keyServer {
                 KeySourceEditor(model: model, server: server) {
-                    CompatibleKeyField(model: model, server: server, allowsRemove: false)
+                    CompatibleKeyField(model: model, server: server)
                     Text("Keys stay in your macOS Keychain.").font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -245,10 +247,12 @@ struct OnboardingView: View {
                 NoticeLabel(text: "This setup needs no API key.", symbol: "checkmark.circle.fill", tint: .success, font: .callout)
             }
             if let hold = continueHold {
-                // Why Continue is off, as the way on (the same words as Settings for the command).
+                // Why Continue is off, as the way on.
                 Text(hold).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
+        // No field takes first focus with its text selected: the window keeps it.
+        .background(NoInitialFieldFocus())
     }
 
     /// A key for `p`, read from the same state as step 4 and the API Keys tab
@@ -271,6 +275,8 @@ struct OnboardingView: View {
                 HStack {
                     NoticeLabel(text: "Key saved in the Keychain", symbol: "checkmark.seal.fill", tint: .success, font: .callout)
                     Spacer()
+                    // Remove before Replace, as on the API Keys tab.
+                    Button("Remove", role: .destructive) { model.removeKey(for: p) }
                     Button("Replace") { replacing.insert(p) }
                 }
             case .environment:
@@ -296,7 +302,7 @@ struct OnboardingView: View {
 
     /// Why step 3's Continue is off, said as how to go on (`OnboardingCopy.continueHold`).
     private var continueHold: String? {
-        OnboardingCopy.continueHold(serverProblem: model.serverProblem, draft: model.keyCommandDraft)
+        OnboardingCopy.continueHold(serverProblem: model.serverProblem, draft: model.keyCommandDraft, commandFailed: model.keyCommandFailed)
     }
 
     private func save(_ p: ProviderKind) {
@@ -308,7 +314,7 @@ struct OnboardingView: View {
 
     private var testStep: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Run a short test. Second Hand will open TextEdit and type \u{201C}hello\u{201D} using \(model.actorName). Move your mouse or press a key at any time to take over; press Esc twice to stop.")
+            Text(OnboardingCopy.testIntro(actorName: model.actorName, cannotRun: model.serverProblem != nil))
                 .fixedSize(horizontal: false, vertical: true)
             if let line = OnboardingCopy.cannotRunLine(serverProblem: model.serverProblem) {
                 // Said plainly, with the reason and where to fix it.
@@ -318,7 +324,7 @@ struct OnboardingView: View {
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
                     .keyboardShortcut(.defaultAction)
-            } else if model.banner.notTested, let line = OnboardingCopy.notTestedLine(missingKeys: model.missingKeys) {
+            } else if model.banner.notTested, let line = OnboardingCopy.notTestedLine(missingKeys: model.missingKeys, server: model.keyServer?.binding) {
                 // The check cannot run without the key either: say what comes first, once.
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     GradeBadge(grade: nil)
@@ -328,7 +334,8 @@ struct OnboardingView: View {
                 ReadinessBannerView(banner: model.banner, runAnyway: Binding(get: { model.runAnyway }, set: { model.runAnyway = $0 }))
             }
             if model.serverProblem == nil, !(model.banner.notTested && !model.missingKeys.isEmpty),
-               let notice = OnboardingCopy.testNotice(missingKeys: model.missingKeys, runHint: model.runHint, banner: model.banner) {
+               let notice = OnboardingCopy.testNotice(missingKeys: model.missingKeys, runHint: model.runHint, banner: model.banner,
+                                                      server: model.keyServer?.binding) {
                 // Why "Run the test" is unavailable, once, and where to fix it.
                 NoticeLabel(text: notice, symbol: model.missingKeys.isEmpty ? "exclamationmark.triangle.fill" : "key.fill", tint: .attention)
             }

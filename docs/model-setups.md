@@ -44,6 +44,15 @@ optional:
 - `turnReminder`: text added to the end of the newest actor turn (not kept in
   history, chat-completions servers only). Holo-3.1 9B needs it: with the system
   prompt alone it answers with prose or JSON instead of commands.
+- `historyImages` (integer, 0 to 4; other values are clamped): earlier pictures kept in
+  actor and planner requests. Unset: 0, the current picture only, with earlier turns as
+  text. Measured on a fast vision model, earlier pictures made the first command slower
+  and moved its clicks, so set it only for a model shown to do better with them.
+- `hedgeAfterMs` (integer milliseconds): how long a streamed call may say nothing before
+  an identical copy of its request goes out (a third at 2.5 times as long). Unset: 1200.
+  `0` switches copies off for the model. Copies are never sent to a server on this
+  machine or the local network, nor for a model with `streaming: false` (docs/brain.md,
+  "Hedged requests").
 
 The provider factory uses these over the provider defaults.
 

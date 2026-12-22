@@ -2,7 +2,8 @@
 
 Synthetic input, the overlay, and user-input-wins arbitration. Implements the
 Core contracts `ActionExecutor` (`InputExecutor`), `OverlayRenderer`
-(`ScreenOverlay`) and `ActionContextProvider` (`AXContextProvider`).
+(`ScreenOverlay`), `ActionContextProvider` (`AXContextProvider`) and
+`ElementSource` (`AXElementSource`, the element list).
 
 ```
 agent loop ──execute(cmd, mapper)──► InputExecutor ──CGEvent──► EventSink ──► HID stream
@@ -39,6 +40,7 @@ including ours.
 |---|---|
 | `move` | Glide (below) of `mouseMoved`, or `*MouseDragged` while a button is held. |
 | `click` | Approach glide (default speed), settle, then per click: down/up with `clickState` = 1, 2, 3... (count clamped 1...10). Right = `rightMouse*`, middle = `otherMouse*` button 2. Held modifiers go on the flags (`hold cmd` + `click` = cmd-click). |
+| `click eN` | `failed: not run: clicking by element is not wired yet`, nothing posted. The agent loop resolves an element click to `click x,y` before it reaches Hands. |
 | `drag` | Approach, left down, `dragHold` pause, timed `leftMouseDragged` steps (at least `minSteps`), left up at the target. |
 | `scroll` | Approach if `at`, then one event per notch. Default pixel mode: 40 pt per notch, continuous; `.lines` uses line units. Language `+dy` (reveal below) becomes a negative wheel delta. Capped at 200 notches. |
 | `type`, `typeDelta` | As a person types (`TypingPlanner`): each character the current keyboard layout makes with one key press, with or without Shift or Option, is that key's down and up (its real key code, Shift and Option as `flagsChanged` around the keys that need them, the character also set as the event's text, the numeric-pad flag on keypad keys), held `pressDuration` (12 ms) with `typingKeyInterval` (8 ms) to the next key, a key every 20 ms, so apps that read key codes (Calculator) see every press. The typing layout is the current layout only, with no dead keys and the main block before the keypad (`SystemKeyboardLayout.typing`). Everything else goes as Unicode-only events (`CGEventKeyboardSetUnicodeString`, consecutive characters joined): characters the layout cannot make with one press (an accented letter that needs a dead key, emoji, other scripts), letters while Caps Lock is on (so their case is as written), all text while an input method is the current input source, and all text while Hands itself holds a modifier (`hold shift`). Text is cut into chunks of 20 UTF-16 units, split only between grapheme clusters (a longer single cluster splits between scalars, never inside a surrogate pair). `\n`/`\r\n`/`\r` press Return, `\t` presses Tab. Never the clipboard. `type` with `textAlreadyStreamed` types nothing and returns `ok`. |
@@ -199,6 +201,91 @@ runner, tests). In practice the first command of a turn reuses the agent's looku
 screen settled while the model wrote), and commands chained right after other input
 look up again. What neither lookup covers is a change the app makes on its own within
 those 50 ms. Tests: `Tests/SecondHandInputTests/ContextHandoffTests.swift`.
+
+## The element list
+
+The model may click an element by id (`click e7`, docs/action-language.md, "Element
+ids") instead of aiming at pixels. The ids come from a list of the clickable elements of
+the front window, read from Accessibility. The contract is `ElementSource` in Core
+(`Sources/SecondHandCore/Elements.swift`); `AXElementSource` reads the live tree and
+`FakeElementSource` (SecondHandTesting) stands in for it in tests.
+
+```swift
+let source: any ElementSource = AXElementSource()
+let snap = await source.snapshot(budgetMs: 80, maxElements: 150)  // or snapshot()
+let text = snap.flatMap { ElementListText.render($0, mapper: mapper) }  // TurnInput.elements
+let place = await source.locate(ElementID(7), in: snap!)   // .success(frame) or .failure(.covered)
+```
+
+**What a snapshot holds.** `ElementSnapshot`: a serial number, the app's pid and name, the
+window title, the elements in reading order, `truncated`, and how long the read took
+(`elapsedMs`). Each `ScreenElement` has an id (1-based, `e1`...), a one-word role, a label
+of at most 40 characters on one line, its frame in screen points, and `enabled`. Ids
+mean something only inside their own snapshot.
+
+**What is read.** The frontmost app's focused window (its main window when none has
+focus). When that window has a sheet, only the sheet: the window behind it takes no
+clicks. Also the app's open dialogs and popovers. When a context menu of the app is open,
+or a menu from its menu bar, only that menu, since a click anywhere else just closes it.
+Nothing at all when the front app is Second Hand itself, when it has no window, or
+when Accessibility is not granted.
+
+**How.** On its own queue, off the main thread. A breadth-first walk from each root, one
+batched read per element (`AXUIElementCopyMultipleAttributeValues`: role, subrole, title,
+description, help, placeholder, enabled, position, size), and the children only of
+containers. Tables and outlines give their visible rows, at most 400 children are read
+from any element, and a container whose frame lies outside what is visible is not opened.
+Every element gets a messaging timeout of at most 0.15 s, so one slow app cannot hold up
+the walk for long. The walk stops at the time budget (default 80 ms) or the cap (default
+150 elements) and marks the snapshot `truncated`; it makes no call once the budget is
+spent, so it never blocks longer than the budget plus one call. At most 30 rows are kept.
+
+**What is kept.** Buttons and disclosure triangles, links, text fields and areas, search
+fields, combo boxes, password fields, check boxes, radio buttons, tabs (radio buttons of
+a tab group), pop-up and menu buttons, menu items of an open menu, sliders and rows of
+lists and tables. An element is kept only when it is visible: at least 6 points each way
+inside its window (and inside any scroll area or web page viewport around it) with its
+center inside the window and on a screen. Controls are not opened: what is inside a
+button is not read. Web content is walked the same way (links, buttons, fields).
+
+**Labels.** The title, else the description, else a short text value (40 characters at
+most, such as a pop-up button's choice), else the help text. A text field with none of
+those uses its placeholder, else `(empty)` or the first 30 characters of its value. A row
+or a link with no label takes the first text inside it (its cell's text). Elements with
+no label are left out, except text fields. Whitespace runs become one space and labels
+over 40 characters end in an ellipsis.
+
+**What it never does.** It never reads the value of a password field (`AXSecureTextField`
+as role or subrole); one with no name is labeled `password field`. It never sets an
+attribute on another app: it does not switch on an app's accessibility or a browser's
+web tree to see more.
+
+**Reading order.** For each root (the menu, a dialog or popover, then the window) top to
+bottom, then left to right: the topmost element not yet placed starts a line, every
+element whose vertical center lies within its height joins that line, and a line reads
+left to right. Ids follow this order.
+
+**Finding it again.** `locate(id, in:)` reads the element's role, enabled flag and frame
+again (one call), then hit-tests its center (`AXUIElementCopyElementAtPosition` on the
+system-wide element). It answers the frame when the element still exists, is enabled,
+has its center on a screen and the hit test finds it, one of its descendants or one of
+its ancestors in the same app. Otherwise it answers why not: `notListed` (the snapshot
+has no such id), `gone`, `disabled`, `offScreen` or `covered`. It keeps the elements of
+its 4 newest snapshots; an older snapshot's elements are `gone`.
+
+**The text.** `ElementListText.render` (SecondHandProtocol) turns a snapshot into the
+lines the model reads, with each center in the picture's coordinates
+(docs/action-language.md, "Element ids"). Elements whose center is off the picture are
+left out; their ids are skipped, not renumbered. The providers send the list right after
+the current picture and keep only `(Elements list no longer shown.)` in the history
+(docs/brain.md).
+
+What only a live run can show: how long a walk takes in a large native window, a browser
+and an Electron app; how much web content a browser shows without its accessibility
+switched on (Chromium and Electron build their web tree only when an assistive app asks
+for it); and whether open menus are found in every app. Tests:
+`Tests/SecondHandInputTests/ElementWalkTests.swift` (the rules and the walk on a fake
+tree), `Tests/SecondHandProtocolTests/ElementListTests.swift` (the text).
 
 ## Opening apps
 

@@ -157,14 +157,19 @@ public struct TurnInput: Hashable, Sendable {
     /// Where typing and key presses go now, as one plain phrase read at the turn's frame,
     /// for example `Claude, text area "Prompt"`. Nil: not known.
     public var focus: String?
+    /// The element list for the current (last) picture, as `ElementListText` renders it.
+    /// Sent right after that picture; an earlier turn shows `(Elements list no longer
+    /// shown.)` in its place, because its ids no longer apply. Nil or empty: none.
+    public var elements: String?
 
     public init(userText: String? = nil, frames: [SentFrame] = [], receipts: [Receipt] = [], notes: [TurnNote] = [],
-                focus: String? = nil) {
+                focus: String? = nil, elements: String? = nil) {
         self.userText = userText
         self.frames = frames
         self.receipts = receipts
         self.notes = notes
         self.focus = focus
+        self.elements = elements
     }
 }
 

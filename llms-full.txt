@@ -353,6 +353,12 @@ model-facing prompt in `Sources/SecondHandProtocol/Resources/action-language-pro
   runs. The parser never guesses text arguments: `type hello` (no quotes) is rejected.
 - Lines over `maxLineBytes` (64 KiB) are dropped with `.lineTooLong`, except `type`
   lines, which are never dropped.
+- A `frame <id>` line may go on with one more command: `frame 3 click 5,5` means the
+  same as the two lines `frame 3` and `click 5,5`, with the same sequence numbers and
+  bindings (source lines `frame 3` and `click 5,5`; a list marker stays with the frame
+  part). The command cannot be another `frame`. If it has bad arguments, the frame still
+  binds and the command is an `.invalidArguments` issue, as on two lines. Text after the
+  id that is not a command is an error and binds nothing, as before.
 
 ## Values
 
@@ -362,6 +368,7 @@ model-facing prompt in `Sources/SecondHandProtocol/Resources/action-language-pro
 | string | `"..."` | JSON escapes: `\" \\ \/ \b \f \n \r \t \uXXXX` (surrogate pairs combine). Unknown escapes such as `\U` are kept literally (`C:\Users` survives). An unterminated string runs to end of line (`.repaired`). |
 | duration | `500`, `500ms`, `1.5s` | Milliseconds unless suffixed `s`. |
 | frame id | `12` or `f12` | Unsigned integer, as shown to the model. |
+| element id | `e7` | `e` and an integer of 1 or more (any case), as listed in the turn's element list. `e0`, `e-3`, `ex` are rejected. |
 
 ### Coordinates
 
@@ -381,15 +388,45 @@ extent   = pictureSize (pixels) | 1000x1000 (norm1000)
 The result is clamped onto the display (the far edge maps to its last physical
 pixel). Lengths (circle radius, box size) scale the same way.
 
+### Element ids
+
+A turn may come with an element list for its picture: the controls of the front window
+that can be clicked, read from Accessibility (docs/hands.md, "The element list"). The
+model can click one by its id instead of aiming at pixels:
+
+```
+Elements in Calculator (click by id, e.g. click e1):
+e1 button "All Clear" 477,472
+e2 button "4" 477,551
+More elements exist; use coordinates for them.
+```
+
+Each line is the id, a one-word role (`button`, `link`, `field`, `checkbox`, `radio`,
+`tab`, `popup`, `menu`, `item`, `slider`, `row`), the label in quotes and the center in
+the session's coordinates. A disabled element ends with `disabled`. The last line appears
+only when the list was cut short. Ids are stable inside one list only: an earlier turn's
+list is replaced by `(Elements list no longer shown.)`.
+
+`click eN`, `double-click eN`, `right-click eN` (and the other click aliases) click the
+center of element N. The id takes the place of the point; button and count options
+follow as usual (`click e7 right`, `click e3 x2`). `at` is not accepted with an id.
+The parser yields `Command.clickElement(id, button:, count:)`, a `.pointer` command with
+no `anchor`. The agent loop finds the element again right before it clicks
+(`ElementSource.locate`), turns the command into a `click x,y` at its center
+(`Command.resolved(at:)`), and reviews and runs that. When the element is gone, disabled,
+covered or off screen, nothing is clicked and the receipt says why. Until the loop does
+this, Hands refuses an element click with `not run: clicking by element is not wired
+yet`.
+
 ## Commands
 
 `[...]` optional, `a|b` alternatives. Canonical form is what the serializer writes.
 
 | Command | Meaning |
 |---|---|
-| `frame <id>` | Bind following commands to frame `id`. Before any `frame` line, commands bind to the parser's `initialFrame` (the agent sets it to the frame sent with the turn). |
+| `frame <id> [command]` | Bind following commands to frame `id`. Before any `frame` line, commands bind to the parser's `initialFrame` (the agent sets it to the frame sent with the turn). One command may follow on the same line (Lines, above). |
 | `move x,y [instant\|fast\|smooth]` | Move the pointer. No speed: executor default. |
-| `click [x,y] [left\|right\|middle] [xN]` | Click; `xN` = click count 1...10 (`x2` double). No point: click where the pointer is. Options in any order; `at x,y` also accepted. Aliases: `double-click`, `triple-click`, `right-click` (also `doubleclick`, `dclick`, `rightclick`, `rclick`). |
+| `click [x,y \| eN] [left\|right\|middle] [xN]` | Click; `xN` = click count 1...10 (`x2` double). No point: click where the pointer is. `eN`: the center of element N of the turn's element list (Element ids, above). Options in any order; `at x,y` also accepted. Aliases: `double-click`, `triple-click`, `right-click` (also `doubleclick`, `dclick`, `rightclick`, `rclick`). |
 | `drag x,y -> x,y` | Left-button drag. `->`, `→` or `to`, or nothing between points. |
 | `scroll dy[,dx] [at x,y]` | Wheel notches. Positive `dy` scrolls down (reveals content below), positive `dx` right. Also `scroll up\|down\|left\|right [n]` (default 3). No `at`: under the pointer. |
 | `type "text"` | Type the text. Streams (below). Trailing text after the closing quote is ignored (`.repaired`), never rejected, so streaming and whole-line parsing always agree. |
@@ -484,7 +521,9 @@ arrives (an escape split across chunks is held back until complete, as is a
 trailing `\r`). When the line closes, any remainder comes as one more
 `.typeDelta`, then the final `.type(fullText)` with `textAlreadyStreamed == true`.
 Executors type deltas and skip such a final `.type`. The fragments and the final
-command share one sequence number. Off: one `.type` when the line closes.
+command share one sequence number. Off: one `.type` when the line closes. After a frame
+prefix (`frame 3 type "...`) the line streams the same way; its `.frame` command goes out
+first, as soon as the `type "` is seen.
 
 ## ParsedCommand
 
@@ -498,8 +537,10 @@ command share one sequence number. Off: one `.type` when the line closes.
 ## Serializer
 
 `Command.line` writes the canonical form. For every command in canonical form
-(lowercase character keys, click count 1...10, non-negative sizes),
-`parse(cmd.line) == cmd` (property-tested). `typeDelta(s)` serializes as `type "s"`.
+(lowercase character keys, click count 1...10, element ids 1 or more, non-negative
+sizes), `parse(cmd.line) == cmd` (property-tested). `typeDelta(s)` serializes as
+`type "s"`, `clickElement` as `click e7 [button] [xN]`. The serializer never writes a
+frame prefix: a `frame` command is its own line.
 
 ## Receipts back to the model
 
@@ -533,6 +574,13 @@ apply.`
 8. **`key` takes several chords** (`key cmd+a cmd+c`): fewer lines, same meaning.
 9. **Integers only on the wire**; decimals round with a `.repaired` issue.
 10. **Numbers above 10^9** are rejected (garbage protection).
+11. **Element ids beside coordinates.** A fast vision model's aim on small targets was
+    poor in a live check (3 of 8 first attempts hit every key of a six-click task), and a
+    miss costs a turn. An id names the element instead, and the loop finds it again at
+    click time, so a picture that is a moment old does not move the click. Coordinates
+    stay for everything the list does not hold.
+12. **A frame prefix on the line** is accepted because one model writes it that way in
+    about 1 reply in 20; rejecting the whole line lost the click.
 
 ---
 
@@ -1821,13 +1869,20 @@ error).
   0 to 4 in the catalog (`historyImages`); then older ones are replaced by the same line
   in batches, so the cached prefix changes rarely. History is trimmed to half once it
   passes `maxHistoryTurns`. Watcher and safety sessions are stateless (no history).
+- **Element list.** `TurnInput.elements`, when set, is the current picture's element list
+  (docs/action-language.md, "Element ids"). It goes as a text block right after the
+  current (last) picture, before the turn's text, on every wire. An earlier turn shows
+  `(Elements list no longer shown.)` in its place, even when it keeps its picture: its
+  ids belong to an old snapshot, and a model reading them could click the wrong element.
+  A turn without a list gets no line.
 - **Prompt caching.** Request JSON is built with sorted keys so the prefix is
   byte-stable. Anthropic: `cache_control` on the system prompt and on one more block
   (2 of the 4 allowed breakpoints). With a text history that block is the last earlier
   reply: the newest turn's picture is gone from the next request, so caching it would
   only cost a cache write, while everything up to the last reply is repeated byte for
   byte. With `historyImages` above 0 it is the last block of the newest user message, as
-  before. OpenAI: automatic prefix caching with a stable `prompt_cache_key` per role
+  before, or the block before its element list (its picture) when it has one, because
+  the next request shows the short line there instead. OpenAI: automatic prefix caching with a stable `prompt_cache_key` per role
   and system prompt; explicit breakpoints are opt-in and follow the same rule (on the
   newest earlier user turn for a text history). Cache reads and writes are reported in
   `TokenUsage.cachedInputTokens` / `cacheWriteInputTokens`. On the server measured
@@ -2329,7 +2384,8 @@ paravirtual GPU: JPEG encode there measured 41-71 ms, change detection 0.5-1.0 m
 
 Synthetic input, the overlay, and user-input-wins arbitration. Implements the
 Core contracts `ActionExecutor` (`InputExecutor`), `OverlayRenderer`
-(`ScreenOverlay`) and `ActionContextProvider` (`AXContextProvider`).
+(`ScreenOverlay`), `ActionContextProvider` (`AXContextProvider`) and
+`ElementSource` (`AXElementSource`, the element list).
 
 ```
 agent loop ──execute(cmd, mapper)──► InputExecutor ──CGEvent──► EventSink ──► HID stream
@@ -2366,6 +2422,7 @@ including ours.
 |---|---|
 | `move` | Glide (below) of `mouseMoved`, or `*MouseDragged` while a button is held. |
 | `click` | Approach glide (default speed), settle, then per click: down/up with `clickState` = 1, 2, 3... (count clamped 1...10). Right = `rightMouse*`, middle = `otherMouse*` button 2. Held modifiers go on the flags (`hold cmd` + `click` = cmd-click). |
+| `click eN` | `failed: not run: clicking by element is not wired yet`, nothing posted. The agent loop resolves an element click to `click x,y` before it reaches Hands. |
 | `drag` | Approach, left down, `dragHold` pause, timed `leftMouseDragged` steps (at least `minSteps`), left up at the target. |
 | `scroll` | Approach if `at`, then one event per notch. Default pixel mode: 40 pt per notch, continuous; `.lines` uses line units. Language `+dy` (reveal below) becomes a negative wheel delta. Capped at 200 notches. |
 | `type`, `typeDelta` | As a person types (`TypingPlanner`): each character the current keyboard layout makes with one key press, with or without Shift or Option, is that key's down and up (its real key code, Shift and Option as `flagsChanged` around the keys that need them, the character also set as the event's text, the numeric-pad flag on keypad keys), held `pressDuration` (12 ms) with `typingKeyInterval` (8 ms) to the next key, a key every 20 ms, so apps that read key codes (Calculator) see every press. The typing layout is the current layout only, with no dead keys and the main block before the keypad (`SystemKeyboardLayout.typing`). Everything else goes as Unicode-only events (`CGEventKeyboardSetUnicodeString`, consecutive characters joined): characters the layout cannot make with one press (an accented letter that needs a dead key, emoji, other scripts), letters while Caps Lock is on (so their case is as written), all text while an input method is the current input source, and all text while Hands itself holds a modifier (`hold shift`). Text is cut into chunks of 20 UTF-16 units, split only between grapheme clusters (a longer single cluster splits between scalars, never inside a surrogate pair). `\n`/`\r\n`/`\r` press Return, `\t` presses Tab. Never the clipboard. `type` with `textAlreadyStreamed` types nothing and returns `ok`. |
@@ -2526,6 +2583,91 @@ runner, tests). In practice the first command of a turn reuses the agent's looku
 screen settled while the model wrote), and commands chained right after other input
 look up again. What neither lookup covers is a change the app makes on its own within
 those 50 ms. Tests: `Tests/SecondHandInputTests/ContextHandoffTests.swift`.
+
+## The element list
+
+The model may click an element by id (`click e7`, docs/action-language.md, "Element
+ids") instead of aiming at pixels. The ids come from a list of the clickable elements of
+the front window, read from Accessibility. The contract is `ElementSource` in Core
+(`Sources/SecondHandCore/Elements.swift`); `AXElementSource` reads the live tree and
+`FakeElementSource` (SecondHandTesting) stands in for it in tests.
+
+```swift
+let source: any ElementSource = AXElementSource()
+let snap = await source.snapshot(budgetMs: 80, maxElements: 150)  // or snapshot()
+let text = snap.flatMap { ElementListText.render($0, mapper: mapper) }  // TurnInput.elements
+let place = await source.locate(ElementID(7), in: snap!)   // .success(frame) or .failure(.covered)
+```
+
+**What a snapshot holds.** `ElementSnapshot`: a serial number, the app's pid and name, the
+window title, the elements in reading order, `truncated`, and how long the read took
+(`elapsedMs`). Each `ScreenElement` has an id (1-based, `e1`...), a one-word role, a label
+of at most 40 characters on one line, its frame in screen points, and `enabled`. Ids
+mean something only inside their own snapshot.
+
+**What is read.** The frontmost app's focused window (its main window when none has
+focus). When that window has a sheet, only the sheet: the window behind it takes no
+clicks. Also the app's open dialogs and popovers. When a context menu of the app is open,
+or a menu from its menu bar, only that menu, since a click anywhere else just closes it.
+Nothing at all when the front app is Second Hand itself, when it has no window, or
+when Accessibility is not granted.
+
+**How.** On its own queue, off the main thread. A breadth-first walk from each root, one
+batched read per element (`AXUIElementCopyMultipleAttributeValues`: role, subrole, title,
+description, help, placeholder, enabled, position, size), and the children only of
+containers. Tables and outlines give their visible rows, at most 400 children are read
+from any element, and a container whose frame lies outside what is visible is not opened.
+Every element gets a messaging timeout of at most 0.15 s, so one slow app cannot hold up
+the walk for long. The walk stops at the time budget (default 80 ms) or the cap (default
+150 elements) and marks the snapshot `truncated`; it makes no call once the budget is
+spent, so it never blocks longer than the budget plus one call. At most 30 rows are kept.
+
+**What is kept.** Buttons and disclosure triangles, links, text fields and areas, search
+fields, combo boxes, password fields, check boxes, radio buttons, tabs (radio buttons of
+a tab group), pop-up and menu buttons, menu items of an open menu, sliders and rows of
+lists and tables. An element is kept only when it is visible: at least 6 points each way
+inside its window (and inside any scroll area or web page viewport around it) with its
+center inside the window and on a screen. Controls are not opened: what is inside a
+button is not read. Web content is walked the same way (links, buttons, fields).
+
+**Labels.** The title, else the description, else a short text value (40 characters at
+most, such as a pop-up button's choice), else the help text. A text field with none of
+those uses its placeholder, else `(empty)` or the first 30 characters of its value. A row
+or a link with no label takes the first text inside it (its cell's text). Elements with
+no label are left out, except text fields. Whitespace runs become one space and labels
+over 40 characters end in an ellipsis.
+
+**What it never does.** It never reads the value of a password field (`AXSecureTextField`
+as role or subrole); one with no name is labeled `password field`. It never sets an
+attribute on another app: it does not switch on an app's accessibility or a browser's
+web tree to see more.
+
+**Reading order.** For each root (the menu, a dialog or popover, then the window) top to
+bottom, then left to right: the topmost element not yet placed starts a line, every
+element whose vertical center lies within its height joins that line, and a line reads
+left to right. Ids follow this order.
+
+**Finding it again.** `locate(id, in:)` reads the element's role, enabled flag and frame
+again (one call), then hit-tests its center (`AXUIElementCopyElementAtPosition` on the
+system-wide element). It answers the frame when the element still exists, is enabled,
+has its center on a screen and the hit test finds it, one of its descendants or one of
+its ancestors in the same app. Otherwise it answers why not: `notListed` (the snapshot
+has no such id), `gone`, `disabled`, `offScreen` or `covered`. It keeps the elements of
+its 4 newest snapshots; an older snapshot's elements are `gone`.
+
+**The text.** `ElementListText.render` (SecondHandProtocol) turns a snapshot into the
+lines the model reads, with each center in the picture's coordinates
+(docs/action-language.md, "Element ids"). Elements whose center is off the picture are
+left out; their ids are skipped, not renumbered. The providers send the list right after
+the current picture and keep only `(Elements list no longer shown.)` in the history
+(docs/brain.md).
+
+What only a live run can show: how long a walk takes in a large native window, a browser
+and an Electron app; how much web content a browser shows without its accessibility
+switched on (Chromium and Electron build their web tree only when an assistive app asks
+for it); and whether open menus are found in every app. Tests:
+`Tests/SecondHandInputTests/ElementWalkTests.swift` (the rules and the walk on a fake
+tree), `Tests/SecondHandProtocolTests/ElementListTests.swift` (the text).
 
 ## Opening apps
 

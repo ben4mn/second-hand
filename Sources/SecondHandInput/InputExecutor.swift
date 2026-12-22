@@ -363,6 +363,9 @@ public actor InputExecutor: ActionExecutor {
             return .failed(reason: "unsupported: handled by the agent loop")
         case .point, .circle, .arrow, .box, .label, .clear:
             return .failed(reason: "unsupported: overlay commands go to the OverlayRenderer")
+        case .clickElement:
+            // The agent loop finds the element and sends a `click` at its center instead.
+            return .failed(reason: "not run: clicking by element is not wired yet")
         case .type where parsed.textAlreadyStreamed:
             return .ok
         default:

@@ -54,6 +54,15 @@ public struct ReadinessBanner: Hashable, Sendable {
     /// The state name of a setup that lacks its key, in the menu and the Readiness row.
     public static let needsKeyTitle = "Needs a key"
 
+    /// The saved keys' names are still being read: until they are, the card says "Checking…"
+    /// (the menu's word, `MenuSetupState.checkingLine`), never "Ready".
+    public private(set) var keysUnknown = false
+
+    public mutating func markKeysUnknown() {
+        guard cannotRun == nil, needsKey == nil else { return }
+        keysUnknown = true
+    }
+
     /// A key is missing: the headline says so, and `line` says which one.
     public mutating func markNeedsKey(_ line: String) {
         guard cannotRun == nil else { return } // a setup that cannot run says that instead
@@ -70,12 +79,13 @@ public struct ReadinessBanner: Hashable, Sendable {
     }
 
     /// "Check this setup" can run: the setup can run and has its key.
-    public var allowsCheck: Bool { cannotRun == nil && needsKey == nil }
+    public var allowsCheck: Bool { cannotRun == nil && needsKey == nil && !keysUnknown }
 
     /// The Readiness row's headline: "Cannot run", "Needs a key", "Not tested yet." or the grade's.
     public var headline: String {
         if cannotRun != nil { return title }
         if needsKey != nil { return Self.needsKeyTitle }
+        if keysUnknown { return MenuSetupState.checkingLine }
         return notTested ? Self.notTestedShort : title
     }
 
@@ -83,6 +93,7 @@ public struct ReadinessBanner: Hashable, Sendable {
     public var subline: String? {
         if cannotRun != nil { return basis }
         if let needsKey { return needsKey }
+        if keysUnknown { return nil }
         if notTested { return Self.notTestedAction }
         return basis.isEmpty ? nil : basis
     }
@@ -190,7 +201,7 @@ public struct ReadinessBanner: Hashable, Sendable {
     public func lead(checking: Bool) -> ReadinessLead {
         if cannotRun != nil { return .cannotRun }
         if needsKey != nil { return .needsKey }
-        if checking { return .checking }
+        if checking || keysUnknown { return .checking }
         return .grade(chipGrade)
     }
 }
@@ -579,9 +590,10 @@ public enum OnboardingCopy {
     /// Step 4's first line: how to run the test, or, when the setup cannot run or lacks its
     /// key, what the test does and what it needs first. With "Run the test" on screen its
     /// caption says what the test does (`testCaption`), so this line does not.
-    public static func testIntro(actorName: String, cannotRun: Bool, needsKey: Bool = false) -> String {
+    public static func testIntro(actorName: String, cannotRun: Bool, needsKey: Bool = false, permissionsOff: Bool = false) -> String {
         if cannotRun { return "The short test opens TextEdit and types \u{201C}hello\u{201D}. It needs a setup that can run." }
         if needsKey { return "The short test opens TextEdit and types \u{201C}hello\u{201D}. It needs the key first." }
+        if permissionsOff { return "The short test opens TextEdit and types \u{201C}hello\u{201D}. It needs the permissions below first." }
         return "Run a short test. It uses \(actorName). Move your mouse or press a key at any time to take over; press Esc twice to stop."
     }
 

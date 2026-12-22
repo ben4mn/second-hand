@@ -321,7 +321,8 @@ struct OnboardingView: View {
 
     private var testStep: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(OnboardingCopy.testIntro(actorName: model.actorName, cannotRun: model.serverProblem != nil, needsKey: needsKey))
+            Text(OnboardingCopy.testIntro(actorName: model.actorName, cannotRun: model.serverProblem != nil, needsKey: needsKey,
+                                          permissionsOff: model.permissionNotice != nil))
                 .fixedSize(horizontal: false, vertical: true)
             if let line = OnboardingCopy.cannotRunLine(serverProblem: model.serverProblem) {
                 // Said plainly, with the reason and where to fix it.

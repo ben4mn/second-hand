@@ -292,6 +292,8 @@ final class AppModel {
                         server: keyServer?.binding)
         // The field holds an address that was not saved: the card says so, not the saved one's state.
         if let problem = addressDraftProblem { b.markCannotRun(problem, shown: ReadinessBanner.fixAddressLine) }
+        // The saved keys' names are still being read: "Checking…", as the menu says, not "Ready".
+        if !keysLoaded { b.markKeysUnknown() }
         return b
     }
 

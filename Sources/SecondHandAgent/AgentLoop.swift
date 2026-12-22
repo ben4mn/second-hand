@@ -2026,8 +2026,8 @@ public actor AgentLoop {
         }
         let context = ActionContext(frontmostBundleID: app.bundleID)
         if app.isOwn {
-            let verdict = SafetyVerdict.block(reason: "\(app.bundleID ?? app.name) is protected; Second Hand does not operate it")
-            await finish(.blocked(reason: "\(app.bundleID ?? app.name) is protected; Second Hand does not operate it"), verdict: verdict, context: context)
+            let verdict = SafetyVerdict.block(reason: Self.protectedApp(app.bundleID ?? app.name))
+            await finish(.blocked(reason: Self.protectedApp(app.bundleID ?? app.name)), verdict: verdict, context: context)
             await abortTurn(.blocked)
             return
         }
@@ -2090,12 +2090,12 @@ public actor AgentLoop {
         }
         if await launcher.isInFront(app) {
             t.inputOK += 1
-            await finish(.ok, verdict: verdict, context: context, note: "\(app.name) was already in front.\(several)")
+            await finish(.ok, verdict: verdict, context: context, note: Self.alreadyInFront(app.name) + several)
             return
         }
         guard await untilStopped({ await launcher.open(app) }) ?? false else {
             if stopRequested || t.abort != nil { return }
-            await finish(.failed(reason: "\(app.name) could not be opened."), verdict: verdict, context: context)
+            await finish(.failed(reason: Self.couldNotOpen(app.name)), verdict: verdict, context: context)
             return
         }
         let deadline = start.nanoseconds &+ UInt64(max(0, settings.openAppWaitMs)) * 1_000_000
@@ -2108,11 +2108,11 @@ public actor AgentLoop {
             }
             if await launcher.isInFront(app) {
                 t.inputOK += 1
-                await finish(.ok, verdict: verdict, context: context, note: "Opened \(app.name).\(several)")
+                await finish(.ok, verdict: verdict, context: context, note: Self.opened(app.name) + several)
                 return
             }
             if clock.now().nanoseconds >= deadline {
-                await finish(.failed(reason: "\(app.name) did not come to the front."), verdict: verdict, context: context)
+                await finish(.failed(reason: Self.didNotComeToFront(app.name)), verdict: verdict, context: context)
                 return
             }
             await pause(ms: 50)
@@ -2120,7 +2120,13 @@ public actor AgentLoop {
     }
 
     /// The receipt reason when no installed app has the name.
-    static func noSuchApp(_ name: String) -> String { "No app named \(name) is installed." }
+    public static func noSuchApp(_ name: String) -> String { "No app named \(name) is installed." }
+    /// `open-app`'s notes and receipt reasons, in one place (the app shows them: `LoopWording`).
+    public static func opened(_ app: String) -> String { "Opened \(app)." }
+    public static func alreadyInFront(_ app: String) -> String { "\(app) was already in front." }
+    public static func didNotComeToFront(_ app: String) -> String { "\(app) did not come to the front." }
+    public static func couldNotOpen(_ app: String) -> String { "\(app) could not be opened." }
+    public static func protectedApp(_ app: String) -> String { "\(app) is protected; Second Hand does not operate it" }
 
     private func runTiming(_ c: ParsedCommand, turn t: TurnState) async {
         let start = clock.now()

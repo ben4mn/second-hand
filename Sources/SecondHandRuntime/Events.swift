@@ -107,6 +107,8 @@ public enum SessionEvent: Hashable, Sendable {
     /// An input or overlay command is about to run.
     case command(ParsedCommand)
     case receipt(Receipt)
+    /// A step finished and says so in a normal line, such as `open-app`'s "Opened X."
+    case stepDone(String)
     /// The agent waits for the user (confirmation or question). Comes right after the
     /// matching `.promptRequest`, which carries the id to answer with.
     case prompt(SessionPrompt)
@@ -142,6 +144,7 @@ extension SessionEvent {
         case .say: "say"
         case .command: "command"
         case .receipt: "receipt"
+        case .stepDone: "stepDone"
         case .prompt: "prompt"
         case .promptRequest: "promptRequest"
         case .paused: "paused"

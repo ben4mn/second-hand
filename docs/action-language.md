@@ -86,8 +86,20 @@ pixel). Lengths (circle radius, box size) scale the same way.
 | `box x,y,w,h` | Overlay: rectangle. Alias `rect`. |
 | `label x,y "text"` | Overlay: text callout. |
 | `clear` | Overlay: remove all drawings. |
+| `open-app "Name"` | Start the named app, or bring it to the front if it runs (below). |
 
 Overlay commands never click.
+
+`open-app "Name"` starts the named app, or brings it to the front if it runs. It uses no
+pointer and no keyboard.
+
+- Name is an installed app's display name or bundle name, matched exactly ignoring case,
+  or its bundle id. Paths, URLs and documents are not accepted. Anything after the
+  closing quote is an error.
+- It waits until the app is in front with a window, up to 5 seconds. Afterwards no keys
+  or typing run in that turn.
+- Protected apps and Second Hand itself are refused.
+- To open or switch to an app, use `open-app`, not the panel shortcut or the Dock.
 
 Rules the agent applies to keys and typing (the language itself is unchanged):
 
@@ -98,9 +110,12 @@ Rules the agent applies to keys and typing (the language itself is unchanged):
 - After any key other than characters, Space, the arrow keys, Delete, Forward Delete,
   Home, End, Page Up, Page Down, Command-A, -C, -X, -V, -Z, -B, -I, -U, Command-Shift-Z
   and Tab, no more keys or typing run in that turn.
-- Return ends the keyboard part of a turn, except in a document's multi-line text area
-  that keeps focus. In `type`, `\n`, `\r`, `\r\n`, U+000B, U+000C, U+0085, U+2028,
-  U+2029 and U+0003 are Return, and `\t` is Tab.
+- Command or Option arrows, Delete, Forward Delete, Home, End, Page Up, Page Down, Space
+  and the edit shortcuts run in place only in a field that takes text; elsewhere no more
+  keys or typing run in that turn.
+- Return ends the keyboard part of a turn, except in a multi-line text area of a known
+  document editor that keeps focus. In `type`, `\n`, `\r`, `\r\n`, U+000B, U+000C,
+  U+0085, U+2028, U+2029 and U+0003 are Return, and `\t` is Tab.
 - `type` never types other control characters (below U+0020 except Tab, and U+007F); such
   a command is refused.
 - A `done` in the same turn as input is checked against the screen before it is accepted.

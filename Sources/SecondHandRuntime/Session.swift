@@ -183,6 +183,7 @@ public actor Session {
         // A live run compares keyboard focus before it types: without a source of element
         // identities it would not know where its typing goes, so it does not start.
         if c.live, !(c.context is any TargetIdentifying) { return .failed(.failed(Self.noFocusSource)) }
+        if c.live, !(c.context is any AppLauncher) { return .failed(.failed(Self.noLauncher)) } // `open-app` needs it
 
         guard let actor = c.sessions[.actor] else { return .failed(.failed("The setup has no actor model")) }
 
@@ -216,7 +217,7 @@ public actor Session {
         let deps = AgentDependencies(frames: c.frames, executor: hands, overlay: ObservingOverlay(inner: c.overlay, emit: emit),
                                      model: actor.session, safety: c.safety, context: c.context, clock: c.clock,
                                      roles: roles, audit: c.audit, latch: latch, targets: c.context as? any TargetIdentifying,
-                                     launcher: c.context as? any AppLauncher)
+                                     launcher: (c.context as? any AppLauncher).map { ObservingLauncher(inner: $0, emit: emit) })
         let loop = AgentLoop(dependencies: deps, settings: options.agent)
         self.loop = loop
         latency = loop.latency
@@ -562,6 +563,9 @@ public actor Session {
 
     /// Why a live run without a focus source does not start.
     public static let noFocusSource = "Second Hand cannot read which element has keyboard focus, so it does not start: it would not know where its typing goes."
+
+    /// Why a live run without an app launcher does not start.
+    public static let noLauncher = "Second Hand cannot open apps here, so it does not start."
 
     static func message(_ error: any Error) -> String {
         if let e = error as? RuntimeError { return e.message }

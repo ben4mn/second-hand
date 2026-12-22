@@ -1,4 +1,5 @@
 import Foundation
+import SecondHandAgent
 import SecondHandCore
 import SecondHandProtocol
 
@@ -37,6 +38,28 @@ public enum LoopWording {
     /// The earlier wording of the same refusal ("keyboard focus moved to <app, element>,
     /// which you have not seen"), still read if a receipt carries it.
     public static let focusMovedPrefix = "keyboard focus moved to "
+
+    /// `open-app`'s failure, as the pill says it; nil for any other receipt.
+    public static func openAppFailure(_ r: Receipt) -> String? {
+        switch r.outcome {
+        case .failed(let reason), .blocked(let reason): openAppFailure(reason)
+        default: nil
+        }
+    }
+
+    /// `open-app`'s failure reasons (the loop's own: `AgentLoop.noSuchApp`, `couldNotOpen`,
+    /// `didNotComeToFront`, `protectedApp`), as the pill says them; nil for any other reason.
+    public static func openAppFailure(_ reason: String) -> String? {
+        let mark = "\u{1}"
+        for template in [AgentLoop.noSuchApp(mark), AgentLoop.couldNotOpen(mark), AgentLoop.didNotComeToFront(mark), AgentLoop.protectedApp(mark)] {
+            let parts = template.components(separatedBy: mark)
+            guard parts.count == 2 else { continue }
+            if reason.hasPrefix(parts[0]), reason.hasSuffix(parts[1]), reason.count > parts[0].count + parts[1].count {
+                return ReadinessBanner.sentence(reason)
+            }
+        }
+        return nil
+    }
 
     public static func isRetryWarning(_ w: String) -> Bool {
         w.hasPrefix(retryPrefix) && w.hasSuffix(retrySuffix)

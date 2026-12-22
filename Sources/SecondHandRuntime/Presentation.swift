@@ -568,6 +568,11 @@ public struct HUDState: Hashable, Sendable {
             modelRetrying = false
         case .receipt(let r):
             if let why = LookAgainReason(r) { lookedAgain = why }
+            // `open-app` that did not work says why; a takeover pauses, and the pause says it.
+            if let text = LoopWording.openAppFailure(r) { warning = text }
+        case .stepDone(let line):
+            currentCommand = line // a normal step line, such as "Opened Safari."
+            modelRetrying = false
         case .prompt(let p):
             mode = .waiting(p)
         case .paused(let p):
@@ -657,7 +662,7 @@ public struct HUDState: Hashable, Sendable {
     /// main actor. A case not listed here is kept (it reaches `apply`, which decides).
     public static func shows(_ event: SessionEvent) -> Bool {
         switch event {
-        case .receipt(let r): isLookedAgain(r)
+        case .receipt(let r): isLookedAgain(r) || LoopWording.openAppFailure(r) != nil
         case .readiness, .thought, .plan, .watcher, .latency, .teardown: false
         case .voice(.stableDraft), .voice(.audio): false
         default: true
@@ -778,6 +783,7 @@ public struct HUDState: Hashable, Sendable {
         case .waitChange: return "Waiting for the screen"
         case .point, .circle, .arrow, .box, .label: return "Pointing something out"
         case .clear: return "Clearing its marks"
+        case .openApp(let name): return "Opening \(name)"
         default: return "Working"
         }
     }

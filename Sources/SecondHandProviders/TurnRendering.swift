@@ -6,14 +6,27 @@ import SecondHandProtocol
 enum TurnPart: Equatable {
     case text(String)
     case image(EncodedFrame)
+    /// The current picture's element list. Sent as text; the next request shows
+    /// `TurnRenderer.elementsGone` in its place, so no cache breakpoint goes on it.
+    case elements(String)
+
+    var isElements: Bool {
+        if case .elements = self { return true }
+        return false
+    }
 }
 
 /// Turns a `TurnInput` into provider-neutral parts. Every provider uses the same
 /// wording so behavior is comparable and earlier turns stay byte-stable (cacheable).
 public enum TurnRenderer {
+    /// What an earlier turn shows where its element list was: its ids no longer apply.
+    public static let elementsGone = "(Elements list no longer shown.)"
+
     /// Parts of one user turn: for each frame a label and its picture (or a note
-    /// that the picture was dropped from history), then one text block.
-    static func parts(_ input: TurnInput, includeImages: Bool, space: CoordinateSpace, resize: ImageResizeRule? = nil) -> [TurnPart] {
+    /// that the picture was dropped from history), then the element list (for the current
+    /// turn; an earlier turn gets `elementsGone`), then one text block.
+    static func parts(_ input: TurnInput, includeImages: Bool, current: Bool = true, space: CoordinateSpace,
+                      resize: ImageResizeRule? = nil) -> [TurnPart] {
         var parts: [TurnPart] = []
         for f in input.frames {
             let id = f.encoded.frameID.rawValue
@@ -26,9 +39,18 @@ public enum TurnRenderer {
                 parts.append(.text("Frame \(id) (picture no longer shown)."))
             }
         }
+        if let e = input.elements, !e.isEmpty { parts.append(current ? .elements(e) : .text(elementsGone)) }
         let body = text(for: input)
         if !body.isEmpty || parts.isEmpty { parts.append(.text(body.isEmpty ? "Continue." : body)) }
         return parts
+    }
+
+    /// Where a cache breakpoint on the newest turn goes: its last part that the next request
+    /// repeats byte for byte. That is the part before the element list when there is one
+    /// (the next request replaces the list with `elementsGone`), else the last part. Nil: none.
+    static func lastRepeatedPart(_ parts: [TurnPart]) -> Int? {
+        if let e = parts.firstIndex(where: \.isElements) { return e > 0 ? e - 1 : nil }
+        return parts.isEmpty ? nil : parts.count - 1
     }
 
     /// The text block of a turn: user text, receipts, keyboard focus and notes, one item per line.

@@ -79,13 +79,15 @@ struct OpenAIResponsesWire: WireAdapter {
         // with earlier pictures kept, the newest turn is marked.
         let markHistoryEnd = explicit && ctx.stateful && ctx.cacheHistoryEnd
         for (i, h) in ctx.history.enumerated() {
-            var user = content(TurnRenderer.parts(h.input, includeImages: h.includeImages, space: space, resize: ctx.imageResize))
+            var user = content(TurnRenderer.parts(h.input, includeImages: h.includeImages, current: false, space: space, resize: ctx.imageResize))
             if markHistoryEnd, i == ctx.history.count - 1, !user.isEmpty { user[user.count - 1]["prompt_cache_breakpoint"] = breakpoint }
             input.append(["role": "user", "content": user])
             input.append(["role": "assistant", "content": h.output])
         }
-        var current = content(TurnRenderer.parts(ctx.input, includeImages: true, space: space, resize: ctx.imageResize))
-        if explicit, ctx.stateful, !ctx.cacheHistoryEnd, !current.isEmpty { current[current.count - 1]["prompt_cache_breakpoint"] = breakpoint }
+        let parts = TurnRenderer.parts(ctx.input, includeImages: true, space: space, resize: ctx.imageResize)
+        var current = content(parts)
+        // Never on or after the element list: the next request shows a short line instead.
+        if explicit, ctx.stateful, !ctx.cacheHistoryEnd, let i = TurnRenderer.lastRepeatedPart(parts) { current[i]["prompt_cache_breakpoint"] = breakpoint }
         input.append(["role": "user", "content": current])
 
         var body: [String: Any] = [
@@ -106,7 +108,7 @@ struct OpenAIResponsesWire: WireAdapter {
     private func content(_ parts: [TurnPart]) -> [[String: Any]] {
         parts.map { p in
             switch p {
-            case .text(let t): return ["type": "input_text", "text": t]
+            case .text(let t), .elements(let t): return ["type": "input_text", "text": t]
             case .image(let f):
                 var item: [String: Any] = ["type": "input_image", "image_url": TurnRenderer.dataURI(f)]
                 if let d = options.imageDetail { item["detail"] = d }

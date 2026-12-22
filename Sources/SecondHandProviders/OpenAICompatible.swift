@@ -85,7 +85,8 @@ struct OpenAICompatibleWire: WireAdapter {
         let space = ctx.config.coordinateSpace
         var messages: [[String: Any]] = [["role": "system", "content": ctx.config.systemPrompt]]
         for h in ctx.history {
-            messages.append(["role": "user", "content": content(TurnRenderer.parts(h.input, includeImages: h.includeImages, space: space, resize: ctx.imageResize))])
+            messages.append(["role": "user", "content": content(TurnRenderer.parts(h.input, includeImages: h.includeImages, current: false, space: space,
+                                                                                   resize: ctx.imageResize))])
             messages.append(["role": "assistant", "content": h.output])
         }
         var current = TurnRenderer.parts(ctx.input, includeImages: true, space: space, resize: ctx.imageResize)
@@ -105,7 +106,7 @@ struct OpenAICompatibleWire: WireAdapter {
     private func content(_ parts: [TurnPart]) -> [[String: Any]] {
         parts.map { p in
             switch p {
-            case .text(let t): return ["type": "text", "text": t]
+            case .text(let t), .elements(let t): return ["type": "text", "text": t]
             case .image(let f):
                 var url: [String: Any] = ["url": TurnRenderer.dataURI(f)]
                 if let d = options.imageDetail { url["detail"] = d }

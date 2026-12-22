@@ -57,4 +57,17 @@ import Testing
                                          bundleID: "org.example.helper", isRunning: false)
         #expect(choose([helper]).first?.isOwn == true)
     }
+
+    /// L1: the running app in front is matched by its bundle location (with or without the
+    /// trailing slash a directory URL gets) or its bundle id.
+    @Test func theAppInFrontIsMatchedByLocationOrBundleID() {
+        let app = InstalledApp(name: "Calculator", bundleID: "com.apple.calculator", url: URL(fileURLWithPath: "/System/Applications/Calculator.app"),
+                               isRunning: true, isOwn: false)
+        #expect(AppOpener.isSame(app, url: URL(string: "file:///System/Applications/Calculator.app/"), bundleID: nil))
+        #expect(AppOpener.isSame(app, url: URL(string: "file:///Volumes/Other/Calculator.app/"), bundleID: "com.apple.calculator"))
+        #expect(!AppOpener.isSame(app, url: URL(string: "file:///System/Applications/TextEdit.app/"), bundleID: "com.apple.TextEdit"))
+        var noID = app
+        noID.bundleID = nil
+        #expect(!AppOpener.isSame(noID, url: nil, bundleID: nil), "no facts: not the same")
+    }
 }

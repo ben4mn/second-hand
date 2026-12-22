@@ -97,6 +97,24 @@ public struct SentFrame: Hashable, Sendable {
     }
 }
 
+extension Receipt {
+    /// The reason of a command that was held back starts with this (`isHeldBack`).
+    public static let notRunPrefix = "not run: "
+
+    /// A command that was held back (a `failed` reason that starts with "not run"): it did
+    /// not run, or not in full, because of where the turn was, not because it failed.
+    public var isHeldBack: Bool {
+        if case .failed(let r) = outcome { r.hasPrefix("not run") } else { false }
+    }
+
+    /// The model-facing one-liner: `#4 ok`, `#5 stale`, `#6 failed: reason`, and for a
+    /// held-back command `#7 not run: ...` (no "failed").
+    public var modelText: String {
+        if isHeldBack, case .failed(let r) = outcome { return "#\(seq) \(r)" }
+        return description
+    }
+}
+
 /// Out-of-band facts the agent tells the model at the start of a turn.
 public enum TurnNote: Hashable, Sendable {
     /// The user took over the mouse or keyboard; remaining commands were dropped.

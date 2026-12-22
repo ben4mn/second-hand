@@ -86,6 +86,9 @@ public enum LoopWording {
         case screenChangedReason: return .screenChanged
         case focusMovedReason, notRun + droppedBecause + focusMovedDropped: return .focusMoved
         default:
+            // A key or typing command the focus rules held back, and the rest of its turn
+            // ("not run: open-app ended this turn; ...", `AgentLoop.isHeldBackForFocus`).
+            if AgentLoop.isHeldBackForFocus(reason) { return .focusMoved }
             // Built with the place it moved to, so matched by its start.
             if reason.hasPrefix(notRun + focusMovedPrefix) || reason.hasPrefix(notRun + droppedBecause + focusMovedPrefix) {
                 return .focusMoved

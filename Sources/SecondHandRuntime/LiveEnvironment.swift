@@ -26,9 +26,15 @@ public struct LiveConfiguration: Sendable {
     /// the CLI also names the environment variable.
     public var missingKeyAdvice: MissingKeyAdvice = .app
 
+    /// The capture settings of the live app and the CLI. The ring keeps every frame's luma
+    /// thumbnail (about 10 KB) for 30 s at the stream's full rate (60 a second): the frame a
+    /// command was written for must still be there when the command arrives, however long the
+    /// model thought, or the stale check can only say whether anything changed anywhere.
+    public static let defaultCapture = CaptureConfiguration(ringCapacity: 1800)
+
     public init(catalog: ModelCatalog, keys: any APIKeyResolver = KeychainKeyResolver(), compatibleBaseURL: URL? = nil,
                 cursorSpeed: MoveSpeed = .fast, blockedBundleIDs: Set<String> = [], auditLocation: URL? = nil,
-                showOverlay: Bool = true, capture: CaptureConfiguration = CaptureConfiguration()) {
+                showOverlay: Bool = true, capture: CaptureConfiguration = LiveConfiguration.defaultCapture) {
         self.catalog = catalog
         self.keys = keys
         self.compatibleBaseURL = compatibleBaseURL
@@ -284,6 +290,10 @@ public struct LiveContext: ActionContextProvider, TargetIdentifying, AppLauncher
 
     public func isInFront(_ app: LaunchableApp) async -> Bool {
         installed(app).map(apps.isInFront) ?? false
+    }
+
+    public func activate(_ app: LaunchableApp) async -> Bool {
+        installed(app).map(apps.activate) ?? false
     }
 
     private func installed(_ app: LaunchableApp) -> InstalledApp? {

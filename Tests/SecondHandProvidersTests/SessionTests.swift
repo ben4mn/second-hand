@@ -546,6 +546,21 @@ func localServerWithoutKeyAndEndOfStreamWithoutDone() async throws {
     #expect(!text.contains("mouse") && !text.contains("pressed a key"))
 }
 
+/// L2: a held-back command reads as "not run", never as "failed"; real failures still do.
+@Test func heldBackReceiptsAreNotFailures() {
+    let t = MonotonicInstant(nanoseconds: 1)
+    let receipts = [Receipt(seq: 1, outcome: .ok, startedAt: t, finishedAt: t),
+                    Receipt(seq: 2, outcome: .failed(reason: "not run: open-app ended this turn; you now see the screen after it. Send this again if it still applies."),
+                            startedAt: t, finishedAt: t),
+                    Receipt(seq: 3, outcome: .failed(reason: "no change within 3000 ms"), startedAt: t, finishedAt: t)]
+    #expect(TurnRenderer.text(for: TurnInput(receipts: receipts)) == """
+        Receipts: #1 ok
+        #2 not run: open-app ended this turn; you now see the screen after it. Send this again if it still applies.
+        #3 failed: no change within 3000 ms
+        """)
+    #expect(receipts.map(\.isHeldBack) == [false, true, false])
+}
+
 /// Review 3, item 9: every turn tells the model where keyboard input goes.
 @Test func focusLineIsRendered() {
     let text = TurnRenderer.text(for: TurnInput(receipts: [], notes: [.text("n")], focus: "Claude, text area \"Prompt\""))

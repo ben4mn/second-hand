@@ -56,7 +56,9 @@ func theLoopsFailedRoleCallWarningIsTheOneThePillReads() async throws {
 @Test func theLoopsFocusMovedReceiptIsTheOneThePillReads() throws {
     let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     let loop = try String(contentsOf: root.appending(path: "Sources/SecondHandAgent/AgentLoop.swift"), encoding: .utf8)
-    #expect(loop.contains(".failed(reason: \"\(LoopWording.notRun)\(LoopWording.droppedBecause)\\(why)\")"), "the dropped rest of a turn")
+    // The rest of a turn is held back with the refused command's own words (`HeldBack`),
+    // which the pill reads through `AgentLoop.isHeldBackForFocus` (PreCommandWindowTests).
+    #expect(loop.contains("addReceipt(Receipt(seq: c.seq, outcome: h.receipt"), "the held-back rest of a turn")
     for reason in ["not run: dropped because the focus moved, so I looked again",
                    "not run: keyboard focus moved to Chat, text field, which you have not seen; look at the new frame first"] {
         #expect(LoopWording.lookAgain(.failed(reason: reason)) == .focusMoved, "\(reason)")

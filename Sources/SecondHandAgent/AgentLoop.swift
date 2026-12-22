@@ -341,6 +341,9 @@ public struct AgentSettings: Hashable, Sendable {
     public var keyFocusWaitMs: Int = 150
     /// `open-app`: the longest wait for the app to be in front with a window on screen.
     public var openAppWaitMs: Int = 5000
+    /// `open-app`: if the app is not in front this long after the workspace was asked, the
+    /// loop brings it forward another way (`AppLauncher.activate`), until that is done once.
+    public var openAppActivateMs: Int = 500
     /// An answer given with the pointer or keyboard (in the app or at a terminal) that arrives
     /// sooner than this after the prompt appeared is refused (`AnswerResult.tooSoon`): nobody
     /// reads a prompt that fast. Spoken and programmatic answers are exempt.
@@ -467,6 +470,9 @@ public actor AgentLoop {
     private var targetPause: String?
     /// What the model is told about that pause, when it is not check A's (a system prompt).
     private var targetPauseNote: String?
+    /// The last command the stale check dropped and the element under it then, until input
+    /// runs: the same drop on the same element runs; on another element it pauses.
+    private var lastStaleDrop: (target: RefusedTarget, element: TargetIdentity?)?
     /// Interrupt events received so far.
     private var interruptCount = 0
     /// Commands waiting for the interrupt event that goes with an `.interrupted` receipt.
@@ -545,6 +551,7 @@ public actor AgentLoop {
         windowOpenedAt = nil
         carriedRecord = nil
         lastChangedRefusal = nil
+        lastStaleDrop = nil
         targetPause = nil
         await dependencies.latch?.closePrompt() // nothing from an earlier run carries over
         self.task = task
@@ -579,6 +586,7 @@ public actor AgentLoop {
         ignoredInterrupt = nil
         speech = nil
         lastChangedRefusal = nil // the user saw to it
+        lastStaleDrop = nil
         targetPause = nil
         targetPauseNote = nil
         if let note { pendingNotes.append(.text(note)) }
@@ -1233,6 +1241,11 @@ public actor AgentLoop {
         let bad = issues.filter { $0.kind == .invalidArguments || $0.kind == .lineTooLong }
         if !bad.isEmpty { pendingNotes.append(.parseIssues(bad)) }
         if state.declined { pendingNotes.append(.confirmation(approved: false)) }
+        // Commands held back are not failures: one line says what ran and what to send again.
+        if case .unseen(let h)? = state.abort, let line = HeldBack.note(state.receipts, h) { pendingNotes.append(.text(line)) }
+        if state.abort == .stale, let seq = state.staleSeq, let line = HeldBack.note(state.receipts, .afterStale(seq)) {
+            pendingNotes.append(.text(line))
+        }
         // A discarded approval is not carried over: the model is not told it was given.
         if state.approvedConfirmations > 0, !state.declined, state.abort != .replan { pendingNotes.append(.confirmation(approved: true)) }
 
@@ -1378,10 +1391,12 @@ public actor AgentLoop {
         let acts = cmd.isInput || cmd.category == .app
         if t.abort != nil {
             // Dropped after an interrupt, decline, stale target or stop.
-            if acts, t.abort == .stale { addReceipt(Receipt(seq: c.seq, outcome: .skippedStale, startedAt: clock.now(), finishedAt: clock.now()), t) }
+            if acts, t.abort == .stale {
+                addReceipt(Receipt(seq: c.seq, outcome: HeldBack.afterStale(t.staleSeq ?? 0).receipt, startedAt: clock.now(), finishedAt: clock.now()), t)
+            }
             if acts, t.abort == .replan { addReceipt(Receipt(seq: c.seq, outcome: (replanPending ?? .afterAnswer).receipt, startedAt: clock.now(), finishedAt: clock.now()), t) }
-            if acts, case .unseen(let why)? = t.abort {
-                addReceipt(Receipt(seq: c.seq, outcome: .failed(reason: "not run: dropped because \(why)"), startedAt: clock.now(), finishedAt: clock.now()), t)
+            if acts, case .unseen(let h)? = t.abort {
+                addReceipt(Receipt(seq: c.seq, outcome: h.receipt, startedAt: clock.now(), finishedAt: clock.now()), t)
             }
             return
         }
@@ -1412,9 +1427,11 @@ public actor AgentLoop {
         let sentID = t.sentFrame.encoded.frameID
         let frameID = c.frame ?? sentID
         guard let mapper = mapper(for: frameID) else {
-            let r = Receipt(seq: c.seq, outcome: .failed(reason: "frame \(frameID.rawValue) was not shown to you"), startedAt: clock.now(), finishedAt: clock.now())
+            // Written for a frame it never got (frames come with turns): held back, with the rest.
+            let r = Receipt(seq: c.seq, outcome: HeldBack.unseenFrame(frameID).receipt, startedAt: clock.now(), finishedAt: clock.now())
             addReceipt(r, t)
             await audit(c, verdict: nil, context: nil, receipt: r)
+            await abortTurn(.unseen(.unseenFrame(frameID)))
             return
         }
 
@@ -1424,11 +1441,32 @@ public actor AgentLoop {
         let point = c.command.anchor.map { mapper.screenPoint($0) }
         if let point, dependencies.frames.hasChanged(since: frameID, until: t.frameBeforeFirstInput, near: point,
                                                      radius: CGFloat(settings.staleRadiusPoints)) {
-            let r = Receipt(seq: c.seq, outcome: .skippedStale, startedAt: clock.now(), finishedAt: clock.now())
-            addReceipt(r, t)
-            await audit(c, verdict: nil, context: nil, receipt: r)
-            await abortTurn(.stale)
-            return
+            // The same drop twice in a row (no input between): the pixels near the target keep
+            // changing (a caret, a spinner). If the element under it is the one under it last
+            // time, it runs; if not, asking a third time would not help: the run pauses. (Without
+            // element identities, as in tests, each drop re-plans as before.)
+            let target = RefusedTarget(verb: c.command.keyword, point: point)
+            let here = await untilStopped { [targets = dependencies.targets] in await targets?.identity(at: point) } ?? nil
+            if t.abort != nil || stopRequested { return }
+            let repeated = dependencies.targets != nil && lastStaleDrop.map { $0.target.matches(target, radius: settings.staleRadiusPoints) } == true
+            let then = lastStaleDrop?.element
+            lastStaleDrop = repeated ? nil : (target, here)
+            let sameElement = if let then, let here, then.element != nil, !here.isOwnProcess {
+                here.element == then.element && here.window == then.window && here.pid == then.pid
+            } else { false }
+            if !(repeated && sameElement) {
+                let r = Receipt(seq: c.seq, outcome: .skippedStale, startedAt: clock.now(), finishedAt: clock.now())
+                addReceipt(r, t)
+                await audit(c, verdict: nil, context: nil, receipt: r)
+                t.staleSeq = c.seq
+                if repeated {
+                    targetPause = Self.targetChangedMessage(.pointer)
+                    await abortTurn(.cannotProceed)
+                } else {
+                    await abortTurn(.stale)
+                }
+                return
+            }
         }
 
         // Safety.
@@ -1526,8 +1564,7 @@ public actor AgentLoop {
         var clicked: TargetIdentity?
         if Self.isTyping(c.command), !c.textAlreadyStreamed {
             guard let s = Self.keyboardSteps(c.command) else {
-                await refuseUnseen(c, reason: "not run: the text has a control character that Second Hand does not type",
-                                   why: "a command had a control character", verdict: verdict, context: context, turn: t)
+                await refuseUnseen(c, .controlCharacter, verdict: verdict, context: context, turn: t)
                 return
             }
             steps = s
@@ -1541,7 +1578,7 @@ public actor AgentLoop {
         if t.abort != nil || stopRequested { return } // stopped or interrupted while drawing
         if steps != nil, await !focusIsExpected(t) {
             if stopRequested || t.abort != nil { return }
-            await refuseUnseen(c, reason: Self.focusMoved, why: Self.lookedAgain, verdict: verdict, context: context, turn: t)
+            await refuseUnseen(c, t.keyboardEndedBy ?? .noFocus, verdict: verdict, context: context, turn: t)
             return
         }
         t.frameBeforeLastInput = dependencies.frames.latest()?.id ?? frameID
@@ -1555,10 +1592,10 @@ public actor AgentLoop {
             } else if receipt.outcome == .ok, at != nil, let p = points.first {
                 t.expectedFocus = .afterClick(target: clicked, point: p, at: receipt.finishedAt)
             } else {
-                t.expectedFocus = .none
+                endKeyboard(t, by: c.command)
             }
         case .drag:
-            t.expectedFocus = .none
+            endKeyboard(t, by: c.command)
         default:
             break
         }
@@ -1575,6 +1612,7 @@ public actor AgentLoop {
             if let last = lastChangedRefusal, last.matches(RefusedTarget(verb: c.command.keyword, point: points.first), radius: settings.staleRadiusPoints) {
                 lastChangedRefusal = nil // what was refused went through in the end
             }
+            lastStaleDrop = nil // input ran: a later drop is not a repeat
             if var r = t.promptRecord {
                 // From here the agent's own input changes the screen and the focus by design.
                 if r.pixelsUntil == nil { r.pixelsUntil = t.frameBeforeLastInput }
@@ -1650,9 +1688,44 @@ public actor AgentLoop {
         }
     }
 
-    /// The receipt of a keyboard command that would go somewhere other than the expected focus.
+    /// Hands' reason when the focus moved while it posted (`InputExecutor.focusMovedReason`),
+    /// and the person's words for every keyboard command held back by the focus rules
+    /// (`isHeldBackForFocus`). The model is told `HeldBack`'s words instead.
     public static let focusMoved = "Focus moved, so I looked again."
+    /// The earlier model wording of the rest of such a turn ("not run: dropped because ..."),
+    /// still read by the app if a receipt carries it.
     static let lookedAgain = "the focus moved, so I looked again"
+
+    /// True for the receipt reason of a key or typing command held back by the focus rules
+    /// (the keyboard part of the turn ended, or the focus is not where the model saw it), and
+    /// of the commands held back after it: the person is told `focusMoved`.
+    public static func isHeldBackForFocus(_ reason: String) -> Bool {
+        let rest: Substring
+        if reason.hasPrefix(Receipt.notRunPrefix) { rest = reason.dropFirst(Receipt.notRunPrefix.count) }
+        else if reason.hasPrefix("not run in full: ") { rest = reason.dropFirst("not run in full: ".count) }
+        else { return false }
+        let why = rest.prefix { $0 != ";" }
+        if why.hasSuffix(" ended this turn") { return true }
+        return [HeldBack.focusMoved, .focusNotAtClick, .noFocus, .focusMovedWhileTyping].contains { $0.why == why }
+    }
+
+    /// Keys and typing wait for a new frame after `command` (rules C to E).
+    private func endKeyboard(_ t: TurnState, by command: Command) {
+        t.expectedFocus = .none
+        t.keyboardEndedBy = .endedBy(Self.describe(command))
+    }
+
+    /// A command as the model wrote it, for "... ended this turn": `key escape`, `open-app`,
+    /// `the Return in your text`.
+    static func describe(_ command: Command) -> String {
+        switch command {
+        case .type(let s), .typeDelta(let s):
+            if s.contains(where: TypedText.isReturn) { return "the Return in your text" }
+            return s.contains("\t") ? "the Tab in your text" : "your text"
+        case .openApp: return "open-app"
+        default: return command.line
+        }
+    }
 
     /// True if the command presses Return: a chord with Return, or a Return in typed text.
     static func hasReturn(_ command: Command) -> Bool {
@@ -1732,11 +1805,14 @@ public actor AgentLoop {
             return false
         case .reading(let expected):
             guard let targets = dependencies.targets else { return true }
-            return expected.isSameFocus(as: await focusOutsideUs(targets))
+            if expected.isSameFocus(as: await focusOutsideUs(targets)) { return true }
+            t.keyboardEndedBy = .focusMoved
+            return false
         case .afterClick(let target, let point, let at):
             guard let targets = dependencies.targets else { return true }
             t.expectedFocus = await focusAfterClick(target, point: point, since: at, targets)
             if case .reading = t.expectedFocus { return true } // just read: that is where it is
+            t.keyboardEndedBy = .focusNotAtClick
             return false
         }
     }
@@ -1775,8 +1851,10 @@ public actor AgentLoop {
         var finished = start
         for (i, step) in steps.enumerated() {
             if i > 0, await !focusIsExpected(t) || stopRequested || t.abort != nil {
-                if t.abort == nil, !stopRequested { await abortTurn(.unseen(Self.lookedAgain)) }
-                return Receipt(seq: c.seq, outcome: .failed(reason: Self.focusMoved), startedAt: start, finishedAt: clock.now())
+                // The steps before this one were posted: the command ran in part.
+                let h = t.keyboardEndedBy ?? .focusMoved
+                if t.abort == nil, !stopRequested { await abortTurn(.unseen(h)) }
+                return Receipt(seq: c.seq, outcome: h.partly, startedAt: start, finishedAt: clock.now())
             }
             // Hands compares again after its own lookup and before each chunk it posts, so at most
             // one chunk can go out after the focus moved.
@@ -1786,21 +1864,27 @@ public actor AgentLoop {
             let r = await execute(ParsedCommand(seq: c.seq, frame: c.frame, sourceLine: c.sourceLine, command: step.command), mapper: mapper)
             finished = r.finishedAt
             guard r.outcome == .ok else {
-                if step.kind != .inPlace { t.expectedFocus = .none } // it may have been posted
+                if step.kind != .inPlace { endKeyboard(t, by: step.command) } // it may have been posted
                 if r.outcome == .failed(reason: Self.focusMoved) {
+                    // Hands saw the focus move: a key was not posted; typing may have been in part.
+                    let typing = Self.isTyping(step.command) && step.command.keyword == "type"
+                    let h: HeldBack = typing ? .focusMovedWhileTyping : .focusMoved
                     t.expectedFocus = .none
-                    if t.abort == nil, !stopRequested { await abortTurn(.unseen(Self.lookedAgain)) }
+                    t.keyboardEndedBy = h
+                    if t.abort == nil, !stopRequested { await abortTurn(.unseen(h)) }
+                    let outcome = typing || i > 0 ? h.partly : h.receipt
+                    return Receipt(seq: c.seq, outcome: outcome, startedAt: start, finishedAt: r.finishedAt)
                 }
                 return Receipt(seq: c.seq, outcome: r.outcome, startedAt: start, finishedAt: r.finishedAt)
             }
-            await afterKeyboard(step.kind, turn: t)
+            await afterKeyboard(step, turn: t)
         }
         return Receipt(seq: c.seq, outcome: .ok, startedAt: start, finishedAt: finished)
     }
 
     /// Rules D and E: what a posted keyboard step does to the expected focus.
-    private func afterKeyboard(_ kind: KeyClass, turn t: TurnState) async {
-        switch kind {
+    private func afterKeyboard(_ step: KeyboardStep, turn t: TurnState) async {
+        switch step.kind {
         case .inPlace:
             return
         case .inPlaceInText:
@@ -1808,19 +1892,19 @@ public actor AgentLoop {
             switch t.expectedFocus {
             case .reading(let e) where e.takesText == true: return
             case .unchecked: return
-            default: t.expectedFocus = .none
+            default: endKeyboard(t, by: step.command)
             }
         case .tab:
             guard case .reading(let before) = t.expectedFocus, let targets = dependencies.targets else {
                 if case .unchecked = t.expectedFocus { return }
-                t.expectedFocus = .none
+                endKeyboard(t, by: step.command)
                 return
             }
             let now = await settledFocus(targets)
             if let now, now.isUsableFocus, now.pid == before.pid, now.window == before.window {
                 t.expectedFocus = .reading(now)
             } else {
-                t.expectedFocus = .none
+                endKeyboard(t, by: step.command)
             }
         case .returnKey:
             // Return commits, except as a line break in a known document editor's text area that
@@ -1834,9 +1918,9 @@ public actor AgentLoop {
                     return
                 }
             }
-            t.expectedFocus = .none
+            endKeyboard(t, by: step.command)
         case .other:
-            t.expectedFocus = .none
+            endKeyboard(t, by: step.command)
         }
     }
 
@@ -1869,9 +1953,9 @@ public actor AgentLoop {
 
     /// A keyboard command that would go somewhere the model has not seen: it does not run,
     /// the rest of the turn is dropped, and the next turn starts from a settled frame.
-    private func refuseUnseen(_ c: ParsedCommand, reason: String, why: String, verdict: SafetyVerdict?, context: ActionContext, turn t: TurnState) async {
-        await refuse(c, .failed(reason: reason), verdict: verdict, context: context, turn: t)
-        await abortTurn(.unseen(why))
+    private func refuseUnseen(_ c: ParsedCommand, _ h: HeldBack, verdict: SafetyVerdict?, context: ActionContext, turn t: TurnState) async {
+        await refuse(c, h.receipt, verdict: verdict, context: context, turn: t)
+        await abortTurn(.unseen(h))
     }
 
     /// Input after which keyboard focus is where the agent put it: a click, a drag, keys.
@@ -2031,7 +2115,8 @@ public actor AgentLoop {
     }
 
     /// `open-app "Name"`: starts the named app, or brings it to the front, and waits (up to
-    /// `openAppWaitMs`) until it is frontmost with a window on screen. No pointer, no keyboard,
+    /// `openAppWaitMs`) until it is frontmost with a window on screen; if the workspace has not
+    /// brought it forward after `openAppActivateMs`, `AppLauncher.activate` does. No pointer, no keyboard,
     /// and no stale check (nothing on the screen is its target). It is a command like any
     /// other for the person's input: in the window after an answer it waits out the hold and
     /// begins in one locked step (an action re-plans); otherwise Hands watches from before it
@@ -2040,7 +2125,7 @@ public actor AgentLoop {
     /// where the focus went.
     private func runOpenApp(_ c: ParsedCommand, parsedAt: MonotonicInstant, turn t: TurnState) async {
         guard case .openApp(let name) = c.command else { return }
-        t.expectedFocus = .none
+        endKeyboard(t, by: c.command)
         let start = clock.now()
         func finish(_ outcome: ReceiptOutcome, verdict: SafetyVerdict? = nil, context: ActionContext? = nil, note: String? = nil) async {
             let r = Receipt(seq: c.seq, outcome: outcome, startedAt: start, finishedAt: clock.now(), frameAfter: dependencies.frames.latest()?.id)
@@ -2142,6 +2227,9 @@ public actor AgentLoop {
             return
         }
         let deadline = start.nanoseconds &+ UInt64(max(0, settings.openAppWaitMs)) * 1_000_000
+        // The workspace's request to come forward may not be honoured (an app behind another
+        // one): then bring it forward another way, until that is done once.
+        var activateAt: UInt64? = clock.now().nanoseconds &+ UInt64(max(0, settings.openAppActivateMs)) * 1_000_000
         while true {
             if stopRequested { return }
             if t.abort != nil {
@@ -2157,6 +2245,10 @@ public actor AgentLoop {
             if clock.now().nanoseconds >= deadline {
                 await finish(.failed(reason: Self.didNotComeToFront(app.name)), verdict: verdict, context: context)
                 return
+            }
+            if let at = activateAt, clock.now().nanoseconds >= at {
+                activateAt = await launcher.activate(app) ? nil : at &+ UInt64(max(50, settings.openAppActivateMs)) * 1_000_000
+                continue
             }
             await pause(ms: 50)
         }
@@ -2989,8 +3081,9 @@ private final class TurnState {
         /// Check A refused the same command twice in a row: the run pauses (`targetPause`).
         case cannotProceed
         /// Keys or typing would go somewhere the model has not seen (another app or window, or
-        /// after Return): the rest of the turn is dropped and the next one looks first.
-        case unseen(String)
+        /// after Return), or a command was written for a frame it was never sent: the rest of
+        /// the turn is held back and the next one looks first.
+        case unseen(HeldBack)
 
         var isUnseen: Bool { if case .unseen = self { true } else { false } }
     }
@@ -3020,6 +3113,11 @@ private final class TurnState {
     var promptRecord: PromptRecord?
     /// Where this turn's keys and typing may go: one expected focus ("see before you type").
     var expectedFocus = ExpectedFocus.unchecked
+    /// What set the expected focus to `.none` (open-app, Return, ...); nil: nothing usable
+    /// had focus when the turn began.
+    var keyboardEndedBy: HeldBack?
+    /// The command the stale check dropped (the rest of the turn is held back after it).
+    var staleSeq: Int?
     /// Set by the reader once the model's `turnFinished` arrived (no interrupt needed then).
     let modelFinished = Flag()
 

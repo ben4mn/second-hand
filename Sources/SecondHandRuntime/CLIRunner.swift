@@ -241,7 +241,7 @@ public struct CLIRunner: Sendable {
         case .started(let t): return "task: \(t)"
         case .turnStarted(let n): return "turn \(n)"
         case .command(let c): return c.sourceLine.isEmpty ? nil : "  > \(c.sourceLine)" // streamed type fragments have no line
-        case .receipt(let r): return r.outcome == .ok ? nil : "  < \(r.description)"
+        case .receipt(let r): return r.outcome == .ok ? nil : "  < \(r.modelText)"
         case .stepDone(let s): return "  \(s)"
         case .say(let s): return "say: \(s)"
         case .plan(let p): return "plan: \(p)"

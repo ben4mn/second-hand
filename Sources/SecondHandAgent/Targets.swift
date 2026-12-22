@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import SecondHandCore
+import SecondHandProtocol
 
 // Where input would go, by identity, for the last-moment check of a command that waited
 // for the user (docs/agent-loop.md, "Answers and the user's input").
@@ -187,6 +188,65 @@ struct KeyboardStep: Sendable {
     var kind: KeyClass
 }
 
+/// Why a command was held back: not run, and not a failure. In words for the model: its
+/// receipt (`not run: ...`, `Receipt.isHeldBack`) and the next turn's line.
+struct HeldBack: Hashable, Sendable {
+    /// "open-app ended this turn": the receipt's cause, and the next turn's "... because <why>".
+    var why: String
+    /// What the model sees now and what to do, as the end of the receipt.
+    var then: String
+
+    var receipt: ReceiptOutcome { .failed(reason: "\(Receipt.notRunPrefix)\(why); \(then)") }
+
+    /// A command after which keys and typing wait for a new frame (open-app, Return, Escape,
+    /// Tab, a shortcut).
+    static func endedBy(_ what: String) -> HeldBack {
+        HeldBack(why: "\(what) ended this turn", then: "you now see the screen after it. Send this again if it still applies.")
+    }
+    static let focusMoved = HeldBack(why: "the keyboard focus moved", then: "you now see where it is. Send this again if it still applies.")
+    static let focusNotAtClick = HeldBack(why: "the keyboard focus did not go where you clicked",
+                                          then: "you now see the screen after the click. Send this again if it still applies.")
+    static let noFocus = HeldBack(why: "nothing that takes typing had keyboard focus", then: "click the field first, then type, in the same turn.")
+    static let controlCharacter = HeldBack(why: "the text has a control character that Second Hand does not type",
+                                           then: "send the text without it.")
+    static func unseenFrame(_ id: FrameID) -> HeldBack {
+        HeldBack(why: "frame \(id.rawValue) was never sent to you",
+                 then: "frames come only with a new turn, and you now see the newest one. Send this again if it still applies.")
+    }
+    static func afterStale(_ seq: Int) -> HeldBack {
+        HeldBack(why: "#\(seq) was stale, so the rest of the turn did not run", then: "you now see the newest screen. Send this again if it still applies.")
+    }
+
+    /// Hands saw the focus move between two pieces of a `type`: some of the text may be typed.
+    static let focusMovedWhileTyping = HeldBack(why: "the keyboard focus moved while typing",
+                                                then: "you now see where it is. Check what was typed, then send the rest again if it still applies.")
+
+    /// The receipt of a keyboard command that ran in part (its steps before the cause).
+    var partly: ReceiptOutcome {
+        .failed(reason: "not run in full: \(why); \(then.replacingOccurrences(of: "Send this again", with: "Send the rest again"))")
+    }
+
+    /// The next turn's line: which commands ran, and that the held-back ones may be sent again.
+    static func note(_ receipts: [Receipt], _ h: HeldBack) -> String? {
+        let partly = receipts.filter { if case .failed(let r) = $0.outcome { r.hasPrefix("not run in full") } else { false } }.map(\.seq)
+        let held = receipts.filter { $0.isHeldBack && !partly.contains($0.seq) }.map(\.seq)
+        guard !held.isEmpty || !partly.isEmpty else { return nil }
+        let ran = receipts.filter { !$0.isHeldBack && $0.outcome != .skippedStale }.map(\.seq)
+        var did: [String] = []
+        if !ran.isEmpty { did.append("\(list(ran)) ran") }
+        if !partly.isEmpty { did.append("\(list(partly)) ran in part") }
+        let notRun = (partly.isEmpty ? [] : ["the rest of \(list(partly))"]) + (held.isEmpty ? [] : [list(held)])
+        let one = held.count + partly.count == 1
+        return "\(did.isEmpty ? "Nothing ran" : did.joined(separator: " and ")); \(notRun.joined(separator: " and ")) \(one ? "was" : "were") "
+            + "not run because \(h.why). Send \(one ? "it" : "them") again if \(one ? "it still applies" : "they still apply")."
+    }
+
+    private static func list(_ seqs: [Int]) -> String {
+        let s = seqs.map { "#\($0)" }
+        return s.count < 2 ? s.joined() : s.dropLast().joined(separator: ", ") + " and " + s[s.count - 1]
+    }
+}
+
 /// The target of a command check A refused, to notice the same refusal twice in a row.
 struct RefusedTarget: Sendable {
     var verb: String
@@ -245,6 +305,15 @@ public protocol AppLauncher: Sendable {
     func apps(named name: String) async -> [LaunchableApp]
     /// Starts the app, or brings it to the front if it runs. False if that failed at once.
     func open(_ app: LaunchableApp) async -> Bool
-    /// True while the app is the frontmost one and has a window on screen.
+    /// True while the app is the frontmost one and has a window on screen, read live (not
+    /// from a cache that refreshes only when the main run loop turns).
     func isInFront(_ app: LaunchableApp) async -> Bool
+    /// Brings a running app to the front another way, for when the request `open` made was
+    /// not honoured (the live app: the Accessibility frontmost attribute). False if it does not
+    /// run (yet) or that was refused.
+    func activate(_ app: LaunchableApp) async -> Bool
+}
+
+extension AppLauncher {
+    public func activate(_ app: LaunchableApp) async -> Bool { false }
 }

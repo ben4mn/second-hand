@@ -1111,6 +1111,11 @@ private let document = focus("TextEdit", pid: 41, bundle: "com.apple.TextEdit", 
 
 private func newFrame(_ rig: WindowRig) { rig.frames.push(FakeFrameSource.makeFrame(rig.frames.latest()!.id.rawValue + 1, changeScore: 0.4)) }
 
+/// The receipt of a command held back after `what` (L2: not a failure; the model sends it again).
+private func heldBack(after what: String) -> ReceiptOutcome {
+    .failed(reason: "not run: \(what) ended this turn; you now see the screen after it. Send this again if it still applies.")
+}
+
 private func looksFirst(_ s: inout AgentSettings) {
     s.turnSettleTimeoutMs = 1500 // as by default: the screen settles before the next turn's frame
     s.maxTurns = 12
@@ -1156,7 +1161,7 @@ func theSpotlightRunTypesNothingIntoTheChatApp(panelMs: Int) async throws {
     let sent = await wired.actor.sent
     #expect(sent.first?.focus == "Claude, text area \"Prompt\"", "the model is shown the keyboard focus")
     #expect(sent.first.map { _ in true } == true)
-    #expect(sent.dropFirst().first?.receipts.contains { $0.seq == 3 && $0.outcome == .failed(reason: "Focus moved, so I looked again.") } == true,
+    #expect(sent.dropFirst().first?.receipts.contains { $0.seq == 3 && $0.outcome == heldBack(after: "key cmd+space") } == true,
             "type after cmd+space waited for a new frame")
     print("[see before you type] Spotlight flow, panel after \(panelMs) ms: \(sent.count) actor turns")
 }
@@ -1173,7 +1178,9 @@ func anUnknownFocusRefusesTyping() async throws {
     let sent = await rig.actor.sent
     try #require(sent.count == 2)
     #expect(sent[0].focus == "unknown")
-    #expect(sent[1].receipts.contains { $0.seq == 1 && $0.outcome == .failed(reason: "Focus moved, so I looked again.") })
+    #expect(sent[1].receipts.contains {
+        $0.seq == 1 && $0.outcome == .failed(reason: "not run: nothing that takes typing had keyboard focus; click the field first, then type, in the same turn.")
+    })
 }
 
 /// p3: an app without element data is known by its window from the window list: typing goes
@@ -1246,7 +1253,9 @@ func keypadEnterInTypedTextIsAReturn() async throws {
     #expect(desktop.returns == ["Forms"], "U+0003 was posted as Return")
     let sent = await rig.actor.sent
     try #require(sent.count == 3)
-    #expect(sent[2].receipts.contains { $0.seq == 1 && $0.outcome == .failed(reason: "not run: the text has a control character that Second Hand does not type") })
+    #expect(sent[2].receipts.contains {
+        $0.seq == 1 && $0.outcome == .failed(reason: "not run: the text has a control character that Second Hand does not type; send the text without it.")
+    })
 }
 
 /// p8: three lines into a document's text area, in one turn: Return there is a line break
@@ -1520,8 +1529,10 @@ func aShortcutThatOpensAWindowEndsTheKeyboardPart() async throws {
     #expect(desktop.typed == [.init(app: "TextEdit, Untitled 2", text: "Groceries")], "typed once, into the new window, never into the old one")
     let sent = await rig.actor.sent
     try #require(sent.count == 3)
-    #expect(sent[1].receipts.contains { $0.seq == 2 && $0.outcome == .failed(reason: "Focus moved, so I looked again.") }, "after cmd+n")
-    #expect(sent[2].receipts.contains { $0.seq == 1 && $0.outcome == .failed(reason: "Focus moved, so I looked again.") }, "the window took focus")
+    #expect(sent[1].receipts.contains { $0.seq == 2 && $0.outcome == heldBack(after: "key cmd+n") }, "after cmd+n")
+    #expect(sent[2].receipts.contains {
+        $0.seq == 1 && $0.outcome == .failed(reason: "not run: the keyboard focus moved; you now see where it is. Send this again if it still applies.")
+    }, "the window took focus")
 }
 
 // MARK: - open-app
@@ -1536,6 +1547,8 @@ private final class FakeWorkspace: AppLauncher, @unchecked Sendable {
     private var opens: [String] = []
     private var paths: [String] = []
     private var delays: [String: Int?] = [:]
+    private var activateDelays: [String: Int] = [:]
+    private var activations: [String] = []
     /// Called when an app comes to the front (a test moves the keyboard focus there).
     var cameToFront: (@Sendable (LaunchableApp) -> Void)?
 
@@ -1546,8 +1559,27 @@ private final class FakeWorkspace: AppLauncher, @unchecked Sendable {
     }
 
     func comesToFront(_ bundleID: String, afterMs ms: Int?) { lock.withLock { delays[bundleID] = ms } }
+    /// The Accessibility fallback brings the app forward `ms` after `activate` (unset: never).
+    func comesToFrontOnActivate(_ bundleID: String, afterMs ms: Int) { lock.withLock { activateDelays[bundleID] = ms } }
     var opened: [String] { lock.withLock { opens } }
     var openedPaths: [String] { lock.withLock { paths } }
+    var activated: [String] { lock.withLock { activations } }
+
+    func activate(_ app: LaunchableApp) async -> Bool {
+        guard let id = app.bundleID else { return false }
+        let delay: Int? = lock.withLock {
+            activations.append(id)
+            return activateDelays[id]
+        }
+        if let delay {
+            Task { [self] in
+                try? await clock.sleep(ms: delay)
+                lock.withLock { frontID = id }
+                cameToFront?(app)
+            }
+        }
+        return true
+    }
 
     func apps(named name: String) async -> [LaunchableApp] {
         lock.withLock {
@@ -1599,10 +1631,44 @@ func openAnAppThenTypeTakesTwoTurns() async throws {
     let sent = await rig.actor.sent
     try #require(sent.count == 2, "two actor turns")
     #expect(sent[1].receipts.first { $0.seq == 1 }?.outcome == .ok)
-    #expect(sent[1].receipts.contains { $0.seq == 2 && $0.outcome == .failed(reason: "Focus moved, so I looked again.") }, "the type after open-app waited")
+    #expect(sent[1].receipts.contains { $0.seq == 2 && $0.outcome == heldBack(after: "open-app") }, "the type after open-app waited")
     #expect(notes(sent[1]).contains("Opened Calculator."))
     #expect(sent[1].focus == "Calculator, group")
     print("[see before you type] open an app, then type: \(sent.count) actor turns")
+}
+
+/// L2: the live exchange (open-app, then the text, then Return) with a model that re-sends
+/// exactly the commands whose receipts say they were held back, and says done once nothing
+/// was. The model is told plainly what ran and what to send again, never that it failed.
+@Test(.timeLimit(.minutes(1)))
+func aModelThatResendsWhatWasHeldBackNeedsTwoWorkingTurns() async throws {
+    let clock = VirtualClock()
+    let desktop = Desktop(clock: clock, focus: chatPrompt)
+    let workspace = FakeWorkspace(clock: clock, installed: [calculatorApp], front: "com.anthropic.claudefordesktop")
+    workspace.cameToFront = { _ in desktop.setFocus(calculator) }
+    let plan = ["open-app \"Calculator\"", "type \"17*23\"", "key return"]
+    let lastTurn = Mutex<[String]>([]) // the lines of the last turn; seq n is line n
+    let model = Responder { input, _ in
+        let resend = lastTurn.withLock { lines in input.receipts.filter(\.isHeldBack).compactMap { lines.indices.contains($0.seq - 1) ? lines[$0.seq - 1] : nil } }
+        let lines = input.receipts.isEmpty ? plan : resend.isEmpty ? ["done \"Calculator shows 391.\""] : resend
+        lastTurn.withLock { $0 = lines }
+        return VM.turn(lines)
+    }
+    let rig = WindowRig(turns: [], clock: clock, policy: AllowAllPolicy(), targets: desktop, respond: model, launcher: workspace, configure: looksFirst)
+    desktop.watch(rig.sink)
+    let outcome = await rig.loop.run(task: "Open Calculator and work out 17 times 23.")
+    #expect(outcome == .done(summary: "Calculator shows 391.", verified: nil), "done after it saw the result: not checked")
+    #expect(desktop.typed == [.init(app: "Calculator", text: "17*23")] && desktop.returns == ["Calculator"], "typed once, into Calculator")
+    let sent = await rig.actor.sent
+    try #require(sent.count == 3, "open-app; the text and Return again; done")
+    #expect(sent[1].receipts.map(\.modelText) == [
+        "#1 ok",
+        "#2 not run: open-app ended this turn; you now see the screen after it. Send this again if it still applies.",
+        "#3 not run: open-app ended this turn; you now see the screen after it. Send this again if it still applies.",
+    ])
+    #expect(notes(sent[1]) == ["Opened Calculator.", "#1 ran; #2 and #3 were not run because open-app ended this turn. Send them again if they still apply."])
+    #expect(sent[2].receipts.map(\.modelText) == ["#1 ok", "#2 ok"], "re-sent, and both ran")
+    print("[held back] open-app, then the text, then Return, re-sent as told: \(sent.count) actor turns (the last only says done)")
 }
 
 @Test(.timeLimit(.minutes(1)))
@@ -1620,6 +1686,55 @@ func openAppBringsARunningAppToTheFront() async throws {
     #expect(notes(sent[1]).contains("Opened Calculator."))
 }
 
+/// L1: a running app behind another one, and the workspace does not bring it forward (seen
+/// live): after `openAppActivateMs` the Accessibility fallback does, once.
+@Test(.timeLimit(.minutes(1)))
+func openAppFallsBackToAccessibilityWhenTheWorkspaceDoesNotActivate() async throws {
+    var running = calculatorApp
+    running.isRunning = true
+    let clock = VirtualClock()
+    let workspace = FakeWorkspace(clock: clock, installed: [running], front: "com.apple.TextEdit")
+    workspace.comesToFront("com.apple.calculator", afterMs: nil)
+    workspace.comesToFrontOnActivate("com.apple.calculator", afterMs: 30)
+    let rig = WindowRig(turns: [VM.turn(["open-app \"Calculator\""]), VM.turn(["done \"ok\""])], clock: clock, policy: AllowAllPolicy(), launcher: workspace)
+    #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
+    #expect(workspace.opened == ["com.apple.calculator"], "the workspace is asked first")
+    #expect(workspace.activated == ["com.apple.calculator"], "then Accessibility, once")
+    let r = try #require(await rig.actor.sent[1].receipts.first)
+    let waited = r.finishedAt.seconds(since: r.startedAt) * 1000
+    #expect(r.outcome == .ok && waited >= 500 && waited < 700, "ok soon after the fallback, waited \(waited) ms")
+    #expect(notes(await rig.actor.sent[1]).contains("Opened Calculator."))
+}
+
+/// L1: neither the workspace nor Accessibility brings it forward: one fallback, then the limit.
+@Test(.timeLimit(.minutes(1)))
+func openAppThatNeverComesForwardFailsAtTheLimit() async throws {
+    var running = calculatorApp
+    running.isRunning = true
+    let clock = VirtualClock()
+    let workspace = FakeWorkspace(clock: clock, installed: [running], front: "com.apple.TextEdit")
+    workspace.comesToFront("com.apple.calculator", afterMs: nil)
+    let rig = WindowRig(turns: [VM.turn(["open-app \"Calculator\""]), VM.turn(["done \"ok\""])], clock: clock, policy: AllowAllPolicy(), launcher: workspace)
+    #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
+    #expect(workspace.activated == ["com.apple.calculator"], "asked once, not every poll")
+    let r = try #require(await rig.actor.sent[1].receipts.first)
+    #expect(r.outcome == .failed(reason: "Calculator did not come to the front."))
+    #expect(r.finishedAt.seconds(since: r.startedAt) * 1000 >= 5000)
+}
+
+/// L1: not running, and slow to start: the fallback waits until it runs (it reports false
+/// until then), and the workspace's own activation still wins.
+@Test(.timeLimit(.minutes(1)))
+func openAppOnAnAppThatDoesNotRunUsesTheWorkspace() async throws {
+    let clock = VirtualClock()
+    let workspace = FakeWorkspace(clock: clock, installed: [calculatorApp], front: "com.apple.TextEdit")
+    workspace.comesToFront("com.apple.calculator", afterMs: 300)
+    let rig = WindowRig(turns: [VM.turn(["open-app \"Calculator\""]), VM.turn(["done \"ok\""])], clock: clock, policy: AllowAllPolicy(), launcher: workspace)
+    #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
+    #expect(workspace.activated.isEmpty, "in front before the fallback was due")
+    #expect(await rig.actor.sent[1].receipts.first?.outcome == .ok)
+}
+
 /// Already in front: nothing to open or wait for. The keyboard part of the turn still ends.
 @Test(.timeLimit(.minutes(1)))
 func openAppOnTheAppInFrontDoesNotWait() async throws {
@@ -1630,7 +1745,7 @@ func openAppOnTheAppInFrontDoesNotWait() async throws {
                         policy: AllowAllPolicy(), targets: desktop, launcher: workspace)
     desktop.watch(rig.sink)
     #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
-    #expect(workspace.opened.isEmpty, "nothing to open")
+    #expect(workspace.opened.isEmpty && workspace.activated.isEmpty, "nothing to open or activate")
     #expect(desktop.typed.isEmpty, "success or not, typing waits for the next frame")
     let sent = await rig.actor.sent
     try #require(sent.count == 2)
@@ -1741,6 +1856,77 @@ func openAppRunsInClassicMode() async throws {
 }
 
 
+/// L2 and the app: every keyboard command the focus rules hold back still reads "Focus moved,
+/// so I looked again." for the person; an unseen frame or a stale drop does not.
+@Test func thePersonStillSeesFocusMovedForHeldBackKeys() {
+    let t = MonotonicInstant(nanoseconds: 1)
+    let focusReasons = [
+        "not run: open-app ended this turn; you now see the screen after it. Send this again if it still applies.",
+        "not run: key escape ended this turn; you now see the screen after it. Send this again if it still applies.",
+        "not run in full: the Return in your text ended this turn; you now see the screen after it. Send the rest again if it still applies.",
+        "not run: the keyboard focus moved; you now see where it is. Send this again if it still applies.",
+        "not run: the keyboard focus did not go where you clicked; you now see the screen after the click. Send this again if it still applies.",
+        "not run: nothing that takes typing had keyboard focus; click the field first, then type, in the same turn.",
+        "not run in full: the keyboard focus moved while typing; you now see where it is. Check what was typed, then send the rest again if it still applies.",
+    ]
+    for reason in focusReasons {
+        #expect(LookAgainReason(Receipt(seq: 1, outcome: .failed(reason: reason), startedAt: t, finishedAt: t)) == .focusMoved, "\(reason)")
+    }
+    for reason in ["not run: frame 2 was never sent to you; frames come only with a new turn, and you now see the newest one. Send this again if it still applies.",
+                   "not run: #3 was stale, so the rest of the turn did not run; you now see the newest screen. Send this again if it still applies.",
+                   "Calculator did not come to the front."] {
+        #expect(LookAgainReason(Receipt(seq: 1, outcome: .failed(reason: reason), startedAt: t, finishedAt: t)) == nil, "\(reason)")
+    }
+    #expect(LookAgainReason.focusMoved.line == AgentLoop.focusMoved)
+}
+
+// MARK: - L3: a target whose pixels keep changing
+
+/// A spinner (or a blinking caret) right next to the target keeps the pixels near it changing:
+/// the first click is stale. The model looks again and sends the same click; the element under
+/// it is still the same one, so the second time it runs: no third round.
+@Test(.timeLimit(.minutes(1)))
+func aClickNextToAnAnimationRunsTheSecondTimeOnTheSameElement() async throws {
+    let targets = FakeTargets { p in p == nil ? element("doc") : element("button") }
+    let rig = WindowRig(turns: [VM.turn(["click 100,100", "type \"x\""]), VM.turn(["click 100,100"]), VM.turn(["done \"ok\""])], clock: VirtualClock(),
+                        policy: AllowAllPolicy(), targets: targets)
+    rig.frames.setChangeRule { _, near, _, _ in near != nil } // always changing near any point
+    #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
+    #expect(rig.agentClicks.count == 1, "the second click ran")
+    let sent = await rig.actor.sent
+    try #require(sent.count == 3)
+    #expect(sent[1].receipts.map(\.modelText) == ["#1 stale"], "the model was stopped there")
+    #expect(sent[2].receipts.map(\.outcome) == [.ok])
+}
+
+/// The same, but the element under the point is another one the second time: asking the model
+/// a third time would not help, so the run pauses with words for the person.
+@Test(.timeLimit(.minutes(1)))
+func aClickWhoseTargetKeepsChangingPausesTheSecondTime() async throws {
+    let lookups = Mutex(0)
+    let targets = FakeTargets { p in
+        guard p != nil else { return element("doc") }
+        return element(lookups.withLock { $0 += 1; return $0 } == 1 ? "button" : "banner")
+    }
+    let rig = WindowRig(turns: [VM.turn(["click 100,100"]), VM.turn(["click 100,100"]), VM.turn(["done \"ok\""])], clock: VirtualClock(),
+                        policy: AllowAllPolicy(), targets: targets)
+    rig.frames.setChangeRule { _, near, _, _ in near != nil }
+    #expect(await rig.loop.run(task: "x") == .paused(.targetChanged("What the agent was about to act on has changed. Check the screen, then Resume.")))
+    #expect(rig.agentClicks.isEmpty)
+}
+
+/// Stale on two different targets in a row is not a repeat: each re-plans as before.
+@Test(.timeLimit(.minutes(1)))
+func twoStaleClicksOnDifferentTargetsEachReplan() async throws {
+    let targets = FakeTargets { p in p == nil ? element("doc") : element("button") }
+    let rig = WindowRig(turns: [VM.turn(["click 100,100"]), VM.turn(["click 400,400"]), VM.turn(["done \"ok\""])], clock: VirtualClock(),
+                        policy: AllowAllPolicy(), targets: targets)
+    rig.frames.setChangeRule { _, near, _, _ in near != nil }
+    #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
+    #expect(rig.agentClicks.isEmpty, "both stale")
+    #expect(await rig.actor.sent[2].receipts.map(\.outcome) == [.skippedStale])
+}
+
 // MARK: - Review 5: the Return exception, element equality, keys outside text, prompt timing, the read-to-post gap
 
 private let chromeBox = focus("Chrome", pid: 80, bundle: "com.google.Chrome", element: "box", role: "AXTextArea", says: "text area")
@@ -1758,7 +1944,13 @@ func noTypingAfterReturnOutsideADocumentEditor(app: String) async throws {
     #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
     #expect(desktop.typed(in: app) == "hello", "nothing typed after the Return in \(app)")
     #expect(desktop.returns == [app], "one Return, one message at most")
-    #expect(await rig.actor.sent.count == 2)
+    let sent = await rig.actor.sent
+    try #require(sent.count == 2)
+    // L2: the command ran in part, and did not fail; the model was stopped there.
+    #expect(sent[1].receipts.map(\.modelText) == [
+        "#1 not run in full: the Return in your text ended this turn; you now see the screen after it. Send the rest again if it still applies.",
+    ])
+    #expect(notes(sent[1]) == ["#1 ran in part; the rest of #1 was not run because the Return in your text ended this turn. Send it again if it still applies."])
 }
 
 /// Item 2: a rebuilt element passes only with the same parent and window title.

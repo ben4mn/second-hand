@@ -62,7 +62,9 @@ model.events:
         stale   = frames.hasChanged(since: cmd.frame, until: frame before this turn's first input,
                                     near: mapper(anchor), radius: 48pt)
                   (changes the turn's own input caused never make a chained command stale)
-                  ─► receipt .skippedStale, drop the rest of this turn's input commands
+                  ─► receipt .skippedStale, hold back the rest of this turn's input commands;
+                     the same verb at the same target stale again (no input between): runs if
+                     the element under it is the same one, else the run pauses (below)
         context = contextProvider.context(at: mapped anchor)
         verdict = safety.review(cmd, context)     (+ safety role model for risky ones, below)
                   .block ─► receipt .blocked;  .confirm ─► waitingForUser(confirmation)
@@ -302,9 +304,26 @@ after its own context lookup and quiet wait, in its locked start, and right befo
 20-character chunk of typed text (the loop arms the check with the expected reading,
 `InterruptLatch.armFocusGuard`). So at most the chunk in flight can go out after the focus
 moved. With no expected focus no keyboard command runs until the next frame. A refused
-command gets the receipt `failed: Focus moved, so I looked again.`, the rest of the turn is
-dropped (`failed: not run: dropped because the focus moved, so I looked again`), the screen
-settles, and the next turn starts from a fresh frame whose focus line names the new place.
+command is held back, not failed: its receipt reads `not run: <why>; <what to do>` (for the
+model `#3 not run: ...`, never `failed`; `Receipt.isHeldBack`, `HeldBack`), the rest of the
+turn is held back with the same words, the screen settles, and the next turn starts from a
+fresh frame whose focus line names the new place, with one line that says what ran and
+what to send again, for example "#1 ran; #2 and #3 were not run because open-app ended this
+turn. Send them again if they still apply." The causes and their words:
+
+| Cause | Receipt |
+|---|---|
+| `open-app`, or a key or text step of class 3 or 4 | `not run: open-app ended this turn; you now see the screen after it. Send this again if it still applies.` (`key escape`, `key cmd+n`, `the Return in your text`, `the Tab in your text`, a pointer command) |
+| The focus moved on its own | `not run: the keyboard focus moved; you now see where it is. Send this again if it still applies.` |
+| The focus did not arrive where the agent clicked (rule C) | `not run: the keyboard focus did not go where you clicked; you now see the screen after the click. Send this again if it still applies.` |
+| Nothing usable had focus at the turn's frame | `not run: nothing that takes typing had keyboard focus; click the field first, then type, in the same turn.` |
+| A command that ran in part (steps after the cause) | `not run in full: <why>; ... Send the rest again if it still applies.` |
+| Hands saw the focus move between pieces of a `type` | `not run in full: the keyboard focus moved while typing; you now see where it is. Check what was typed, then send the rest again if it still applies.` |
+| Written for a frame the model was never sent | `not run: frame N was never sent to you; frames come only with a new turn, and you now see the newest one. Send this again if it still applies.` |
+| After a stale command, the rest of the turn | `not run: #4 was stale, so the rest of the turn did not run; you now see the newest screen. Send this again if it still applies.` |
+
+Hands' own reason when it sees the focus move (`InputExecutor.focusMovedReason`, "Focus
+moved, so I looked again.") stays as it is; the loop turns it into the words above.
 
 **B. A focus reading** (`TargetIdentity`, from the runtime's Accessibility lookups): the
 app (process id and bundle id), the window, the element (when there is one), the element's
@@ -355,8 +374,8 @@ Second Hand's own UI is never the expected focus (focus there is waited out for 
 **E. Return.** Return, keypad Enter (U+0003 in typed text) and every line terminator in
 `type` (`\n`, `\r`, `\r\n`, U+000B, U+000C, U+0085, U+2028, U+2029) are Return. Other
 control characters in `type` (below U+0020 except Tab, and U+007F) are never typed: the
-command is refused (`failed: not run: the text has a control character that Second Hand does
-not type`) and the turn dropped; with instant typing, the text streamed before the character
+command is held back (`not run: the text has a control character that Second Hand does
+not type; send the text without it.`) and the turn dropped; with instant typing, the text streamed before the character
 may already be typed. After a Return the keyboard part of the turn ends (class 3), with one
 exception: in a known document editor (`DefaultSafetyPolicy.documentEditors`: TextEdit,
 Notes, Stickies, Pages, Microsoft Word, BBEdit, Sublime Text, CotEditor, Obsidian, Bear, iA
@@ -382,6 +401,7 @@ Cost, in actor turns, for a model that looks:
 | Flow | Turns |
 |---|---|
 | Open an app with `open-app`, then type | 2 |
+| `open-app`, the text and Return in one turn, the model re-sending what was held back | 2 (a third only says `done`) |
 | Spotlight, then the app, then type (panel focused 100 ms after cmd+space) | 4 (6 when the panel takes 1.5 s) |
 | Click a field, type, Return | 1 |
 | Click a field, select all, type the replacement | 1 |
@@ -422,8 +442,15 @@ workspace: `AppOpener`).
   watches from before it starts: input before or during the wait is a takeover, the wait
   ends at once, and the run pauses (receipt `interrupted`).
 - **Running it.** The app is opened through the workspace, then the loop waits until it is
-  the frontmost app with a window on screen, up to `openAppWaitMs` (5 s). An app already in
-  front is not opened again and nothing is waited for. Receipts and notes: `ok` with the note
+  the frontmost app with a window on screen, up to `openAppWaitMs` (5 s). "Frontmost" is read
+  live: the Accessibility focused application (the source of the focus readings), and the
+  windows from the window list; never the workspace's cached frontmost app, which refreshes
+  only when the main run loop turns. If the app is not in front `openAppActivateMs` (500 ms)
+  after the workspace was asked (a running app behind another one: the request need not be
+  honoured), the loop asks the launcher to bring it forward another way
+  (`AppLauncher.activate`; live: the app's Accessibility frontmost attribute), again every
+  500 ms until that is done once. An app already in front is not opened again and nothing
+  is waited for. Receipts and notes: `ok` with the note
   "Opened Calculator." (or "Calculator was already in front."; with several matches, "Several
   apps are named X; this one is at <path> (it was running)." is added); `failed: Calculator
   did not come to the front.` at the limit; `failed: Calculator could not be opened.` when the
@@ -541,6 +568,25 @@ recorded. Version 1 reports still decode, with `task` nil. `secondhand run
 (the readiness headline) is recorded directly as `frameToFirstCommand`; it equals
 `captureToEncoded + encode→send + sendToFirstToken + firstTokenToFirstCommand`.
 
+### Stale twice in a row
+
+The stale check compares the frame a command was written for with what came after, near
+the target (`FrameSource.hasChanged`). The frame source keeps a ring of recent frames; the
+live app and the CLI keep 30 s of them at the stream's full rate
+(`LiveConfiguration.defaultCapture`, 1800 frames, a luma thumbnail each). A smaller ring lost
+the frame while the model thought (live: 55 frames a second, so 90 frames lasted 1.6 s), and
+without it the check can only say whether anything changed anywhere on the screen.
+
+A blinking caret alone never counts as a change. Something that really changes next to the
+target (a spinner, a progress bar, a video) makes a command stale every time. So when the
+same command (the same verb within the stale radius) is stale a second time in a row, with
+no input run in between, the loop reads the element under the point: if it is the element
+that was under it the first time (the same element, window and app), the command runs; if
+it is another one, or cannot be read, the run pauses with `PauseReason.targetChanged`
+("What the agent was about to act on has changed. Check the screen, then Resume.") instead
+of asking the model a third time. A stale command on another target is not a repeat, and
+without element identities (tests, the script runner) every drop re-plans as before.
+
 ## Defaults (`AgentSettings`)
 
 `wait-change` timeout 3000 ms, settle quiet period 120 ms, max `wait` 10 s, stale
@@ -558,7 +604,8 @@ waits up to `ownFocusWaitMs` (500 ms) for focus to leave Second Hand's own UI. A
 the next keyboard command waits up to `clickFocusWaitMs` (500 ms) for the focus to arrive;
 after Tab, and after Return in a document, the loop reads the focus again within
 `keyFocusWaitMs` (150 ms). `open-app` waits up to `openAppWaitMs` (5 s) for the app to be in
-front with a window. An answer by pointer, keyboard or terminal sooner than
+front with a window, and brings it forward through Accessibility after `openAppActivateMs`
+(500 ms). An answer by pointer, keyboard or terminal sooner than
 `promptMinVisibleMs` (500 ms) after its prompt appeared is refused. An actor turn
 whose stream sends nothing for 20 s after the request goes out (`firstByteTimeoutMs`;
 120 s, `localFirstByteTimeoutMs`, for a loopback server), or goes quiet for 30 s once it

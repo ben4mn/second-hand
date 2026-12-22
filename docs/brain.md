@@ -41,7 +41,9 @@ error).
   current (last) picture, before the turn's text, on every wire. An earlier turn shows
   `(Elements list no longer shown.)` in its place, even when it keeps its picture: its
   ids belong to an old snapshot, and a model reading them could click the wrong element.
-  A turn without a list gets no line.
+  A turn without a list gets no line. The agent loop sets it on actor turns only (the
+  planner, watcher and safety calls never carry one), from a snapshot read beside the
+  picture's encode (docs/agent-loop.md, "The element list in a turn").
 - **Prompt caching.** Request JSON is built with sorted keys so the prefix is
   byte-stable. Anthropic: `cache_control` on the system prompt and on one more block
   (2 of the 4 allowed breakpoints). With a text history that block is the last earlier

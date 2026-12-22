@@ -40,7 +40,7 @@ including ours.
 |---|---|
 | `move` | Glide (below) of `mouseMoved`, or `*MouseDragged` while a button is held. |
 | `click` | Approach glide (default speed), settle, then per click: down/up with `clickState` = 1, 2, 3... (count clamped 1...10). Right = `rightMouse*`, middle = `otherMouse*` button 2. Held modifiers go on the flags (`hold cmd` + `click` = cmd-click). |
-| `click eN` | `failed: not run: clicking by element is not wired yet`, nothing posted. The agent loop resolves an element click to `click x,y` before it reaches Hands. |
+| `click eN` | `failed: unsupported: the agent loop clicks an element by id at the point it finds`, nothing posted (it has no point, so it is never a click where the pointer is). The agent loop resolves an element click to `click x,y` at the element's center before it reaches Hands. |
 | `drag` | Approach, left down, `dragHold` pause, timed `leftMouseDragged` steps (at least `minSteps`), left up at the target. |
 | `scroll` | Approach if `at`, then one event per notch. Default pixel mode: 40 pt per notch, continuous; `.lines` uses line units. Language `+dy` (reveal below) becomes a negative wheel delta. Capped at 200 notches. |
 | `type`, `typeDelta` | As a person types (`TypingPlanner`): each character the current keyboard layout makes with one key press, with or without Shift or Option, is that key's down and up (its real key code, Shift and Option as `flagsChanged` around the keys that need them, the character also set as the event's text, the numeric-pad flag on keypad keys), held `pressDuration` (12 ms) with `typingKeyInterval` (8 ms) to the next key, a key every 20 ms, so apps that read key codes (Calculator) see every press. The typing layout is the current layout only, with no dead keys and the main block before the keypad (`SystemKeyboardLayout.typing`). Everything else goes as Unicode-only events (`CGEventKeyboardSetUnicodeString`, consecutive characters joined): characters the layout cannot make with one press (an accented letter that needs a dead key, emoji, other scripts), letters while Caps Lock is on (so their case is as written), all text while an input method is the current input source, and all text while Hands itself holds a modifier (`hold shift`). Text is cut into chunks of 20 UTF-16 units, split only between grapheme clusters (a longer single cluster splits between scalars, never inside a surrogate pair). `\n`/`\r\n`/`\r` press Return, `\t` presses Tab. Never the clipboard. `type` with `textAlreadyStreamed` types nothing and returns `ok`. |
@@ -177,8 +177,13 @@ window"): its name, whether it is a regular app (a Dock icon: its activation pol
 regular; the Dock, the menu bar, Control Centre and other system UI processes are not), and
 the frame of its focused window in screen points (the app's `AXFocusedWindow`, its position
 and size, in the space of `AXTarget.frame`). Each may be nil when it cannot be read. The
-protocol's default answers nil for all of them, and then every click runs as before: the
-runtime's `LiveContext` has to read them for the check to work in the app.
+protocol's default answers nil for all of them, and then every click runs as before. The
+runtime's `LiveContext` answers it from `AXTargetLookup.app(pid:)`, which asks the backend
+(`AXBackend.app(pid:)`, `AXAppFacts`). `SystemAXBackend` reads the name and the activation
+policy from the workspace's running app (`NSRunningApplication`; no app with that pid: nil),
+and only for a regular app the focused window (`AXFocusedWindow` of
+`AXUIElementCreateApplication(pid)`, then its position and size, each call under the 250 ms
+messaging timeout). Tests fake the backend.
 
 ### Context handoff
 
@@ -265,9 +270,25 @@ no label are left out, except text fields. Whitespace runs become one space and 
 over 40 characters end in an ellipsis.
 
 **What it never does.** It never reads the value of a password field (`AXSecureTextField`
-as role or subrole); one with no name is labeled `password field`. It never sets an
-attribute on another app: it does not switch on an app's accessibility or a browser's
-web tree to see more.
+as role or subrole); one with no name is labeled `password field`. It never sets
+`AXEnhancedUserInterface` (which also changes how some apps animate and lay out their
+windows), and it sets no other attribute on another app except the one request for web
+content below.
+
+**Web content.** Chromium-based apps (browsers, Electron apps) often build the accessibility
+tree of their web content only when an assistive app asks for it, so their window can show a
+web area with almost nothing in it. When a snapshot's walk reads a web area (`AXWebArea`) and
+lists fewer than 3 elements inside it (`WebTreeRequests.fewWebElements`), the source sets the
+attribute `AXManualAccessibility` to true on that app's application element
+(`AXUIElementCreateApplication(pid)`, `ManualAccessibilityRequester`, under the 0.15 s
+messaging timeout). It does so once per app per run (per `AXElementSource`; the runtime makes
+one per run), on its own queue after the snapshot has been handed back, so no turn waits for
+it; the next turn's snapshot reads the fuller tree. Apps that do not know the attribute ignore
+it. It is logged once per app with the process id only (`Log.input`, "asked app 123 to build
+its web accessibility tree"), never a window title. The setting is `askAppsForAccessibility`
+(`AXElementSource(askAppsForAccessibility:)`, `LiveConfiguration`, a hidden app setting; all
+on by default); off, the source only reads. `secondhand elements` always reads only. Tests:
+`WebTreeRequestTests` (the rule, once per pid, off) through the `AccessibilityRequester` seam.
 
 **Reading order.** For each root (the menu, a dialog or popover, then the window) top to
 bottom, then left to right: the topmost element not yet placed starts a line, every
@@ -289,12 +310,19 @@ left out; their ids are skipped, not renumbered. The providers send the list rig
 the current picture and keep only `(Elements list no longer shown.)` in the history
 (docs/brain.md).
 
+**In a turn.** The agent loop reads a snapshot at the start of every actor turn, beside the
+picture's encode, sends its text with the picture, and finds an element again when the model
+writes `click eN` (docs/agent-loop.md, "The element list in a turn"). `secondhand elements
+[--budget-ms N] [--max N] [--list]` takes one snapshot of the front window and prints the app,
+the count, the time the read took and whether it was cut short (with `--list` the text, centers
+in screen points), to measure real apps (docs/app.md, CLI).
+
 What only a live run can show: how long a walk takes in a large native window, a browser
-and an Electron app; how much web content a browser shows without its accessibility
-switched on (Chromium and Electron build their web tree only when an assistive app asks
-for it); and whether open menus are found in every app. Tests:
+and an Electron app; whether a Chromium-based app shows an `AXWebArea` before it is asked
+(if it shows none, the request above never fires for it) and how full its web tree is on the
+turn after the request; and whether open menus are found in every app. Tests:
 `Tests/SecondHandInputTests/ElementWalkTests.swift` (the rules and the walk on a fake
-tree), `Tests/SecondHandProtocolTests/ElementListTests.swift` (the text).
+tree, the web-content rule), `Tests/SecondHandProtocolTests/ElementListTests.swift` (the text).
 
 ## Opening apps
 

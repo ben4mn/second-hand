@@ -13,7 +13,9 @@ public enum TurnEnd: String, Hashable, Sendable, Codable, CaseIterable {
     case done
     /// An `ask`.
     case question
-    /// Keys or typing were held back by the focus rules, or what the agent held was let go.
+    /// Keys or typing were held back by the focus rules, a click just missed the working
+    /// window, a `done` came before the picture after clicks, a click by id did not find its
+    /// element, or what the agent held was let go.
     case heldBack
     /// A command was stale, so the rest did not run.
     case stale

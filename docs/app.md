@@ -79,8 +79,17 @@ Also in the runtime:
   compatible-server URL, hotkey, cursor speed, blocked apps, audit location,
   overlay on/off, measured checks, voice (`VoiceSettings`: listen when the bar opens,
   run when I stop talking, end-of-speech pause, plan while I talk), plan before acting
-  (`planFirst`), key commands per server. Missing or bad fields decode as their defaults.
-  API keys are never in settings: Keychain only.
+  (`planFirst`), key commands per server, and two hidden settings with no UI, both on:
+  `elementList` (each actor turn carries the element list and the model may click by id;
+  `AgentSettings.elementList`) and `askAppsForAccessibility` (the element list may ask a
+  Chromium-based app once per run to build its web tree; `LiveConfiguration`, docs/hands.md).
+  Missing or bad fields decode as their defaults. API keys are never in settings: Keychain
+  only.
+- `LiveEnvironment` gives each live run its own `AXElementSource`
+  (`SessionComponents.elements`), which the session hands the loop
+  (`AgentDependencies.elements`), and the live context (`LiveContext`) answers the near-miss
+  check's `appFacts(pid:)` from the workspace and Accessibility (docs/agent-loop.md, "A click
+  just outside the working window").
 - View logic for the app, tested with `swift test`: `ReadinessBanner` (none / yellow
   C / red F with "Run anyway"; a dash for a setup not tested yet), `SetupPicker`,
   `CommandBarLogic`, `HUDState` (folds session events into what the pill shows),
@@ -456,9 +465,10 @@ secondhand run "<task>" --setup <preset|path.json> [--max-turns N] [--timeout s]
                [--classic] [--plan-first] [--verify-done always|unseen|never]
                [--latency-json out.json] [--audit out.jsonl] [--base-url URL]
                [--run-anyway] [--no-overlay] [--on-confirm deny|approve|ask]
-               [--auto-deny-confirms] [--quiet]
+               [--auto-deny-confirms] [--no-elements] [--quiet]
 secondhand check-setup <preset|path.json> [--measure] [--base-url URL]
 secondhand transcribe <audio-file> [--locale en-US]
+secondhand elements [--budget-ms N] [--max N] [--list]
 secondhand permissions
 ```
 
@@ -471,6 +481,13 @@ secondhand permissions
   each partial and final result with its arrival time and audio range, then the
   transcript. Exit 0 if words were heard, 1 if not. It downloads the speech model first
   if needed and needs no microphone.
+- `elements` takes one element-list snapshot of the front window (docs/hands.md, "The
+  element list"; default budget 80 ms and cap 150, `--budget-ms` and `--max` change them)
+  and prints the app's name, the count, the time the read took and whether it was cut short:
+  `app: Calculator`, `elements: 34`, `time: 12.3 ms`, `truncated: no`. With `--list` it also
+  prints the list as the model would read it, centers in screen points. It reads only: no
+  model, no server, no input, and it never asks an app to build its web tree. Exit 1 when
+  there is no list (no usable front window, or Accessibility is not allowed for the terminal).
 - `permissions` prints Screen Recording, Accessibility, Post Events and Input
   Monitoring as this process sees them (exit 1 if any is missing).
 - Progress goes to stderr, the outcome line to stdout. Confirmations are asked on
@@ -482,16 +499,23 @@ secondhand permissions
   waits for it (`AgentSettings.planFirst`). Without it the actor starts at once; recovery
   planning after failed turns runs either way. The app's "Plan before acting" is the same.
 - `--verify-done always|unseen|never`: when the watcher checks a `done` against the
-  screen. `never` (the default, `AgentSettings.verifyDone` off) takes `done` as given, with
-  no watcher call; `always` checks every one; `unseen` skips the check when the turn that
-  wrote `done` ran no input and the screen did not change.
+  screen. `never` (the default, `AgentSettings.verifyDone` off) makes no watcher call: a
+  `done` after keyboard input or none is taken at once, and so is one after clicks by id that
+  ran; a `done` in the same reply as other pointer input (a click by coordinates, a drag, a
+  scroll, a move) does not run, and the next turn, with the picture after it, may say `done`.
+  `always` checks every `done`, and always one written in the same turn as input; `unseen`
+  skips the check when the turn that wrote `done` ran no input and the screen did not change.
+- `--no-elements`: the actor's turns carry no element list and `click eN` is not run
+  (`AgentSettings.elementList` off). By default every turn has one (docs/agent-loop.md, "The
+  element list in a turn").
 - `--latency-json` writes the agent's latency report (report `version` 2: every
   `LatencyStage`, with `frameToFirstCommand`, and a `task` block with `startupMs`,
   `planMs`, `firstActionMs`, `doneCheckMs`, `teardownMs` and `totalMs`, each absent when
   not recorded; see docs/agent-loop.md; each turn's `turnTotal` sample has `requestsSent`,
-  the copies of the actor request sent) plus `usage` (tokens per role: calls, input,
-  output, cache read and write, model), `prompts` (each confirmation or question and its
-  answer) and `turns`.
+  the copies of the actor request sent, and the element numbers `elementsMs`,
+  `elementsCount`, `elementsTruncated`, `elementClicks`, `pointClicks`) plus `usage` (tokens
+  per role: calls, input, output, cache read and write, model), `prompts` (each confirmation
+  or question and its answer) and `turns`.
 - `--setup` takes a preset id or name, or a JSON file holding a `ModelSetup`
   (`{"actor": {"provider": "anthropic", "modelID": "claude-sonnet-5-5"}}`) or a
   preset. `--base-url` (or `SH_OPENAI_COMPAT_BASE_URL`) points the

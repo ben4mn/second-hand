@@ -85,6 +85,16 @@ private func play(_ source: CaptureFrameSource, seconds: Double, spinnerOn: Bool
                 "the caret alone never counts, even then")
     }
 
+    /// T3: the live capture's tile budget (768 tiles of 32 px, about 0.79 MP) sizes the stream
+    /// before any model cap: a 3440x1440 display is captured at 1342x562, so a model cap of
+    /// 1280 makes 1280x536, and any cap above 1342 (1920, 2560) changes nothing.
+    @Test func theTileBudgetBindsBeforeALongSideCapAbove1342() {
+        let stream = TileBudgetSizer.outputSize(for: PixelSize(width: 3440, height: 1440), budget: LiveConfiguration.defaultCapture.tileBudget)
+        #expect(stream == PixelSize(width: 1342, height: 562))
+        #expect(FrameEncoder.targetSize(for: stream, maxLongSide: 1280) == PixelSize(width: 1280, height: 536))
+        for cap in [1920, 2560] { #expect(FrameEncoder.targetSize(for: stream, maxLongSide: cap) == stream, "never upscaled") }
+    }
+
     /// The ring covers a long think at the full rate, and its memory stays small (a luma
     /// thumbnail per frame).
     @Test func theLiveRingCoversThirtySeconds() {

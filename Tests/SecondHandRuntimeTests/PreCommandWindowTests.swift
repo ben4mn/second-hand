@@ -1062,6 +1062,7 @@ private final class Desktop: TargetIdentifying, @unchecked Sendable {
     private var under: @Sendable (CGPoint) -> TargetIdentity?
     private var typedLog: [Typed] = []
     private var returnsIn: [String] = []
+    private var moveOnNextRead: TargetIdentity?
     /// Called for each key down Hands posts (key code, flags), before it is logged.
     var react: (@Sendable (Desktop, Int64, CGEventFlags) -> Void)?
     /// Called for each click Hands posts.
@@ -1074,6 +1075,17 @@ private final class Desktop: TargetIdentifying, @unchecked Sendable {
     }
 
     func setFocus(_ t: TargetIdentity?) { lock.withLock { focus = t } }
+    /// The next focus read answers as now, then the focus is `t`: a move right after a check,
+    /// the worst moment for it (the key Hands posts next goes to `t`).
+    func moveAfterNextRead(to t: TargetIdentity) { lock.withLock { moveOnNextRead = t } }
+    /// Changes something at virtual time `instant` (not relative to when the task starts).
+    func at(_ instant: MonotonicInstant, _ change: @escaping @Sendable (Desktop) -> Void) {
+        Task { [self] in
+            let now = clock.now().nanoseconds
+            if instant.nanoseconds > now { try? await clock.sleep(nanoseconds: instant.nanoseconds - now) }
+            change(self)
+        }
+    }
     var focused: TargetIdentity? { lock.withLock { focus } }
     /// Changes something `ms` from now (on the virtual clock).
     func later(_ ms: Int, _ change: @escaping @Sendable (Desktop) -> Void) {
@@ -1087,7 +1099,15 @@ private final class Desktop: TargetIdentifying, @unchecked Sendable {
     var returns: [String] { lock.withLock { returnsIn } }
 
     func identity(at point: CGPoint?) async -> TargetIdentity? {
-        lock.withLock { point.map(under) ?? focus }
+        lock.withLock {
+            if let point { return under(point) }
+            let now = focus
+            if let m = moveOnNextRead {
+                moveOnNextRead = nil
+                focus = m
+            }
+            return now
+        }
     }
 
     /// Follows what Hands posts.
@@ -2107,26 +2127,70 @@ func spokenAndProgrammaticAnswersMayComeAtOnce(source: AnswerSource) async throw
 }
 
 /// Item 5: a 1,000-character run with a 250 ms lookup in Hands. The focus moves while the text
-/// goes out, and (second piece) during Hands' lookup: at most one 20-character chunk lands in the
-/// new place.
-@Test(.timeLimit(.minutes(1)))
-func aLongRunStopsWithinAChunkWhenTheFocusMoves() async throws {
+/// goes out, or during Hands' lookup: at most the key in flight lands in the new place, and none
+/// after a move during the lookup.
+///
+/// Deterministic on the virtual clock. With the fixed US layout Hands types these letters as
+/// keys, one every 20 ms (12 ms down, 8 ms between), and compares the focus right before each
+/// key and right after its lookup. The test used to move the focus 200 ms after the first key:
+/// that is key 10's check, at the same virtual instant, so which of the two ran first was up to
+/// thread scheduling (0 or 1 key in the new place; the 200 ms move never reached the second
+/// piece's lookup either). Each case now moves at a moment that does not coincide with a check.
+enum FocusMoveMoment: String, CaseIterable, Sendable {
+    /// Between two keys (10 ms into the fourth key): caught at the next check.
+    case betweenKeys
+    /// Right after a check (before the fifth key): that key goes out, then the next check stops it.
+    case rightAfterACheck
+    /// During Hands' 250 ms lookup for the second `type`: caught after the lookup, before any post.
+    case duringTheLookup
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: FocusMoveMoment.allCases)
+func aLongRunStopsWithinAChunkWhenTheFocusMoves(_ moment: FocusMoveMoment) async throws {
     let other = focus("Chirp", pid: 84, bundle: "com.example.chirp", element: "composer", role: "AXTextArea", says: "text area")
     let text = String(repeating: "abcdefghij", count: 100)
-    for moveAfterMs in [60, 200] { // during the first piece's posts; during the second piece's lookup in Hands
-        let clock = VirtualClock()
-        let desktop = Desktop(clock: clock, focus: document)
-        let once = Mutex(false)
-        desktop.react = { d, _, _ in if once.withLock({ let o = $0; $0 = true; return !o }) { d.later(moveAfterMs) { $0.setFocus(other) } } }
-        let rig = WindowRig(turns: [VM.turn(msPerLine: 400, ["say \"typing\"", "type \"\(text)\""]), VM.turn(["done \"ok\""])], clock: clock,
-                            policy: AllowAllPolicy(), targets: desktop, handsLookupMs: 250)
-        desktop.watch(rig.sink)
-        #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
-        let intoOther = desktop.typed(in: "Chirp").count
-        #expect(intoOther <= 20, "at most one chunk after the move (\(intoOther) characters, move at \(moveAfterMs) ms)")
-        if moveAfterMs == 200 { #expect(intoOther == 0, "a move during Hands' lookup is caught after it, before any post") }
-        #expect(desktop.typed(in: "TextEdit").count < text.count)
+    let clock = VirtualClock()
+    let desktop = Desktop(clock: clock, focus: document)
+    let downs = Mutex<[UInt64]>([])
+    desktop.react = { d, _, _ in
+        let n = downs.withLock { $0.append(clock.now().nanoseconds); return $0.count }
+        switch moment {
+        case .betweenKeys:
+            // Key 4 is down 60 ms after key 1; its check came before it, the next at 80 ms.
+            if n == 4 { d.at(MonotonicInstant(nanoseconds: clock.now().nanoseconds + 10_000_000)) { $0.setFocus(other) } }
+        case .rightAfterACheck:
+            if n == 4 { d.moveAfterNextRead(to: other) }
+        case .duringTheLookup:
+            // "ab" is out at 20 ms; the second `type`'s lookup in Hands runs from about 32 to 282 ms.
+            if n == 1 { d.at(MonotonicInstant(nanoseconds: clock.now().nanoseconds + 150_000_000)) { $0.setFocus(other) } }
+        }
     }
+    let lines = moment == .duringTheLookup ? ["type \"ab\"", "type \"\(text)\""] : ["type \"\(text)\""]
+    // Whole `type` lines (no streamed pieces), so each `type` is one command with one lookup.
+    let rig = WindowRig(turns: [VM.turn(msPerLine: 0, lines), VM.turn(["done \"ok\""])], clock: clock, policy: AllowAllPolicy(),
+                        targets: desktop, handsLookupMs: 250) { $0.instantTyping = false }
+    desktop.watch(rig.sink)
+    #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
+    let times = downs.withLock { $0 }
+    try #require(times.count >= 2)
+    #expect(times[1] - times[0] == 20_000_000, "a key every 20 ms, as the moments above assume")
+    switch moment {
+    case .betweenKeys:
+        #expect(desktop.typed(in: "Chirp").isEmpty, "caught at the next check")
+        #expect(desktop.typed(in: "TextEdit") == "abcd")
+    case .rightAfterACheck:
+        #expect(desktop.typed(in: "Chirp") == "e", "at most the key in flight lands in the new place")
+        #expect(desktop.typed(in: "TextEdit") == "abcd")
+    case .duringTheLookup:
+        #expect(desktop.typed(in: "Chirp").isEmpty, "a move during Hands' lookup is caught after it, before any post")
+        #expect(desktop.typed(in: "TextEdit") == "ab")
+    }
+    let sent = await rig.actor.sent
+    try #require(sent.count == 2)
+    // Hands' own check stopped it ("while typing"), not the loop's check before the command.
+    #expect(sent[1].receipts.last?.outcome
+        == .failed(reason: "not run in full: the keyboard focus moved while typing; you now see where it is. Check what was typed, then send the rest again if it still applies."),
+        "\(sent[1].receipts.map(\.modelText))")
 }
 
 /// The cost in a browser: three lines take one turn now (rule 1), while the focus stays in the

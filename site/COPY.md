@@ -12,7 +12,7 @@ Facts come only from the brief, README and docs. No dates, user counts or quotes
 **Subhead:** Tell it what you need done. Second Hand does it on your screen while you
 watch, and lets go the moment you reach for the mouse.
 
-**Status line:** Free and open source. Early days: version 0.2 is here.
+**Status line:** Free and open source. Early days: version 0.3 is here.
 
 **Clock caption (the name):** A clock's second hand keeps watch. A second pair of
 hands does the work.
@@ -72,8 +72,8 @@ Second Hand does the looking and the clicking. The thinking comes from an AI mod
 that you pick and pay for with your own key. Your choice decides how
 fast and how accurate it is.
 
-- **The one we suggest:** Claude Sonnet does the work and Claude Haiku checks it, with
-  a key from Anthropic. It usually takes about a second from seeing your screen to its
+- **The one we suggest:** Claude Sonnet does the work and Claude Haiku keeps watch,
+  with a key from Anthropic. It usually takes about a second from seeing your screen to its
   first move. That's one tick of the second hand.
 - **Built in, not yet tested:** Models from OpenAI and Google, with your own key. We
   haven't run our test tasks on them yet.
@@ -103,7 +103,7 @@ either. Your keys stay in your Mac's Keychain.
 
 **H2:** Get it
 
-This is the first version, so expect rough edges. Open the download, then drag Second
+It's an early version, so expect rough edges. Open the download, then drag Second
 Hand into Applications.
 
 Button: Download for Mac
@@ -158,7 +158,7 @@ it runs on the model you choose: Claude, GPT, Gemini or one you run yourself. It
 as fast yet. It's an independent project, not affiliated with OpenAI.
 
 **Is it finished?**
-No. It's at version 0.2, and it's early. You can follow along on GitHub.
+No. It's at version 0.3, and it's early. You can follow along on GitHub.
 
 ## Footer
 

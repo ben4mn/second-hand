@@ -1,6 +1,7 @@
 import Foundation
 import SecondHandAgent
 import SecondHandCore
+import SecondHandInput
 import SecondHandProtocol
 import SecondHandProviders
 import SecondHandVoice
@@ -127,7 +128,34 @@ public struct CLIRunner: Sendable {
         case .never?: s.verifyDone = false
         case nil: break
         }
+        s.elementList = args.elementList
         return s
+    }
+
+    // MARK: elements
+
+    /// The live element source for `secondhand elements`: it only reads, so it never asks an
+    /// app to build its web tree.
+    public static func readOnlyElementSource() -> any ElementSource { AXElementSource(askAppsForAccessibility: false) }
+
+    /// Takes one snapshot of the front window and prints the app, the count, the time the read
+    /// took and whether it was cut short; with `--list`, the list too (centers in screen
+    /// points). Reads only; sends nothing anywhere. Exit 0 with a snapshot, 1 without one.
+    public func elements(_ args: ElementsArguments, source: any ElementSource) async -> Int32 {
+        guard let snap = await source.snapshot(budgetMs: args.budgetMs, maxElements: args.maxElements) else {
+            log("secondhand: no element list: no usable front window, or Accessibility is not allowed (see secondhand permissions)")
+            return 1
+        }
+        print("app: \(snap.appName)")
+        print("elements: \(snap.elements.count)")
+        print(String(format: "time: %.1f ms", snap.elapsedMs))
+        print("truncated: \(snap.truncated ? "yes" : "no")")
+        if args.list {
+            let text = ElementListText.render(snap) { ActionPoint(Int($0.x.rounded()), Int($0.y.rounded())) }
+            print("")
+            print(text ?? "(no elements)")
+        }
+        return 0
     }
 
     // MARK: run

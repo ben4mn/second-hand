@@ -229,6 +229,11 @@ public actor InputExecutor: ActionExecutor {
     /// The receipt reason when the focus guard stops a keyboard command.
     public static let focusMovedReason = "Focus moved, so I looked again."
 
+    /// The receipt reason for a `click eN` that reaches Hands as it was written: the agent loop
+    /// resolves it to `click x,y` at the element's center first, so this only happens to a
+    /// caller that skips the loop. Nothing is posted.
+    public static let unresolvedElementClick = "unsupported: the agent loop clicks an element by id at the point it finds"
+
     /// The next command is checked with `guard` (if it is a keyboard command): after the
     /// gate's lookup and the quiet wait, right before its first post, and before each chunk of
     /// typed text. False stops it with `failed: Focus moved, so I looked again.`, so at most
@@ -364,8 +369,9 @@ public actor InputExecutor: ActionExecutor {
         case .point, .circle, .arrow, .box, .label, .clear:
             return .failed(reason: "unsupported: overlay commands go to the OverlayRenderer")
         case .clickElement:
-            // The agent loop finds the element and sends a `click` at its center instead.
-            return .failed(reason: "not run: clicking by element is not wired yet")
+            // The agent loop finds the element and sends a `click` at its center instead. Hands
+            // has no element list: one that reaches it is never posted (it has no point).
+            return .failed(reason: Self.unresolvedElementClick)
         case .type where parsed.textAlreadyStreamed:
             return .ok
         default:

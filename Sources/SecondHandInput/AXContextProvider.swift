@@ -89,6 +89,22 @@ public struct AXTarget: Hashable, Sendable {
     }
 }
 
+/// One app, as the near-miss check of a click reads it (the agent's `AppFacts`).
+public struct AXAppFacts: Hashable, Sendable {
+    /// The name people see.
+    public var name: String?
+    /// It has a Dock icon (activation policy regular); false for system UI processes and agents.
+    public var isRegular: Bool?
+    /// Its focused window's frame in screen points (top-left origin). Nil: none, or unreadable.
+    public var focusedWindowFrame: CGRect?
+
+    public init(name: String? = nil, isRegular: Bool? = nil, focusedWindowFrame: CGRect? = nil) {
+        self.name = name
+        self.isRegular = isRegular
+        self.focusedWindowFrame = focusedWindowFrame
+    }
+}
+
 /// Where AX facts come from. The system backend reads the live AX tree; tests fake it.
 public protocol AXBackend: Sendable {
     func frontmostBundleID() -> String?
@@ -105,6 +121,9 @@ public protocol AXBackend: Sendable {
     func windowOwners(holding point: CGPoint?) -> [String]
     /// Where the pointer is now, in screen points. Nil if unknown.
     func pointerLocation() -> CGPoint?
+    /// The running app with process id `pid`: its name, whether it is a regular app, and its
+    /// focused window's frame. Nil when no app runs with that pid (or it cannot be read).
+    func app(pid: Int32) -> AXAppFacts?
 }
 
 extension AXBackend {
@@ -113,6 +132,7 @@ extension AXBackend {
     public func related(_ a: AXRef, _ b: AXRef) -> Bool? { nil }
     public func windowOwners(holding point: CGPoint?) -> [String] { [] }
     public func pointerLocation() -> CGPoint? { nil }
+    public func app(pid: Int32) -> AXAppFacts? { nil }
 }
 
 /// Looks up `AXTarget`s (the agent's last-moment check, through the runtime).
@@ -121,6 +141,8 @@ public struct AXTargetLookup: Sendable {
     public init(backend: any AXBackend = SystemAXBackend()) { self.backend = backend }
     public func target(at point: CGPoint?) async -> AXTarget? { backend.target(at: point) }
     public func related(_ a: AXRef, _ b: AXRef) async -> Bool? { backend.related(a, b) }
+    /// The facts the near-miss check of a click reads about app `pid`.
+    public func app(pid: Int32) async -> AXAppFacts? { backend.app(pid: pid) }
 }
 
 /// Fills `ActionContext` from the Accessibility API: the frontmost app's bundle id
@@ -322,6 +344,23 @@ public struct SystemAXBackend: AXBackend {
     }
 
     public func pointerLocation() -> CGPoint? { CGEvent(source: nil)?.location }
+
+    /// The name and activation policy from the workspace's running app; the focused window's
+    /// frame from Accessibility (one call for the window, one for its position and size), read
+    /// only for a regular app: the near-miss check needs no frame of any other.
+    public func app(pid: Int32) -> AXAppFacts? {
+        guard pid > 0, let running = NSRunningApplication(processIdentifier: pid) else { return nil }
+        let regular = running.activationPolicy == .regular
+        var facts = AXAppFacts(name: running.localizedName, isRegular: regular)
+        guard regular else { return facts }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, timeout)
+        if let window = element(app, kAXFocusedWindowAttribute) {
+            AXUIElementSetMessagingTimeout(window, timeout)
+            facts.focusedWindowFrame = frame(window)
+        }
+        return facts
+    }
 
     /// The bundle id of process `pid`: as the workspace lists it, else (an agent or service
     /// it does not list) of the bundle its executable lies in. Nil for none.

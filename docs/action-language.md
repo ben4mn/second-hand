@@ -91,10 +91,15 @@ follow as usual (`click e7 right`, `click e3 x2`). `at` is not accepted with an 
 The parser yields `Command.clickElement(id, button:, count:)`, a `.pointer` command with
 no `anchor`. The agent loop finds the element again right before it clicks
 (`ElementSource.locate`), turns the command into a `click x,y` at its center
-(`Command.resolved(at:)`), and reviews and runs that. When the element is gone, disabled,
-covered or off screen, nothing is clicked and the receipt says why. Until the loop does
-this, Hands refuses an element click with `not run: clicking by element is not wired
-yet`.
+(`Command.resolved(at:)`), and reviews and runs that (docs/agent-loop.md, "The element list
+in a turn"). An id refers to the list sent with the frame the command is bound to, so with
+the newest list unless a `frame` line names an older picture (whose list counts only while
+the loop keeps it, the newest 4). When the element is not in that list, or it is gone,
+disabled, covered or off screen, nothing is clicked, the receipt says why (`not run: e7 is
+gone; you now see the newest screen. Pick it from the new list.`), and the rest of the turn is
+held back, like after a stale click. Hands never posts an element click itself: one that
+reaches it as written is refused (`unsupported: the agent loop clicks an element by id at the
+point it finds`), since it has no point.
 
 ## Commands
 
@@ -167,8 +172,13 @@ Rules the agent applies to keys and typing (the language itself is unchanged):
   Return, and `\t` is Tab.
 - `type` never types other control characters (below U+0020 except Tab, and U+007F); such
   a command is refused.
-- `done` is taken at once by default. With the watcher's check turned on, a `done` in the
-  same turn as input is checked against the screen before it is accepted.
+- `done` is taken at once by default, after keyboard input or no input. A `done` in the same
+  reply as pointer input (a click by coordinates of any button and count, a drag, a scroll, a
+  move, a held or released button) does not run: the model has not seen what that input did,
+  so the next turn, with the picture after it, may say `done`. When every pointer command of
+  the turn was a click by id that found its element and ran, the `done` is taken at once.
+  With the watcher's check turned on (`--verify-done always|unseen`), a `done` in the same
+  turn as any input is checked against the screen before it is accepted.
 - In a messaging or mail app, and in a browser's message box, Return asks the user first.
 
 ### Keys

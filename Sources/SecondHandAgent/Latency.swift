@@ -78,6 +78,31 @@ public struct TaskLatency: Hashable, Sendable, Codable {
     }
 }
 
+/// One turn's element list and clicks, as numbers and booleans only: on its `turnTotal`
+/// sample and its timing-log line (docs/agent-loop.md, "The timing log").
+public struct TurnElementNumbers: Hashable, Sendable {
+    /// The element list's read, from its start to the list being in (or given up on), in ms.
+    /// Nil: the turn asked for no list (`AgentSettings.elementList` off, or no element source).
+    public var elementsMs: Double?
+    /// Elements in the list sent with the picture. 0: the read gave none, came too late, or
+    /// none lay on the picture. Nil: no list was asked for.
+    public var elementsCount: Int?
+    /// The read stopped at its time budget or element cap. Nil: no snapshot came.
+    public var elementsTruncated: Bool?
+    /// Clicks by id (`click eN`) that found their element and ran.
+    public var elementClicks: Int
+    /// Clicks by coordinates, or where the pointer is, that ran.
+    public var pointClicks: Int
+
+    public init(elementsMs: Double? = nil, elementsCount: Int? = nil, elementsTruncated: Bool? = nil, elementClicks: Int = 0, pointClicks: Int = 0) {
+        self.elementsMs = elementsMs
+        self.elementsCount = elementsCount
+        self.elementsTruncated = elementsTruncated
+        self.elementClicks = elementClicks
+        self.pointClicks = pointClicks
+    }
+}
+
 /// One measurement.
 public struct LatencySample: Hashable, Sendable, Codable {
     public let stage: LatencyStage
@@ -90,20 +115,33 @@ public struct LatencySample: Hashable, Sendable, Codable {
     /// (`TokenUsage.requestsSent`). Nil on every other stage, and when the turn's model reply
     /// did not end.
     public let requestsSent: Int?
+    /// On a `turnTotal` sample: the turn's element list and clicks (`TurnElementNumbers`).
+    /// Nil on every other stage.
+    public let elementsMs: Double?
+    public let elementsCount: Int?
+    public let elementsTruncated: Bool?
+    public let elementClicks: Int?
+    public let pointClicks: Int?
 
-    public init(stage: LatencyStage, nanoseconds: UInt64, seq: Int? = nil, turn: Int? = nil, requestsSent: Int? = nil) {
+    public init(stage: LatencyStage, nanoseconds: UInt64, seq: Int? = nil, turn: Int? = nil, requestsSent: Int? = nil,
+                elements: TurnElementNumbers? = nil) {
         self.stage = stage
         self.nanoseconds = nanoseconds
         self.seq = seq
         self.turn = turn
         self.requestsSent = requestsSent
+        elementsMs = elements?.elementsMs
+        elementsCount = elements?.elementsCount
+        elementsTruncated = elements?.elementsTruncated
+        elementClicks = elements?.elementClicks
+        pointClicks = elements?.pointClicks
     }
 
     /// Sample from two monotonic instants (0 if `end` precedes `start`).
     public init(stage: LatencyStage, from start: MonotonicInstant, to end: MonotonicInstant, seq: Int? = nil, turn: Int? = nil,
-                requestsSent: Int? = nil) {
+                requestsSent: Int? = nil, elements: TurnElementNumbers? = nil) {
         self.init(stage: stage, nanoseconds: end.nanoseconds >= start.nanoseconds ? end.nanoseconds - start.nanoseconds : 0, seq: seq, turn: turn,
-                  requestsSent: requestsSent)
+                  requestsSent: requestsSent, elements: elements)
     }
 
     public var milliseconds: Double { Double(nanoseconds) / 1_000_000 }
@@ -131,6 +169,13 @@ public struct AgentLatencyReport: Hashable, Sendable, Codable {
         public var turn: Int?
         /// `LatencySample.requestsSent`: on `turnTotal` only; absent otherwise and in older reports.
         public var requestsSent: Int?
+        /// `LatencySample`'s element numbers: on `turnTotal` only; absent otherwise and in older
+        /// reports (`elementsMs`, `elementsCount` and `elementsTruncated` also when not known).
+        public var elementsMs: Double?
+        public var elementsCount: Int?
+        public var elementsTruncated: Bool?
+        public var elementClicks: Int?
+        public var pointClicks: Int?
     }
 }
 
@@ -175,7 +220,9 @@ public final class AgentLatency: Sendable {
         let samples = all()
         return AgentLatencyReport(version: Self.reportVersion, metadata: metadata, window: recorder.window, summary: summary,
                                   samples: samples.map { .init(stage: $0.stage, ms: $0.milliseconds, seq: $0.seq, turn: $0.turn,
-                                                               requestsSent: $0.requestsSent) },
+                                                               requestsSent: $0.requestsSent, elementsMs: $0.elementsMs,
+                                                               elementsCount: $0.elementsCount, elementsTruncated: $0.elementsTruncated,
+                                                               elementClicks: $0.elementClicks, pointClicks: $0.pointClicks) },
                                   task: TaskLatency(samples))
     }
 

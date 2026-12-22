@@ -50,9 +50,12 @@ Anything else is ignored (`next` returns nil).
 
 ```
 user text ──► idle→thinking
+  elements.snapshot(80 ms, 150) ─┐ beside the encode (actor turns only; waited for at most
+                                 │ 80 ms + 150 ms from its start, then sent without it)
   frames.latest() ─► frames.encode(id, maxLongSide: caps.maxImageLongSide)      [capture→encoded]
   focus = targets.identity(at: nil)  (the element with keyboard focus at that frame)
-  model.send(TurnInput{text, [SentFrame], receipts, notes, focus})  ("Keyboard focus: Claude, text area "Prompt"")
+  list  = ElementListText.render(snapshot, mapper of the sent picture), kept with that frame
+  model.send(TurnInput{text, [SentFrame], receipts, notes, focus, elements: list})  ("Keyboard focus: Claude, text area "Prompt"")
   parser = ActionStreamParser(initialFrame: sent frame id)
 
 model.events:
@@ -61,6 +64,10 @@ model.events:
      .binding   ─► nothing (parser already rebound)
      .pointer/.keyboard:
         mapper  = CoordinateMapper(frameInfo(cmd.frame).geometry, sent pixel size, session space)
+        click eN: elements.locate(N, in: the list kept with cmd.frame) ─► its center, mapped to
+                  the picture: cmd = click x,y (same button and count), and on as below without
+                  the stale check; a miss ─► receipt `not run: eN is gone; ...`, rest of the turn
+                  held back (see "The element list in a turn")
         stale   = frames.hasChanged(since: cmd.frame, until: frame before this turn's first input,
                                     near: mapper(anchor), radius: 48pt)
                   (changes the turn's own input caused never make a chained command stale)
@@ -74,15 +81,16 @@ model.events:
         type/key: each chord or piece only if the focus read right before it is the expected
                   focus and its mark lets it through (see "See before you type") ─► else not
                   run, rest of the turn dropped
-        click:    just outside the working app's window, on another app ─► not run, rest of
-                  the turn dropped (see "A click just outside the working window")
+        click:    by coordinates, just outside the working app's window, on another app ─► not
+                  run, rest of the turn dropped (see "A click just outside the working window")
         overlay.showIntent(cmd); executor.execute(cmd, mapper) ─► Receipt         [command→executed]
      .timing:  wait ─► sleep (capped);  wait-change ─► frames.waitForSettle(after: latest)  [action→settle]
      .app:     open-app ─► launcher: resolve, safety, the person's input, open, wait until in front
      .overlay: overlay.draw(cmd, mapper)
      .user:    say ─► UI/TTS; ask/confirm ─► waitingForUser; done ─► remember done
-               (without verifyDone, after pointer input in the same turn: not run, the next
-               turn looks first; see "`done` is taken at once by default")
+               (without verifyDone, after pointer input in the same turn other than clicks by
+               id that ran: not run, the next turn looks first; see "`done` is taken at once by
+               default")
   .textDelta ─► UI only;  .speech ─► audio out
   .turnFinished ─► parser.finish() (run the rest) ─► turnDrained(done:)
   .retrying(error, afterSeconds:) ─► not a reply: the first-byte clock restarts when the
@@ -477,8 +485,13 @@ in live runs they had often missed (a wrong result on screen, reported as succes
 not run (`not run: you have not seen the result of your clicks yet; look at the new picture
 and write done if it shows the task is complete, or correct it.`), nor does anything after
 it in that reply; the turn ends as a normal turn, the screen settles, and the next turn, with
-the picture after the clicks, may say `done` (taken at once if it runs no pointer input). The
-prompt says so: after clicks, drags or scrolls, look at the new frame first.
+the picture after the clicks, may say `done` (taken at once if it runs no pointer input). One
+exception: when every pointer command of the turn was a click by id (`click e7`) that found its
+element and ran with an `ok` receipt, the `done` is taken at once, since such a click cannot
+miss its element. A click by id that Hands refused, or any click by coordinates, drag, scroll,
+move or held button in the same turn, keeps the hold. The prompt says so: after keyboard
+commands and clicks by id, `done` may follow in the same reply; after clicks by coordinates,
+drags or scrolls, look at the new frame first.
 With `verifyDone` (`--verify-done always` or `unseen`) a blind `done` is not a result: a
 `done` in a turn where input ran was written before the model could see what that input did,
 so it is always checked by the watcher from a fresh frame, whatever
@@ -512,18 +525,70 @@ Cost, in actor turns, for a model that looks:
 | Three lines into a document (TextEdit) | 1 |
 | Three lines into a browser text area | 1 |
 | `open-app "TextEdit"`, Command-N, type (the new window's text area focused 600 ms after Command-N) | 1 |
-| Clicks that complete the task (Calculator's keys), `done` in the same reply | 2 (the second only says `done`) |
+| Clicks by coordinates that complete the task (Calculator's keys), `done` in the same reply | 2 (the second only says `done`) |
+| Clicks by id that complete the task (`click e4`, `click e12`), `done` in the same reply | 1 |
 
-Without `verifyDone`, a flow whose clicks end the task takes one more turn (the `done` after
-it). With `verifyDone`, the flows with a `done` after input add one watcher check instead.
+Without `verifyDone`, a flow whose clicks by coordinates end the task takes one more turn (the
+`done` after it). With `verifyDone`, the flows with a `done` after input add one watcher check
+instead.
+
+## The element list in a turn
+
+A fast vision model aims badly at small targets, and each miss costs a turn. So every actor
+turn also tells the model which elements of the front window it can click by id, and the loop
+finds such an element again at click time (`AgentSettings.elementList`, on by default; the
+contract is `ElementSource` in Core, docs/hands.md "The element list").
+
+**The read.** At the start of each actor turn the loop asks `AgentDependencies.elements` for a
+snapshot (`elementListBudgetMs` 80 ms, `elementListMaxElements` 150) at the same moment the
+picture is encoded; the two run side by side. The request waits for the snapshot at most the
+budget plus one Accessibility call (`elementListCallMs`, 150 ms, the live source's messaging
+timeout) from when the read started; a later one is dropped and the turn goes without a list.
+The snapshot is rendered with the turn's own coordinate mapper (`ElementListText.render`) into
+`TurnInput.elements`, and kept with the turn's frame: only the elements it listed (an element
+whose center is off the picture has no line). The loop keeps the lists of the newest 4 frames
+(`AgentLoop.keptLists`, as many as the live source can still find); a turn that sends no list
+drops any list kept for its frame. Only the actor gets the list: the planner, watcher and safety
+calls never do. Without an element source, with the setting off (`secondhand run
+--no-elements`; the app has a hidden setting, on), when Accessibility is not granted, or when
+the source gives no snapshot, the turn runs as before, with no list. With the setting off or
+no source the loop does not even ask.
+
+**A click by id.** `click eN` (any button, any count) binds to a frame like any command (the
+turn's own unless a `frame` line says otherwise). Before the safety review and before anything
+is posted the loop takes the list kept with that frame and asks `ElementSource.locate` where
+element N is now. When it is found, its center is mapped to the picture's coordinates with that
+frame's mapper and the command becomes `click x,y` with the same button and count
+(`Command.resolved(at:)`); from there it runs as a click by coordinates: the target lookup, the
+safety policy (and the safety model, beside a confirmation), check A after a prompt, the audit
+(which records the click that ran, `click 412,88`), the focus after the click. Two checks are
+skipped: the pixel stale check, because `locate` has just shown the element is there and on
+top, and the near-miss guard (below), for the same reason. The model's line (`click e7`) stays
+the command's source line.
+
+**A miss.** When there is no list for that frame (none was sent, it is older than the newest 4,
+or it came from a turn whose read was too late), the id is not in it, or `locate` answers that
+the element is gone, disabled, covered or off screen, or its center now lies outside the
+picture, nothing is posted. The command's receipt says why, in `ElementMiss.words`:
+
+- `not run: e7 is not in the element list; you now see the newest screen. Pick it from the new list.`
+- `not run: e7 is gone; you now see the newest screen. Pick it from the new list.`
+- `not run: e7 is disabled; ...`, `not run: e7 is covered by something else; ...`, `not run: e7 is off screen; ...`
+
+Like a stale click, the rest of the turn is held back (`not run: #3 did not find its element,
+so the rest of the turn did not run; you now see the newest screen. Send this again if it still
+applies.`, and one line in the next turn: `#1 ran; #4 was not run because #3 did not find its
+element, ...`), and the next turn, with a new picture and a new list, starts without a settle
+unless input ran. Its timing line ends `heldBack`.
+
 
 ## A click just outside the working window
 
 A click that misses the working app's window by a few points lands on whatever lies behind
 it. When that is another app's window, that app comes to the front and covers the target, and
-the rest of the run goes wrong. So before a click (any button, any count) is posted, the loop
-reads the element under the point (the same lookup as rule C), and holds the click back when
-all of these hold:
+the rest of the run goes wrong. So before a click by coordinates (any button, any count:
+`click x,y`, `x2`, `right`, `double-click`, `right-click`) is posted, the loop reads the element
+under the point (the same lookup as rule C), and holds the click back when all of these hold:
 
 - the element belongs to another app than the turn's working app (and not to Second Hand);
 - that app is a regular app, one with a Dock icon (not the Dock, the menu bar, Control Centre
@@ -537,7 +602,13 @@ the same words, the screen settles and the next turn starts from a fresh frame. 
 farther than 40 points from that window runs as before (a deliberate switch to another
 visible window). If any of the facts cannot be read (no element identities, no app facts,
 no focused window), the click runs as before. The facts come from
-`TargetIdentifying.appFacts(pid:)`, whose default answers nil (docs/hands.md).
+`TargetIdentifying.appFacts(pid:)`, whose default answers nil; in the app and the CLI the live
+context (`LiveContext`, SecondHandRuntime) answers it from the system backend
+(`AXBackend.app(pid:)`, docs/hands.md): the app's name and whether its activation policy is
+regular, from the workspace's running app, and its focused window's frame, from Accessibility
+(read only for a regular app). A click by id is never held back here: `locate` found its
+element at that point and on top, so a working app's popover or menu just over its window's
+edge is clicked.
 
 ## Opening apps (`open-app`)
 
@@ -696,7 +767,10 @@ type SecondHandBench uses) and keeps the command and turn of every sample;
 a strict older decoder fails cleanly on the new stage names) a `task` object with `startupMs`, `planMs`, `firstActionMs`, `doneCheckMs`,
 `teardownMs` and `totalMs`: each the sum of that stage's samples, absent when none was
 recorded. Version 1 reports still decode, with `task` nil. Each turn's `turnTotal` sample
-also has `requestsSent` (copies of the actor request sent, as in the timing log). `secondhand run
+also has `requestsSent` (copies of the actor request sent, as in the timing log) and the
+turn's element numbers, as in the timing log: `elementsMs`, `elementsCount`,
+`elementsTruncated`, `elementClicks`, `pointClicks` (`TurnElementNumbers`; on no other
+sample). `secondhand run
 --latency-json` writes this report plus `usage`, `prompts` and `turns`. Frame → first command
 (the readiness headline) is recorded directly as `frameToFirstCommand`; it equals
 `captureToEncoded + encode→send + sendToFirstToken + firstTokenToFirstCommand`.
@@ -725,9 +799,13 @@ empty reply, a retryable error) has a line for each try.
 | `end` | one word (`TurnEnd`): `continued`, `done`, `question`, `heldBack`, `stale`, `blocked`, `declined`, `replan`, `interrupted`, `stopped`, `stalled`, `failed`, `paused`, `empty`, `noCommand` |
 | `pictureLongSide` | the long side of the picture sent, in pixels |
 | `requestsSent` | copies of the actor request sent for the turn, 1 to 3 (`TokenUsage.requestsSent`, docs/brain.md "Hedged requests"); absent when the model's turn did not end |
+| `elementsMs` | the element list's read, from its start to the snapshot (or, too late, to when the request stopped waiting); absent when the turn asked for no list (setting off, no element source) |
+| `elementsCount` | elements in the list sent with the picture; 0 when the read gave none, came too late, or none lay on the picture; absent when no list was asked for |
+| `elementsTruncated` | the read stopped at its budget or cap (`true`/`false`); absent when no snapshot came |
+| `elementClicks`, `pointClicks` | clicks that ran with an `ok` receipt: by id (found and clicked), and by coordinates or where the pointer is |
 
-Numbers and those words only: never the task, a command, a receipt or any text from a
-model.
+Numbers, booleans and those words only: never the task, a command, a receipt, an element's
+label, an app's name or any text from a model.
 
 ### Replies without a command
 
@@ -769,7 +847,10 @@ radius 48 pt, JPEG quality 0.7, longest wait for a barged-in utterance to end
 (`maxSpeechWaitMs`) 30 s. No planner call before the first turn (`planFirst` false;
 `secondhand run --plan-first` turns it on; the app's "Plan before acting" is off by default).
 `done` is taken at once, with no watcher call (`verifyDone` false; `--verify-done never`),
-except one in the same reply as pointer input: it waits for the next turn's picture.
+except one in the same reply as pointer input other than clicks by id that ran: it waits for
+the next turn's picture. Every actor turn carries the element list (`elementList` true;
+`--no-elements` off), read within `elementListBudgetMs` (80 ms) and `elementListMaxElements`
+(150), and waited for at most `elementListCallMs` (150 ms) longer.
 `--verify-done always` checks every `done` with the watcher, and a `done` written in the same
 turn as input always (see "See before you type"); `verifyDoneOnlyWhenUnseen` (off;
 `--verify-done unseen`) then skips the check when the turn that wrote `done` ran no input,
@@ -786,8 +867,8 @@ Enter, Space or Escape the next keyboard command reads it `keyFocusWaitMs` after
 After a shortcut with Command, and after `open-app`, the next keyboard command waits up to
 `shortcutFocusWaitMs` (500 ms) for the focus to settle or arrive; after such a shortcut a
 `type` waits up to `shortcutTypeWaitMs` (1000 ms) from the shortcut for an element that takes
-typing. A click within `nearMissPoints` (40 points) outside the working app's focused window,
-on another regular app, is held back. `open-app` waits up to `openAppWaitMs` (5 s) for the app to be in
+typing. A click by coordinates within `nearMissPoints` (40 points) outside the working app's
+focused window, on another regular app, is held back. `open-app` waits up to `openAppWaitMs` (5 s) for the app to be in
 front with a window, and brings it forward through Accessibility after `openAppActivateMs`
 (500 ms). An answer by pointer, keyboard or terminal sooner than
 `promptMinVisibleMs` (500 ms) after its prompt appeared is refused. A watcher, safety or

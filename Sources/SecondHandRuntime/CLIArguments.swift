@@ -1,14 +1,30 @@
 import ApplicationServices
 import CoreGraphics
 import Foundation
+import SecondHandCore
 
 /// Parsed `secondhand` command line.
 public enum CLICommand: Hashable, Sendable {
     case run(RunArguments)
     case checkSetup(CheckArguments)
     case transcribe(TranscribeArguments)
+    case elements(ElementsArguments)
     case permissions
     case help
+}
+
+/// `secondhand elements`: one element-list snapshot of the front window, read only.
+public struct ElementsArguments: Hashable, Sendable {
+    public var budgetMs = ElementSnapshotDefaults.budgetMs
+    public var maxElements = ElementSnapshotDefaults.maxElements
+    /// Also print the list as the model would read it (centers in screen points).
+    public var list = false
+
+    public init(budgetMs: Int = ElementSnapshotDefaults.budgetMs, maxElements: Int = ElementSnapshotDefaults.maxElements, list: Bool = false) {
+        self.budgetMs = budgetMs
+        self.maxElements = maxElements
+        self.list = list
+    }
 }
 
 /// When the watcher checks a `done` against the screen (`--verify-done`).
@@ -49,6 +65,9 @@ public struct RunArguments: Hashable, Sendable {
     /// Nil: `ask` at a terminal, else `deny` (see `confirmAnswer(interactive:)`).
     public var onConfirm: ConfirmAnswer?
     public var quiet = false
+    /// `--no-elements` turns it off: no element list in the actor's turns
+    /// (`AgentSettings.elementList`).
+    public var elementList = true
 
     public init(task: String, setup: String) {
         self.task = task
@@ -99,9 +118,10 @@ public enum CLIParser {
                      [--classic] [--plan-first] [--verify-done always|unseen|never]
                      [--latency-json out.json] [--audit out.jsonl] [--base-url URL]
                      [--run-anyway] [--no-overlay] [--on-confirm deny|approve|ask]
-                     [--auto-deny-confirms] [--quiet]
+                     [--auto-deny-confirms] [--no-elements] [--quiet]
       secondhand check-setup <preset|path.json> [--measure] [--base-url URL]
       secondhand transcribe <audio-file> [--locale en-US]
+      secondhand elements [--budget-ms N] [--max N] [--list]
       secondhand permissions
 
     Keys come from ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY and
@@ -123,8 +143,15 @@ public enum CLIParser {
 
     Exit codes (run): 0 done, 1 failed, 2 timeout, 3 stopped by user, 4 setup grade F.
 
+    Each turn sends the model the element list of the front window, so it can click by
+    id (click e7); --no-elements sends none.
+
     transcribe prints the on-device recognizer's partial and final results with their
     times, then the transcript (macOS 26; the speech model downloads once).
+
+    elements reads the element list of the front window once and prints the app, the
+    count, the time it took and whether it was cut short; --list also prints the list,
+    centers in screen points. It only reads (Accessibility) and sends nothing.
     """
 
     /// Parses arguments without the program name.
@@ -151,6 +178,24 @@ public enum CLIParser {
             }
             guard files.count == 1 else { throw CLIUsageError("transcribe needs one audio file") }
             return .transcribe(TranscribeArguments(file: files[0], locale: locale))
+        case "elements":
+            var e = ElementsArguments()
+            while !rest.isEmpty {
+                let a = rest.removeFirst()
+                switch a {
+                case "--budget-ms":
+                    let v = try value(a, &rest)
+                    guard let n = Int(v), n > 0 else { throw CLIUsageError("--budget-ms needs a positive whole number, got \(v)") }
+                    e.budgetMs = n
+                case "--max":
+                    let v = try value(a, &rest)
+                    guard let n = Int(v), n > 0 else { throw CLIUsageError("--max needs a positive whole number, got \(v)") }
+                    e.maxElements = n
+                case "--list": e.list = true
+                default: throw CLIUsageError(a.hasPrefix("--") ? "Unknown option \(a)" : "elements takes no arguments, got \(a)")
+                }
+            }
+            return .elements(e)
         case "check-setup":
             var positional: [String] = []
             var check = CheckArguments(setup: "")
@@ -206,6 +251,7 @@ public enum CLIParser {
                     guard let c = ConfirmAnswer(rawValue: v) else { throw CLIUsageError("--on-confirm is deny, approve or ask, got \(v)") }
                     run.onConfirm = c
                 case "--auto-deny-confirms": run.onConfirm = .deny
+                case "--no-elements": run.elementList = false
                 case "--":
                     if task == nil, !rest.isEmpty { task = rest.removeFirst() }
                 default:

@@ -26,6 +26,9 @@ public struct LiveConfiguration: Sendable {
     /// What a missing key's message tells the person to do: the app has Settings only;
     /// the CLI also names the environment variable.
     public var missingKeyAdvice: MissingKeyAdvice = .app
+    /// The element list may ask a Chromium-based app to build its web content's tree
+    /// (`AXManualAccessibility`, once per app per run; docs/hands.md). Off: it only reads.
+    public var askAppsForAccessibility = true
 
     /// The capture settings of the live app and the CLI. The ring keeps every frame's luma
     /// thumbnail (about 10 KB) for 30 s at the stream's full rate (60 a second): the frame a
@@ -164,6 +167,8 @@ public struct LiveEnvironment: SessionEnvironment {
                 closeAudit: { await audit.close() }))
         components.live = true // fails closed without a focus source (`Session.noFocusSource`)
         components.appName = Self.runningAppName
+        // One per run: each app is asked for its web tree at most once in it.
+        components.elements = AXElementSource(askAppsForAccessibility: cfg.askAppsForAccessibility)
         return components
     }
 
@@ -367,5 +372,13 @@ public struct LiveContext: ActionContextProvider, TargetIdentifying, AppLauncher
     public func related(_ a: TargetToken, _ b: TargetToken) async -> Bool? {
         guard let x = a.value(as: AXRef.self), let y = b.value(as: AXRef.self) else { return nil }
         return await targets.related(x, y)
+    }
+
+    /// For the near-miss check of a click (docs/agent-loop.md, "A click just outside the working
+    /// window"): the app's name and whether it has a Dock icon, from the workspace, and its
+    /// focused window's frame, from Accessibility. Nil when no app runs with that pid.
+    public func appFacts(pid: Int32) async -> AppFacts? {
+        guard let f = await targets.app(pid: pid) else { return nil }
+        return AppFacts(name: f.name, isRegular: f.isRegular, focusedWindowFrame: f.focusedWindowFrame)
     }
 }

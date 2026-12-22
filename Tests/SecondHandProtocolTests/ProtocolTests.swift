@@ -442,12 +442,29 @@ func run(_ chunks: [String], instantTyping: Bool) -> Normalized {
                  "`open-app \"Safari\"`, `key cmd+l`, `type \"example.com\"`, `key return` in one reply",
                  "Second Hand checks the focus before each keyboard command and holds the rest back when the focus is not where it should be; a new frame follows.",
                  "A new frame comes after every turn, taken when the screen has settled. Do not spend a turn on `wait-change` alone.",
-                 "After keyboard commands, write `done` in the same reply when the last one plainly completes the task.",
-                 "After clicks, drags or scrolls, look at the new frame first: end your reply, and write `done` in the next one if the frame shows the task is complete.",
+                 "After keyboard commands, write `done` in the same reply when the last one plainly completes the task, and after clicks by id (`click e7`) too.",
+                 "After clicks by coordinates, drags or scrolls, look at the new frame first: end your reply, and write `done` in the next one if the frame shows the task is complete.",
                  "Do not narrate routine steps with `say`.",
                  "Use `confirm` before anything destructive, irreversible, or involving money, messages to other people, or account settings."] {
         #expect(flat.contains(rule), "\(rule)")
     }
     #expect(!flat.contains("end your turn"), "open-app, Return, Escape, Tab and shortcuts no longer end the turn")
     #expect(!flat.contains("stop and look"))
+}
+
+/// The prompt tells the model about the element list: what it is, to prefer `click eN` for
+/// what it holds, coordinates for the rest, and that ids belong to the newest list only.
+@Test func promptTellsTheModelToClickListedElementsById() throws {
+    let flat = try ActionLanguagePrompt.render(coordinateSpace: .pixels).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    for rule in ["Each picture may come with a list of the elements you can click by id, one per line, such as `e7 button \"Save\" 412,88`.",
+                 "Prefer `click e7` for anything in the list: Second Hand finds that element again right before it clicks, so the click cannot miss it.",
+                 "Use coordinates only for things the list does not hold.",
+                 "Ids belong to the newest list only; an id from an earlier list means nothing now.",
+                 "click eN [right] [x2] click element N of the newest list (preferred)",
+                 "and `click eN` when a button is in the list."] {
+        #expect(flat.contains(rule), "\(rule)")
+    }
+    // The example in the prompt parses as a click by id.
+    var parser = ActionStreamParser()
+    #expect(parser.feed("click e7\n").map(\.command) == [.clickElement(ElementID(7), button: .left, count: 1)])
 }

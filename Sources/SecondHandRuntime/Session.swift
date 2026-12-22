@@ -223,7 +223,8 @@ public actor Session {
         let deps = AgentDependencies(frames: c.frames, executor: hands, overlay: ObservingOverlay(inner: c.overlay, emit: emit),
                                      model: actor.session, safety: c.safety, context: c.context, clock: c.clock,
                                      roles: roles, audit: trail, latch: latch, targets: c.context as? any TargetIdentifying,
-                                     launcher: (c.context as? any AppLauncher).map { ObservingLauncher(inner: $0, emit: emit) })
+                                     launcher: (c.context as? any AppLauncher).map { ObservingLauncher(inner: $0, emit: emit) },
+                                     elements: c.elements)
         let loop = AgentLoop(dependencies: deps, settings: options.agent)
         self.loop = loop
         latency = loop.latency

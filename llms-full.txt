@@ -369,6 +369,7 @@ model-facing prompt in `Sources/SecondHandProtocol/Resources/action-language-pro
 | duration | `500`, `500ms`, `1.5s` | Milliseconds unless suffixed `s`. |
 | frame id | `12` or `f12` | Unsigned integer, as shown to the model. |
 | element id | `e7` | `e` and an integer of 1 or more (any case), as listed in the turn's element list. `e0`, `e-3`, `ex` are rejected. |
+| element label | `"Save"` | A string as above, naming a listed element by its label. Unterminated or blank labels are rejected (a click must name exactly what it means). |
 
 ### Coordinates
 
@@ -388,40 +389,69 @@ extent   = pictureSize (pixels) | 1000x1000 (norm1000)
 The result is clamped onto the display (the far edge maps to its last physical
 pixel). Lengths (circle radius, box size) scale the same way.
 
-### Element ids
+### Element clicks
 
 A turn may come with an element list for its picture: the controls of the front window
 that can be clicked, read from Accessibility (docs/hands.md, "The element list"). The
-model can click one by its id instead of aiming at pixels:
+model clicks one by its label instead of aiming at pixels:
 
 ```
-Elements in Calculator (click by id, e.g. click e1):
-e1 button "All Clear" 477,472
-e2 button "4" 477,551
+Elements in Calculator (click by label, e.g. click "All Clear"):
+button "All Clear" 477,472
+button "4" 477,551
+e9 button "" 640,472
+e31 link "Edit" 400,300
+e35 link "Edit" 400,340
+button "Delete" 640,551 disabled
 More elements exist; use coordinates for them.
 ```
 
-Each line is the id, a one-word role (`button`, `link`, `field`, `checkbox`, `radio`,
-`tab`, `popup`, `menu`, `item`, `slider`, `row`), the label in quotes and the center in
-the session's coordinates. A disabled element ends with `disabled`. The last line appears
-only when the list was cut short. Ids are stable inside one list only: an earlier turn's
-list is replaced by `(Elements list no longer shown.)`.
+Each line is a one-word role (`button`, `link`, `field`, `checkbox`, `radio`, `tab`,
+`popup`, `menu`, `item`, `slider`, `row`), the label in quotes and the center in the
+session's coordinates. A line starts with its id only where the label cannot name the
+element: the label is empty, longer than 40 characters, or shared with another listed
+element. The header's example is the first line without an id (`click by id, e.g. click
+e1` when every line has one). A disabled element ends with `disabled`. The last line
+appears only when the list was cut short. Elements whose center is off the picture are
+not listed and share no label. Ids are stable inside one list only: an earlier turn's
+list is replaced by `(Elements list no longer shown.)`. Live, fast models often wrote the
+wrong id for the label they meant (e16, "2", for "6"); with labels the loop does the lookup.
 
-`click eN`, `double-click eN`, `right-click eN` (and the other click aliases) click the
-center of element N. The id takes the place of the point; button and count options
-follow as usual (`click e7 right`, `click e3 x2`). `at` is not accepted with an id.
-The parser yields `Command.clickElement(id, button:, count:)`, a `.pointer` command with
-no `anchor`. The agent loop finds the element again right before it clicks
-(`ElementSource.locate`), turns the command into a `click x,y` at its center
+`click "Label"`, `double-click "Label"`, `right-click "Label"` (and the other click
+aliases) click the center of the listed element with that label; `click eN` clicks
+element N, and `click eN "Label"` names both. The target takes the place of the point;
+button and count options follow as usual (`click "Save" right`, `click e3 x2`). `at` is
+not accepted with a target. The parser yields `Command.clickElement(target, button:,
+count:)` with an `ElementTarget` (`.id`, `.label`, `.idAndLabel`), a `.pointer` command with
+no `anchor`.
+
+The agent loop picks the element from the list sent with the frame the command is bound
+to (`ElementListText.pick`; the newest list unless a `frame` line names an older picture,
+whose list counts only while the loop keeps it, the newest 4), finds it again right before
+it clicks (`ElementSource.locate`), turns the command into a `click x,y` at its center
 (`Command.resolved(at:)`), and reviews and runs that (docs/agent-loop.md, "The element list
-in a turn"). An id refers to the list sent with the frame the command is bound to, so with
-the newest list unless a `frame` line names an older picture (whose list counts only while
-the loop keeps it, the newest 4). When the element is not in that list, or it is gone,
-disabled, covered or off screen, nothing is clicked, the receipt says why (`not run: e7 is
-gone; you now see the newest screen. Pick it from the new list.`), and the rest of the turn is
-held back, like after a stale click. Hands never posts an element click itself: one that
-reaches it as written is refused (`unsupported: the agent loop clicks an element by id at the
-point it finds`), since it has no point.
+in a turn"). Labels compare trimmed, with runs of whitespace as one space, without case,
+and with `…` and `...` the same (`ElementLabel.key`, the one rule for the list's "shared"
+and for the pick); no prefix or fuzzy matching. Only listed elements count.
+
+- A label one listed element has: that element (a "label-checked" click).
+- A label no listed element has: not run, `not run: no element is labelled "6"; you now see
+  the newest screen. Pick it from the new list.`
+- A label several listed elements have: not run, `not run: "Edit" is the label of e31, e35;
+  click one by id from the new list.`
+- An id with a label: that element when its label matches (label-checked); otherwise the
+  one element with that label, and the receipt says so (`#3 ok: clicked "6" (e13, not
+  e16)`); otherwise not run, as for the label alone.
+- A bare id: only if its line showed its id; otherwise `not run: e5 is not an id in the
+  newest list; click by label.` An id the list does not hold: `not run: e9 is not in the
+  element list; ...`. A click by a bare id is not label-checked.
+
+When the picked element is gone, disabled, covered or off screen, nothing is clicked and
+the receipt names it by label or id (`not run: "4" is gone; you now see the newest screen.
+Pick it from the new list.`). Whenever a click on a listed element is not run, the rest of
+the turn is held back, like after a stale click. Hands never posts an element click
+itself: one that reaches it as written is refused (`unsupported: the agent loop clicks a
+listed element at the point it finds`), since it has no point.
 
 ## Commands
 
@@ -431,7 +461,7 @@ point it finds`), since it has no point.
 |---|---|
 | `frame <id> [command]` | Bind following commands to frame `id`. Before any `frame` line, commands bind to the parser's `initialFrame` (the agent sets it to the frame sent with the turn). One command may follow on the same line (Lines, above). |
 | `move x,y [instant\|fast\|smooth]` | Move the pointer. No speed: executor default. |
-| `click [x,y \| eN] [left\|right\|middle] [xN]` | Click; `xN` = click count 1...10 (`x2` double). No point: click where the pointer is. `eN`: the center of element N of the turn's element list (Element ids, above). Options in any order; `at x,y` also accepted. Aliases: `double-click`, `triple-click`, `right-click` (also `doubleclick`, `dclick`, `rightclick`, `rclick`). |
+| `click [x,y \| "Label" \| eN \| eN "Label"] [left\|right\|middle] [xN]` | Click; `xN` = click count 1...10 (`x2` double). No point: click where the pointer is. `"Label"`, `eN`: the center of that element of the turn's element list (Element clicks, above). Options in any order; `at x,y` also accepted. Aliases: `double-click`, `triple-click`, `right-click` (also `doubleclick`, `dclick`, `rightclick`, `rclick`). |
 | `drag x,y -> x,y` | Left-button drag. `->`, `→` or `to`, or nothing between points. |
 | `scroll dy[,dx] [at x,y]` | Wheel notches. Positive `dy` scrolls down (reveals content below), positive `dx` right. Also `scroll up\|down\|left\|right [n]` (default 3). No `at`: under the pointer. |
 | `type "text"` | Type the text. Streams (below). Trailing text after the closing quote is ignored (`.repaired`), never rejected, so streaming and whole-line parsing always agree. |
@@ -494,13 +524,21 @@ Rules the agent applies to keys and typing (the language itself is unchanged):
   Return, and `\t` is Tab.
 - `type` never types other control characters (below U+0020 except Tab, and U+007F); such
   a command is refused.
-- `done` is taken at once by default, after keyboard input or no input. A `done` in the same
-  reply as pointer input (a click by coordinates of any button and count, a drag, a scroll, a
-  move, a held or released button) does not run: the model has not seen what that input did,
-  so the next turn, with the picture after it, may say `done`. When every pointer command of
-  the turn was a click by id that found its element and ran, the `done` is taken at once.
-  With the watcher's check turned on (`--verify-done always|unseen`), a `done` in the same
-  turn as any input is checked against the screen before it is accepted.
+- A `done` is taken only when the model has seen a picture taken after the last input that
+  ran. A `done` in the same reply as any input that ran (keys, typing, clicks of any kind,
+  drags, scrolls, moves, held or released buttons, `open-app`) does not run (`not run: you
+  have not seen the result of your actions yet; look at the new picture and write done if it
+  shows the task is complete, or correct it.`), so the next turn, with the picture after it,
+  may say `done`. Live, with `done` taken at once, 2 of 7 keyboard-only runs and 3 of 6
+  element-click runs reported done with a wrong result. A `done` with no input in its turn
+  is taken at once. `doneUnseen` (`--done-unseen`, for measurement) restores the earlier
+  rule: taken at once unless input by coordinates ran in the turn; faster by one model
+  call, but a wrong result can be reported as done. With the watcher's check turned on
+  (`--verify-done always|unseen`), a `done` in the same turn as any input is checked
+  against the screen before it is accepted.
+- A line that looks like a command but does not parse (`invalidArguments`, `lineTooLong`)
+  stops the rest of the turn: nothing after it runs, a `done` after it is not taken, and
+  what ran before it stands (docs/agent-loop.md, "A line that does not parse").
 - In a messaging or mail app, and in a browser's message box, Return asks the user first.
 
 ### Keys
@@ -542,21 +580,27 @@ first, as soon as the `type "` is seen.
 
 `ParseIssue`: line number, line text, kind (`notACommand`, `invalidArguments`,
 `repaired`, `lineTooLong`), message, and the `seq` for `repaired`. Read them with
-`takeIssues()`; the agent sends `invalidArguments` issues back to the model.
+`takeIssues()`; the agent sends `invalidArguments` and `lineTooLong` issues back to the
+model. `feedItems(_:)` and `finishItems()` give the commands and the issues together in
+stream order (`ParserItem`): an issue comes after the commands of the lines before it and
+before those after it, however the text is chunked. The agent loop uses them to stop a
+turn at a line that does not parse (`ParseIssue.Kind.dropsALine`).
 
 ## Serializer
 
 `Command.line` writes the canonical form. For every command in canonical form
-(lowercase character keys, click count 1...10, element ids 1 or more, non-negative
-sizes), `parse(cmd.line) == cmd` (property-tested). `typeDelta(s)` serializes as
-`type "s"`, `clickElement` as `click e7 [button] [xN]`. The serializer never writes a
+(lowercase character keys, click count 1...10, element ids 1 or more, element labels not
+blank, non-negative sizes), `parse(cmd.line) == cmd` (property-tested). `typeDelta(s)`
+serializes as `type "s"`, `clickElement` as `click "Label" [button] [xN]`, `click e7 ...`
+or `click e7 "Label" ...`. The serializer never writes a
 frame prefix: a `frame` command is its own line.
 
 ## Receipts back to the model
 
 Each command produces a `Receipt`; the next turn lists them as `#<seq> <outcome>`:
 `ok`, `stale` (screen changed near the target first), `blocked: reason`,
-`interrupted`, `failed: reason`, `needs-user`, and `not run: reason`.
+`interrupted`, `failed: reason`, `needs-user`, and `not run: reason`. A receipt's `note`
+follows its outcome: `#3 ok: clicked "6" (e13, not e16)`.
 
 `not run` is not a failure. The command was held back, most often because the
 keyboard focus after an earlier command of the same turn (`open-app`, Return,
@@ -591,6 +635,13 @@ apply.`
     stay for everything the list does not hold.
 12. **A frame prefix on the line** is accepted because one model writes it that way in
     about 1 reply in 20; rejecting the whole line lost the click.
+13. **Labels before ids.** Every click by id landed on its element, but the fast models
+    often wrote the wrong id (Calculator, "46 times 19": wrong on the first attempt in 5 of
+    6 runs). They know the label they want; the loop does the lookup from label to element,
+    and shows an id only where a label cannot name the element.
+14. **A line that does not parse stops the turn.** The model wrote the rest of the turn
+    expecting that line to run: a `key return` whose `type` was lost sends whatever is in
+    the box.
 
 ---
 
@@ -657,15 +708,18 @@ user text ──► idle→thinking
   parser = ActionStreamParser(initialFrame: sent frame id)
 
 model.events:
-  .actionText(t) ─► parser.feed(t) ─► each ParsedCommand, in order:             [send→first token]
+  .actionText(t) ─► parser.feedItems(t) ─► each ParsedCommand or ParseIssue, in order: [send→first token]
+     a line that does not parse (invalidArguments, lineTooLong) ─► the rest of the turn held
+                back, a `done` after it not taken (see "A line that does not parse")
      first one ─► thinking→acting                                                [first token→first command]
      .binding   ─► nothing (parser already rebound)
      .pointer/.keyboard:
         mapper  = CoordinateMapper(frameInfo(cmd.frame).geometry, sent pixel size, session space)
-        click eN: elements.locate(N, in: the list kept with cmd.frame) ─► its center, mapped to
-                  the picture: cmd = click x,y (same button and count), and on as below without
-                  the stale check; a miss ─► receipt `not run: eN is gone; ...`, rest of the turn
-                  held back (see "The element list in a turn")
+        click "Label" / eN / eN "Label": ElementListText.pick(in: the list kept with cmd.frame),
+                  then elements.locate(it) ─► its center, mapped to the picture: cmd = click x,y
+                  (same button and count), and on as below without the stale check; a miss ─►
+                  receipt `not run: "4" is gone; ...`, rest of the turn held back (see "The
+                  element list in a turn")
         stale   = frames.hasChanged(since: cmd.frame, until: frame before this turn's first input,
                                     near: mapper(anchor), radius: 48pt)
                   (changes the turn's own input caused never make a chained command stale)
@@ -686,9 +740,8 @@ model.events:
      .app:     open-app ─► launcher: resolve, safety, the person's input, open, wait until in front
      .overlay: overlay.draw(cmd, mapper)
      .user:    say ─► UI/TTS; ask/confirm ─► waitingForUser; done ─► remember done
-               (without verifyDone, after pointer input in the same turn other than clicks by
-               id that ran: not run, the next turn looks first; see "`done` is taken at once by
-               default")
+               (without verifyDone, after input in the same turn: not run, the next turn looks
+               first; see "`done` waits for the picture after the last input")
   .textDelta ─► UI only;  .speech ─► audio out
   .turnFinished ─► parser.finish() (run the rest) ─► turnDrained(done:)
   .retrying(error, afterSeconds:) ─► not a reply: the first-byte clock restarts when the
@@ -1035,7 +1088,11 @@ turn's latest successful `open-app` brought to the front. *Takes typing* is
    held back (`key cmd+t ended this turn`).
 3. After a successful `open-app`, once the app is in front, the next keyboard command reads
    the app's focus (up to `shortcutFocusWaitMs` for it to arrive in the app with that bundle
-   id), marked `notSeen`, and that app is the working app. While it is not seen, a shortcut
+   id and for the front-app reading to name that app too), marked `notSeen`, and that app
+   (the focus's own) is the working app. Live, the focus can be in the opened app while the
+   front-app reading (the workspace's frontmost app, refreshed only when the main run loop
+   turns) still names the app in front before; taking that reading made the old app the
+   working app, and a `type` after `key cmd+n` was held back. While it is not seen, a shortcut
    runs; a `type` runs only into an element that takes typing; Return, Enter, Space and
    Escape are held back (`open-app ended this turn`). The mark clears when a shortcut of
    this turn ran (rule 2 then applies, also when the focus did not move: Command-L on an
@@ -1073,23 +1130,29 @@ reads that list.) A Return still needs a yes where the safety policy asks for on
 
 **Sending needs a yes.** The safety policy asks before a send (docs/brain.md, Safety).
 
-**`done` is taken at once by default.** Without `verifyDone` (off by default) the loop makes
-no watcher call for `done`. A `done` in a turn that ran keyboard input only, or no input, is
-taken at once: the model is told to write `done` in the same reply when its last keyboard
-command plainly completes the task. A `done` in the same reply as pointer input (a click of
-any button and count, a drag, a scroll, a move, a held or released button), whatever that
-input's receipt, is not: it was written before the model could see what the clicks did, and
-in live runs they had often missed (a wrong result on screen, reported as success). It does
-not run (`not run: you have not seen the result of your clicks yet; look at the new picture
-and write done if it shows the task is complete, or correct it.`), nor does anything after
-it in that reply; the turn ends as a normal turn, the screen settles, and the next turn, with
-the picture after the clicks, may say `done` (taken at once if it runs no pointer input). One
-exception: when every pointer command of the turn was a click by id (`click e7`) that found its
-element and ran with an `ok` receipt, the `done` is taken at once, since such a click cannot
-miss its element. A click by id that Hands refused, or any click by coordinates, drag, scroll,
-move or held button in the same turn, keeps the hold. The prompt says so: after keyboard
-commands and clicks by id, `done` may follow in the same reply; after clicks by coordinates,
-drags or scrolls, look at the new frame first.
+**`done` waits for the picture after the last input.** Without `verifyDone` (off by default)
+the loop makes no watcher call for `done`, and takes a `done` only when the model has seen a
+picture taken after the last input that ran. A `done` in the same reply as any input that ran
+(keys, typing, a click of any kind and count, a drag, a scroll, a move, a held or released
+button, `open-app`), whatever that input's receipt, was written before the model could see what
+that input did. Live, with `done` taken at once, 2 of 7 keyboard-only runs reported done with a
+wrong result (one typed `58*37=` and pressed Return, which repeated the multiplication; one lost
+its `type` line and still pressed Return), and 3 of 6 element-click runs did the same. Such a
+`done` does not run (`not run: you have not seen the result of your actions yet; look at the
+new picture and write done if it shows the task is complete, or correct it.`), nor does
+anything after it in that reply; the turn ends as a normal turn, the screen settles, and the
+next turn, with the picture after that input, may say `done` (taken at once if it runs no
+input). The prompt says so: after a command that acts, end the reply and look at the new frame.
+
+`doneUnseen` (off; `secondhand run --done-unseen`, the settings file's hidden `doneUnseen`)
+restores the earlier rule, for measurement: a `done` is taken at once unless input by
+coordinates ran in its turn (keyboard input, `open-app` and clicks on listed elements that ran
+with an `ok` receipt do not hold it; a click by coordinates, a drag, a scroll, a move, a held
+button or a click on a listed element that Hands refused does, with the receipt words `clicks`
+or `mouse input`). The actor's prompt then says `done` may follow keys and clicks on listed
+elements in the same reply (`AgentPrompts.system(for:coordinateSpace:doneUnseen:)`, set through
+`LiveConfiguration.doneUnseen`). It is faster by one model call, but a wrong result can be
+reported as done.
 With `verifyDone` (`--verify-done always` or `unseen`) a blind `done` is not a result: a
 `done` in a turn where input ran was written before the model could see what that input did,
 so it is always checked by the watcher from a fresh frame, whatever
@@ -1124,17 +1187,17 @@ Cost, in actor turns, for a model that looks:
 | Three lines into a browser text area | 1 |
 | `open-app "TextEdit"`, Command-N, type (the new window's text area focused 600 ms after Command-N) | 1 |
 | Clicks by coordinates that complete the task (Calculator's keys), `done` in the same reply | 2 (the second only says `done`) |
-| Clicks by id that complete the task (`click e4`, `click e12`), `done` in the same reply | 1 |
+| Clicks by label that complete the task (`click "4"`, `click "="`), `done` in the same reply | 2 (1 with `doneUnseen`) |
 
-Without `verifyDone`, a flow whose clicks by coordinates end the task takes one more turn (the
-`done` after it). With `verifyDone`, the flows with a `done` after input add one watcher check
+Without `verifyDone`, every flow that ends the task with input takes one more turn (the `done`
+after it), whatever the input: the counts above are the turns that act. With `verifyDone`, the flows with a `done` after input add one watcher check
 instead.
 
 ## The element list in a turn
 
 A fast vision model aims badly at small targets, and each miss costs a turn. So every actor
-turn also tells the model which elements of the front window it can click by id, and the loop
-finds such an element again at click time (`AgentSettings.elementList`, on by default; the
+turn also tells the model which elements of the front window it can click by label, and the
+loop finds such an element again at click time (`AgentSettings.elementList`, on by default; the
 contract is `ElementSource` in Core, docs/hands.md "The element list").
 
 **The read.** At the start of each actor turn the loop asks `AgentDependencies.elements` for a
@@ -1152,26 +1215,42 @@ calls never do. Without an element source, with the setting off (`secondhand run
 the source gives no snapshot, the turn runs as before, with no list. With the setting off or
 no source the loop does not even ask.
 
-**A click by id.** `click eN` (any button, any count) binds to a frame like any command (the
-turn's own unless a `frame` line says otherwise). Before the safety review and before anything
-is posted the loop takes the list kept with that frame and asks `ElementSource.locate` where
-element N is now. When it is found, its center is mapped to the picture's coordinates with that
+**The list's lines.** A line starts with its id only where the label cannot name the element:
+an empty label, one longer than 40 characters, or one another listed element shares
+(`ElementListText.idsShown`, by `ElementLabel.key`: trimmed, whitespace runs as one space, no
+case, `…` as `...`). The header's example is the first line without an id: `Elements in
+Calculator (click by label, e.g. click "All Clear"):`. `secondhand elements --list` prints
+the same text (centers in screen points).
+
+**A click on a listed element.** `click "Label"`, `click eN` and `click eN "Label"` (any
+button, any count) bind to a frame like any command (the turn's own unless a `frame` line says
+otherwise). Before the safety review and before anything is posted the loop takes the list kept
+with that frame and picks the element (`ElementListText.pick`, docs/action-language.md,
+"Element clicks"): a label names the one listed element with it; an id with a label, that
+element when its label matches, else the one element with the label (the receipt then says
+`ok: clicked "6" (e13, not e16)`); a bare id, only an element whose line showed its id. Those
+picked by a label are label-checked (`labelClicks` in the timing log). Then it asks
+`ElementSource.locate` where that element is now. When it is found, its center is mapped to the picture's coordinates with that
 frame's mapper and the command becomes `click x,y` with the same button and count
 (`Command.resolved(at:)`); from there it runs as a click by coordinates: the target lookup, the
 safety policy (and the safety model, beside a confirmation), check A after a prompt, the audit
 (which records the click that ran, `click 412,88`), the focus after the click. Two checks are
 skipped: the pixel stale check, because `locate` has just shown the element is there and on
-top, and the near-miss guard (below), for the same reason. The model's line (`click e7`) stays
-the command's source line.
+top, and the near-miss guard (below), for the same reason. The model's line (`click "4"`)
+stays the command's source line.
 
 **A miss.** When there is no list for that frame (none was sent, it is older than the newest 4,
-or it came from a turn whose read was too late), the id is not in it, or `locate` answers that
-the element is gone, disabled, covered or off screen, or its center now lies outside the
-picture, nothing is posted. The command's receipt says why, in `ElementMiss.words`:
+or it came from a turn whose read was too late), the pick finds no one element, or `locate`
+answers that the element is gone, disabled, covered or off screen, or its center now lies
+outside the picture, nothing is posted. The command's receipt says why; a picked element is
+named by its label when it was picked by one, else by its id (`ElementMiss.words`):
 
+- `not run: no element is labelled "6"; you now see the newest screen. Pick it from the new list.`
+- `not run: "Edit" is the label of e31, e35; click one by id from the new list.`
+- `not run: e5 is not an id in the newest list; click by label.`
 - `not run: e7 is not in the element list; you now see the newest screen. Pick it from the new list.`
-- `not run: e7 is gone; you now see the newest screen. Pick it from the new list.`
-- `not run: e7 is disabled; ...`, `not run: e7 is covered by something else; ...`, `not run: e7 is off screen; ...`
+- `not run: "4" is gone; you now see the newest screen. Pick it from the new list.`
+- `not run: "Delete" is disabled; ...`, `not run: e7 is covered by something else; ...`, `not run: e7 is off screen; ...`
 
 Like a stale click, the rest of the turn is held back (`not run: #3 did not find its element,
 so the rest of the turn did not run; you now see the newest screen. Send this again if it still
@@ -1179,6 +1258,26 @@ applies.`, and one line in the next turn: `#1 ran; #4 was not run because #3 did
 element, ...`), and the next turn, with a new picture and a new list, starts without a settle
 unless input ran. Its timing line ends `heldBack`.
 
+
+## A line that does not parse
+
+A line that looks like a command but does not parse (`ParseIssue.Kind.invalidArguments`, such
+as `type hello` without quotes or `key bogus+`, or `lineTooLong`) stops the rest of the turn.
+The model wrote the lines after it expecting it to run: live, a `type` line was lost, `key
+return` ran alone and `done` ended the task; in a chat app that sends whatever is in the box.
+The parser gives its issues in stream order (`ActionStreamParser.feedItems`), so the loop
+sees the bad line between the commands before and after it, in streaming and classic mode
+alike. On one, nothing more from that turn runs: later input and `open-app` get the receipt
+`not run: line 2 of your reply was not understood, so the rest of the turn did not run; you
+now see the newest screen. Send this again if it still applies.`, a `done` after it gets the
+same receipt and is not taken, and the model's stream is cut off. What ran before the line
+stands. The next turn carries the issue (`These lines were not understood and did not run:
+line 2 (invalidArguments): ...`) and one line about what ran (`#1 ran; #2 was not run because
+line 2 of your reply was not understood, ...`), after the usual settle. Prose (`notACommand`)
+stays ignored and never stops a turn; a repaired line (`repaired`) runs. A bad line after a
+`done` that was taken changes nothing. The loop sends `AgentUpdate.parseIssue` as it finds
+one; the CLI trace prints it as `  < line 2 invalidArguments: type: expected quoted text`
+(kind and message, never the line). The turn's timing line ends `heldBack`.
 
 ## A click just outside the working window
 
@@ -1204,8 +1303,8 @@ no focused window), the click runs as before. The facts come from
 context (`LiveContext`, SecondHandRuntime) answers it from the system backend
 (`AXBackend.app(pid:)`, docs/hands.md): the app's name and whether its activation policy is
 regular, from the workspace's running app, and its focused window's frame, from Accessibility
-(read only for a regular app). A click by id is never held back here: `locate` found its
-element at that point and on top, so a working app's popover or menu just over its window's
+(read only for a regular app). A click on a listed element is never held back here: `locate`
+found its element at that point and on top, so a working app's popover or menu just over its window's
 edge is clicked.
 
 ## Opening apps (`open-app`)
@@ -1367,7 +1466,7 @@ a strict older decoder fails cleanly on the new stage names) a `task` object wit
 recorded. Version 1 reports still decode, with `task` nil. Each turn's `turnTotal` sample
 also has `requestsSent` (copies of the actor request sent, as in the timing log) and the
 turn's element numbers, as in the timing log: `elementsMs`, `elementsCount`,
-`elementsTruncated`, `elementClicks`, `pointClicks` (`TurnElementNumbers`; on no other
+`elementsTruncated`, `elementClicks`, `labelClicks`, `pointClicks` (`TurnElementNumbers`; on no other
 sample). `secondhand run
 --latency-json` writes this report plus `usage`, `prompts` and `turns`. Frame → first command
 (the readiness headline) is recorded directly as `frameToFirstCommand`; it equals
@@ -1400,7 +1499,8 @@ empty reply, a retryable error) has a line for each try.
 | `elementsMs` | the element list's read, from its start to the snapshot (or, too late, to when the request stopped waiting); absent when the turn asked for no list (setting off, no element source) |
 | `elementsCount` | elements in the list sent with the picture; 0 when the read gave none, came too late, or none lay on the picture; absent when no list was asked for |
 | `elementsTruncated` | the read stopped at its budget or cap (`true`/`false`); absent when no snapshot came |
-| `elementClicks`, `pointClicks` | clicks that ran with an `ok` receipt: by id (found and clicked), and by coordinates or where the pointer is |
+| `elementClicks`, `pointClicks` | clicks that ran with an `ok` receipt: on listed elements (found and clicked), and by coordinates or where the pointer is |
+| `labelClicks` | of `elementClicks`, those whose element was picked by its label (`click "4"`, `click e2 "4"`); never the label itself |
 
 Numbers, booleans and those words only: never the task, a command, a receipt, an element's
 label, an app's name or any text from a model.
@@ -1444,9 +1544,10 @@ without element identities (tests, the script runner) every drop re-plans as bef
 radius 48 pt, JPEG quality 0.7, longest wait for a barged-in utterance to end
 (`maxSpeechWaitMs`) 30 s. No planner call before the first turn (`planFirst` false;
 `secondhand run --plan-first` turns it on; the app's "Plan before acting" is off by default).
-`done` is taken at once, with no watcher call (`verifyDone` false; `--verify-done never`),
-except one in the same reply as pointer input other than clicks by id that ran: it waits for
-the next turn's picture. Every actor turn carries the element list (`elementList` true;
+`done` is taken with no watcher call (`verifyDone` false; `--verify-done never`), once the model
+has seen a picture after the last input that ran: one in the same reply as input waits for the
+next turn's picture (`doneUnseen` false; `--done-unseen` takes it at once after keys and clicks
+on listed elements). Every actor turn carries the element list (`elementList` true;
 `--no-elements` off), read within `elementListBudgetMs` (80 ms) and `elementListMaxElements`
 (150), and waited for at most `elementListCallMs` (150 ms) longer.
 `--verify-done always` checks every `done` with the watcher, and a `done` written in the same
@@ -2153,10 +2254,11 @@ the actor's turn to end.
 - **Watcher**: classifies stalls after `stallTurns` (3) turns without a screen change
   (PROGRESSING / STUCK / BLOCKED; a second STUCK in a run ends it as failed, "No progress:
   <reason>."). It checks `done` only with `verifyDone` (off by default, `--verify-done
-  never`): without it `done` is taken at once with no watcher call, also in a turn that ran
-  keyboard input; one in the same reply as pointer input (a click, drag or scroll) does not
-  run, and the actor's next turn, with the picture after that input, may say `done` again
-  (docs/agent-loop.md). With it the watcher verifies `done` from a fresh frame (YES/NO; NO
+  never`): without it no watcher call is made, and a `done` is taken once the actor has seen a
+  picture after the last input that ran; one in the same reply as input (keys, typing, a
+  click, drag, scroll or `open-app`) does not run, and the actor's next turn, with the picture
+  after that input, may say `done` again (docs/agent-loop.md; `doneUnseen` restores taking it
+  at once after keys and clicks on listed elements). With it the watcher verifies `done` from a fresh frame (YES/NO; NO
   adds a note and the task continues; after `maxDoneRejections` (2) NOs the next `done` ends
   the run as done, not confirmed, with the last reason). `verifyDoneOnlyWhenUnseen` (off by default,
   `--verify-done unseen`) then skips the check when that turn ran no input, the screen
@@ -2573,7 +2675,7 @@ including ours.
 |---|---|
 | `move` | Glide (below) of `mouseMoved`, or `*MouseDragged` while a button is held. |
 | `click` | Approach glide (default speed), settle, then per click: down/up with `clickState` = 1, 2, 3... (count clamped 1...10). Right = `rightMouse*`, middle = `otherMouse*` button 2. Held modifiers go on the flags (`hold cmd` + `click` = cmd-click). |
-| `click eN` | `failed: unsupported: the agent loop clicks an element by id at the point it finds`, nothing posted (it has no point, so it is never a click where the pointer is). The agent loop resolves an element click to `click x,y` at the element's center before it reaches Hands. |
+| `click eN` | `failed: unsupported: the agent loop clicks a listed element at the point it finds`, nothing posted (it has no point, so it is never a click where the pointer is). The agent loop resolves an element click to `click x,y` at the element's center before it reaches Hands. |
 | `drag` | Approach, left down, `dragHold` pause, timed `leftMouseDragged` steps (at least `minSteps`), left up at the target. |
 | `scroll` | Approach if `at`, then one event per notch. Default pixel mode: 40 pt per notch, continuous; `.lines` uses line units. Language `+dy` (reveal below) becomes a negative wheel delta. Capped at 200 notches. |
 | `type`, `typeDelta` | As a person types (`TypingPlanner`): each character the current keyboard layout makes with one key press, with or without Shift or Option, is that key's down and up (its real key code, Shift and Option as `flagsChanged` around the keys that need them, the character also set as the event's text, the numeric-pad flag on keypad keys), held `pressDuration` (12 ms) with `typingKeyInterval` (8 ms) to the next key, a key every 20 ms, so apps that read key codes (Calculator) see every press. The typing layout is the current layout only, with no dead keys and the main block before the keypad (`SystemKeyboardLayout.typing`). Everything else goes as Unicode-only events (`CGEventKeyboardSetUnicodeString`, consecutive characters joined): characters the layout cannot make with one press (an accented letter that needs a dead key, emoji, other scripts), letters while Caps Lock is on (so their case is as written), all text while an input method is the current input source, and all text while Hands itself holds a modifier (`hold shift`). Text is cut into chunks of 20 UTF-16 units, split only between grapheme clusters (a longer single cluster splits between scalars, never inside a surrogate pair). `\n`/`\r\n`/`\r` press Return, `\t` presses Tab. Never the clipboard. `type` with `textAlreadyStreamed` types nothing and returns `ok`. |
@@ -2751,9 +2853,10 @@ those 50 ms. Tests: `Tests/SecondHandInputTests/ContextHandoffTests.swift`.
 
 ## The element list
 
-The model may click an element by id (`click e7`, docs/action-language.md, "Element
-ids") instead of aiming at pixels. The ids come from a list of the clickable elements of
-the front window, read from Accessibility. The contract is `ElementSource` in Core
+The model may click a listed element by its label (`click "Save"`, or `click e7` where a line
+shows an id; docs/action-language.md, "Element clicks") instead of aiming at pixels. The labels
+and ids come from a list of the clickable elements of the front window, read from
+Accessibility. The contract is `ElementSource` in Core
 (`Sources/SecondHandCore/Elements.swift`); `AXElementSource` reads the live tree and
 `FakeElementSource` (SecondHandTesting) stands in for it in tests.
 
@@ -2844,8 +2947,9 @@ the current picture and keep only `(Elements list no longer shown.)` in the hist
 (docs/brain.md).
 
 **In a turn.** The agent loop reads a snapshot at the start of every actor turn, beside the
-picture's encode, sends its text with the picture, and finds an element again when the model
-writes `click eN` (docs/agent-loop.md, "The element list in a turn"). `secondhand elements
+picture's encode, sends its text with the picture, and picks and finds an element again when
+the model writes `click "Label"` or `click eN` (docs/agent-loop.md, "The element list in a
+turn"). `secondhand elements
 [--budget-ms N] [--max N] [--list]` takes one snapshot of the front window and prints the app,
 the count, the time the read took and whether it was cut short (with `--list` the text, centers
 in screen points), to measure real apps (docs/app.md, CLI).
@@ -3231,9 +3335,12 @@ Also in the runtime:
   overlay on/off, measured checks, voice (`VoiceSettings`: listen when the bar opens,
   run when I stop talking, end-of-speech pause, plan while I talk), plan before acting
   (`planFirst`), key commands per server, and two hidden settings with no UI, both on:
-  `elementList` (each actor turn carries the element list and the model may click by id;
-  `AgentSettings.elementList`) and `askAppsForAccessibility` (the element list may ask a
-  Chromium-based app once per run to build its web tree; `LiveConfiguration`, docs/hands.md).
+  `elementList` (each actor turn carries the element list and the model may click listed
+  elements by label; `AgentSettings.elementList`) and `askAppsForAccessibility` (the element
+  list may ask a Chromium-based app once per run to build its web tree; `LiveConfiguration`,
+  docs/hands.md), and one more, off: `doneUnseen` (a `done` is taken at once after keys and
+  clicks on listed elements; `AgentSettings.doneUnseen` and `LiveConfiguration.doneUnseen`;
+  faster by one model call, but a wrong result can be reported as done).
   Missing or bad fields decode as their defaults. API keys are never in settings: Keychain
   only.
 - `LiveEnvironment` gives each live run its own `AXElementSource`
@@ -3450,8 +3557,12 @@ one-line headline counts what is left ("Second Hand needs 3 permissions", "2 per
 left", "Restart to finish", "All set" with a green check), with a three-part progress
 under it. Each row has its name, one line ("See your screen", "Click and type for you",
 "Let you interrupt it"; the microphone, "Hear you", tagged Optional in its own card) and
-one thing on the right: Turn on, a spinner with "Waiting…" (the line then says "Switch on
-Second Hand in the list that opened."), "Restart needed", or "On". A footer says where the
+one thing on the right: Turn on, a spinner with "Waiting…", "Restart needed", or "On".
+While waiting, the line says what to do: after the system's own request for Screen
+Recording, Accessibility or Input Monitoring (macOS shows its prompt; System Settings does
+not open by itself) "Choose Open System Settings in the prompt, then switch on Second
+Hand."; after the app opened System Settings, and for the microphone (its prompt has
+Allow), "Switch on Second Hand in the list that opened." A footer says where the
 screen and the audio go. When any row needs a restart, one "Restart Second Hand" button
 under the list relaunches the app and reopens the same window (`ResumePoint`).
 
@@ -3651,20 +3762,23 @@ secondhand permissions
   planning after failed turns runs either way. The app's "Plan before acting" is the same.
 - `--verify-done always|unseen|never`: when the watcher checks a `done` against the
   screen. `never` (the default, `AgentSettings.verifyDone` off) makes no watcher call: a
-  `done` after keyboard input or none is taken at once, and so is one after clicks by id that
-  ran; a `done` in the same reply as other pointer input (a click by coordinates, a drag, a
-  scroll, a move) does not run, and the next turn, with the picture after it, may say `done`.
+  `done` with no input in its turn is taken at once; one in the same reply as input that ran
+  (keys, typing, clicks, drags, scrolls, `open-app`) does not run, and the next turn, with the
+  picture after it, may say `done`.
   `always` checks every `done`, and always one written in the same turn as input; `unseen`
   skips the check when the turn that wrote `done` ran no input and the screen did not change.
-- `--no-elements`: the actor's turns carry no element list and `click eN` is not run
-  (`AgentSettings.elementList` off). By default every turn has one (docs/agent-loop.md, "The
+- `--done-unseen`: a `done` is taken at once after keys and clicks on listed elements, and
+  the actor's prompt says so (`AgentSettings.doneUnseen`, `LiveConfiguration.doneUnseen`).
+  Faster by one model call, but a wrong result can be reported as done. For measurement.
+- `--no-elements`: the actor's turns carry no element list and `click "Label"` and
+  `click eN` are not run (`AgentSettings.elementList` off). By default every turn has one (docs/agent-loop.md, "The
   element list in a turn").
 - `--latency-json` writes the agent's latency report (report `version` 2: every
   `LatencyStage`, with `frameToFirstCommand`, and a `task` block with `startupMs`,
   `planMs`, `firstActionMs`, `doneCheckMs`, `teardownMs` and `totalMs`, each absent when
   not recorded; see docs/agent-loop.md; each turn's `turnTotal` sample has `requestsSent`,
   the copies of the actor request sent, and the element numbers `elementsMs`,
-  `elementsCount`, `elementsTruncated`, `elementClicks`, `pointClicks`) plus `usage` (tokens
+  `elementsCount`, `elementsTruncated`, `elementClicks`, `labelClicks`, `pointClicks`) plus `usage` (tokens
   per role: calls, input, output, cache read and write, model), `prompts` (each confirmation
   or question and its answer) and `turns`.
 - `--setup` takes a preset id or name, or a JSON file holding a `ModelSetup`

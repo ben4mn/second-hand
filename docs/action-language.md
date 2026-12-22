@@ -47,6 +47,7 @@ model-facing prompt in `Sources/SecondHandProtocol/Resources/action-language-pro
 | duration | `500`, `500ms`, `1.5s` | Milliseconds unless suffixed `s`. |
 | frame id | `12` or `f12` | Unsigned integer, as shown to the model. |
 | element id | `e7` | `e` and an integer of 1 or more (any case), as listed in the turn's element list. `e0`, `e-3`, `ex` are rejected. |
+| element label | `"Save"` | A string as above, naming a listed element by its label. Unterminated or blank labels are rejected (a click must name exactly what it means). |
 
 ### Coordinates
 
@@ -66,40 +67,69 @@ extent   = pictureSize (pixels) | 1000x1000 (norm1000)
 The result is clamped onto the display (the far edge maps to its last physical
 pixel). Lengths (circle radius, box size) scale the same way.
 
-### Element ids
+### Element clicks
 
 A turn may come with an element list for its picture: the controls of the front window
 that can be clicked, read from Accessibility (docs/hands.md, "The element list"). The
-model can click one by its id instead of aiming at pixels:
+model clicks one by its label instead of aiming at pixels:
 
 ```
-Elements in Calculator (click by id, e.g. click e1):
-e1 button "All Clear" 477,472
-e2 button "4" 477,551
+Elements in Calculator (click by label, e.g. click "All Clear"):
+button "All Clear" 477,472
+button "4" 477,551
+e9 button "" 640,472
+e31 link "Edit" 400,300
+e35 link "Edit" 400,340
+button "Delete" 640,551 disabled
 More elements exist; use coordinates for them.
 ```
 
-Each line is the id, a one-word role (`button`, `link`, `field`, `checkbox`, `radio`,
-`tab`, `popup`, `menu`, `item`, `slider`, `row`), the label in quotes and the center in
-the session's coordinates. A disabled element ends with `disabled`. The last line appears
-only when the list was cut short. Ids are stable inside one list only: an earlier turn's
-list is replaced by `(Elements list no longer shown.)`.
+Each line is a one-word role (`button`, `link`, `field`, `checkbox`, `radio`, `tab`,
+`popup`, `menu`, `item`, `slider`, `row`), the label in quotes and the center in the
+session's coordinates. A line starts with its id only where the label cannot name the
+element: the label is empty, longer than 40 characters, or shared with another listed
+element. The header's example is the first line without an id (`click by id, e.g. click
+e1` when every line has one). A disabled element ends with `disabled`. The last line
+appears only when the list was cut short. Elements whose center is off the picture are
+not listed and share no label. Ids are stable inside one list only: an earlier turn's
+list is replaced by `(Elements list no longer shown.)`. Live, fast models often wrote the
+wrong id for the label they meant (e16, "2", for "6"); with labels the loop does the lookup.
 
-`click eN`, `double-click eN`, `right-click eN` (and the other click aliases) click the
-center of element N. The id takes the place of the point; button and count options
-follow as usual (`click e7 right`, `click e3 x2`). `at` is not accepted with an id.
-The parser yields `Command.clickElement(id, button:, count:)`, a `.pointer` command with
-no `anchor`. The agent loop finds the element again right before it clicks
-(`ElementSource.locate`), turns the command into a `click x,y` at its center
+`click "Label"`, `double-click "Label"`, `right-click "Label"` (and the other click
+aliases) click the center of the listed element with that label; `click eN` clicks
+element N, and `click eN "Label"` names both. The target takes the place of the point;
+button and count options follow as usual (`click "Save" right`, `click e3 x2`). `at` is
+not accepted with a target. The parser yields `Command.clickElement(target, button:,
+count:)` with an `ElementTarget` (`.id`, `.label`, `.idAndLabel`), a `.pointer` command with
+no `anchor`.
+
+The agent loop picks the element from the list sent with the frame the command is bound
+to (`ElementListText.pick`; the newest list unless a `frame` line names an older picture,
+whose list counts only while the loop keeps it, the newest 4), finds it again right before
+it clicks (`ElementSource.locate`), turns the command into a `click x,y` at its center
 (`Command.resolved(at:)`), and reviews and runs that (docs/agent-loop.md, "The element list
-in a turn"). An id refers to the list sent with the frame the command is bound to, so with
-the newest list unless a `frame` line names an older picture (whose list counts only while
-the loop keeps it, the newest 4). When the element is not in that list, or it is gone,
-disabled, covered or off screen, nothing is clicked, the receipt says why (`not run: e7 is
-gone; you now see the newest screen. Pick it from the new list.`), and the rest of the turn is
-held back, like after a stale click. Hands never posts an element click itself: one that
-reaches it as written is refused (`unsupported: the agent loop clicks an element by id at the
-point it finds`), since it has no point.
+in a turn"). Labels compare trimmed, with runs of whitespace as one space, without case,
+and with `…` and `...` the same (`ElementLabel.key`, the one rule for the list's "shared"
+and for the pick); no prefix or fuzzy matching. Only listed elements count.
+
+- A label one listed element has: that element (a "label-checked" click).
+- A label no listed element has: not run, `not run: no element is labelled "6"; you now see
+  the newest screen. Pick it from the new list.`
+- A label several listed elements have: not run, `not run: "Edit" is the label of e31, e35;
+  click one by id from the new list.`
+- An id with a label: that element when its label matches (label-checked); otherwise the
+  one element with that label, and the receipt says so (`#3 ok: clicked "6" (e13, not
+  e16)`); otherwise not run, as for the label alone.
+- A bare id: only if its line showed its id; otherwise `not run: e5 is not an id in the
+  newest list; click by label.` An id the list does not hold: `not run: e9 is not in the
+  element list; ...`. A click by a bare id is not label-checked.
+
+When the picked element is gone, disabled, covered or off screen, nothing is clicked and
+the receipt names it by label or id (`not run: "4" is gone; you now see the newest screen.
+Pick it from the new list.`). Whenever a click on a listed element is not run, the rest of
+the turn is held back, like after a stale click. Hands never posts an element click
+itself: one that reaches it as written is refused (`unsupported: the agent loop clicks a
+listed element at the point it finds`), since it has no point.
 
 ## Commands
 
@@ -109,7 +139,7 @@ point it finds`), since it has no point.
 |---|---|
 | `frame <id> [command]` | Bind following commands to frame `id`. Before any `frame` line, commands bind to the parser's `initialFrame` (the agent sets it to the frame sent with the turn). One command may follow on the same line (Lines, above). |
 | `move x,y [instant\|fast\|smooth]` | Move the pointer. No speed: executor default. |
-| `click [x,y \| eN] [left\|right\|middle] [xN]` | Click; `xN` = click count 1...10 (`x2` double). No point: click where the pointer is. `eN`: the center of element N of the turn's element list (Element ids, above). Options in any order; `at x,y` also accepted. Aliases: `double-click`, `triple-click`, `right-click` (also `doubleclick`, `dclick`, `rightclick`, `rclick`). |
+| `click [x,y \| "Label" \| eN \| eN "Label"] [left\|right\|middle] [xN]` | Click; `xN` = click count 1...10 (`x2` double). No point: click where the pointer is. `"Label"`, `eN`: the center of that element of the turn's element list (Element clicks, above). Options in any order; `at x,y` also accepted. Aliases: `double-click`, `triple-click`, `right-click` (also `doubleclick`, `dclick`, `rightclick`, `rclick`). |
 | `drag x,y -> x,y` | Left-button drag. `->`, `→` or `to`, or nothing between points. |
 | `scroll dy[,dx] [at x,y]` | Wheel notches. Positive `dy` scrolls down (reveals content below), positive `dx` right. Also `scroll up\|down\|left\|right [n]` (default 3). No `at`: under the pointer. |
 | `type "text"` | Type the text. Streams (below). Trailing text after the closing quote is ignored (`.repaired`), never rejected, so streaming and whole-line parsing always agree. |
@@ -172,13 +202,21 @@ Rules the agent applies to keys and typing (the language itself is unchanged):
   Return, and `\t` is Tab.
 - `type` never types other control characters (below U+0020 except Tab, and U+007F); such
   a command is refused.
-- `done` is taken at once by default, after keyboard input or no input. A `done` in the same
-  reply as pointer input (a click by coordinates of any button and count, a drag, a scroll, a
-  move, a held or released button) does not run: the model has not seen what that input did,
-  so the next turn, with the picture after it, may say `done`. When every pointer command of
-  the turn was a click by id that found its element and ran, the `done` is taken at once.
-  With the watcher's check turned on (`--verify-done always|unseen`), a `done` in the same
-  turn as any input is checked against the screen before it is accepted.
+- A `done` is taken only when the model has seen a picture taken after the last input that
+  ran. A `done` in the same reply as any input that ran (keys, typing, clicks of any kind,
+  drags, scrolls, moves, held or released buttons, `open-app`) does not run (`not run: you
+  have not seen the result of your actions yet; look at the new picture and write done if it
+  shows the task is complete, or correct it.`), so the next turn, with the picture after it,
+  may say `done`. Live, with `done` taken at once, 2 of 7 keyboard-only runs and 3 of 6
+  element-click runs reported done with a wrong result. A `done` with no input in its turn
+  is taken at once. `doneUnseen` (`--done-unseen`, for measurement) restores the earlier
+  rule: taken at once unless input by coordinates ran in the turn; faster by one model
+  call, but a wrong result can be reported as done. With the watcher's check turned on
+  (`--verify-done always|unseen`), a `done` in the same turn as any input is checked
+  against the screen before it is accepted.
+- A line that looks like a command but does not parse (`invalidArguments`, `lineTooLong`)
+  stops the rest of the turn: nothing after it runs, a `done` after it is not taken, and
+  what ran before it stands (docs/agent-loop.md, "A line that does not parse").
 - In a messaging or mail app, and in a browser's message box, Return asks the user first.
 
 ### Keys
@@ -220,21 +258,27 @@ first, as soon as the `type "` is seen.
 
 `ParseIssue`: line number, line text, kind (`notACommand`, `invalidArguments`,
 `repaired`, `lineTooLong`), message, and the `seq` for `repaired`. Read them with
-`takeIssues()`; the agent sends `invalidArguments` issues back to the model.
+`takeIssues()`; the agent sends `invalidArguments` and `lineTooLong` issues back to the
+model. `feedItems(_:)` and `finishItems()` give the commands and the issues together in
+stream order (`ParserItem`): an issue comes after the commands of the lines before it and
+before those after it, however the text is chunked. The agent loop uses them to stop a
+turn at a line that does not parse (`ParseIssue.Kind.dropsALine`).
 
 ## Serializer
 
 `Command.line` writes the canonical form. For every command in canonical form
-(lowercase character keys, click count 1...10, element ids 1 or more, non-negative
-sizes), `parse(cmd.line) == cmd` (property-tested). `typeDelta(s)` serializes as
-`type "s"`, `clickElement` as `click e7 [button] [xN]`. The serializer never writes a
+(lowercase character keys, click count 1...10, element ids 1 or more, element labels not
+blank, non-negative sizes), `parse(cmd.line) == cmd` (property-tested). `typeDelta(s)`
+serializes as `type "s"`, `clickElement` as `click "Label" [button] [xN]`, `click e7 ...`
+or `click e7 "Label" ...`. The serializer never writes a
 frame prefix: a `frame` command is its own line.
 
 ## Receipts back to the model
 
 Each command produces a `Receipt`; the next turn lists them as `#<seq> <outcome>`:
 `ok`, `stale` (screen changed near the target first), `blocked: reason`,
-`interrupted`, `failed: reason`, `needs-user`, and `not run: reason`.
+`interrupted`, `failed: reason`, `needs-user`, and `not run: reason`. A receipt's `note`
+follows its outcome: `#3 ok: clicked "6" (e13, not e16)`.
 
 `not run` is not a failure. The command was held back, most often because the
 keyboard focus after an earlier command of the same turn (`open-app`, Return,
@@ -269,3 +313,10 @@ apply.`
     stay for everything the list does not hold.
 12. **A frame prefix on the line** is accepted because one model writes it that way in
     about 1 reply in 20; rejecting the whole line lost the click.
+13. **Labels before ids.** Every click by id landed on its element, but the fast models
+    often wrote the wrong id (Calculator, "46 times 19": wrong on the first attempt in 5 of
+    6 runs). They know the label they want; the loop does the lookup from label to element,
+    and shows an id only where a label cannot name the element.
+14. **A line that does not parse stops the turn.** The model wrote the rest of the turn
+    expecting that line to run: a `key return` whose `type` was lost sends whatever is in
+    the box.

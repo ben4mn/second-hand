@@ -80,9 +80,12 @@ Also in the runtime:
   overlay on/off, measured checks, voice (`VoiceSettings`: listen when the bar opens,
   run when I stop talking, end-of-speech pause, plan while I talk), plan before acting
   (`planFirst`), key commands per server, and two hidden settings with no UI, both on:
-  `elementList` (each actor turn carries the element list and the model may click by id;
-  `AgentSettings.elementList`) and `askAppsForAccessibility` (the element list may ask a
-  Chromium-based app once per run to build its web tree; `LiveConfiguration`, docs/hands.md).
+  `elementList` (each actor turn carries the element list and the model may click listed
+  elements by label; `AgentSettings.elementList`) and `askAppsForAccessibility` (the element
+  list may ask a Chromium-based app once per run to build its web tree; `LiveConfiguration`,
+  docs/hands.md), and one more, off: `doneUnseen` (a `done` is taken at once after keys and
+  clicks on listed elements; `AgentSettings.doneUnseen` and `LiveConfiguration.doneUnseen`;
+  faster by one model call, but a wrong result can be reported as done).
   Missing or bad fields decode as their defaults. API keys are never in settings: Keychain
   only.
 - `LiveEnvironment` gives each live run its own `AXElementSource`
@@ -299,8 +302,12 @@ one-line headline counts what is left ("Second Hand needs 3 permissions", "2 per
 left", "Restart to finish", "All set" with a green check), with a three-part progress
 under it. Each row has its name, one line ("See your screen", "Click and type for you",
 "Let you interrupt it"; the microphone, "Hear you", tagged Optional in its own card) and
-one thing on the right: Turn on, a spinner with "Waiting…" (the line then says "Switch on
-Second Hand in the list that opened."), "Restart needed", or "On". A footer says where the
+one thing on the right: Turn on, a spinner with "Waiting…", "Restart needed", or "On".
+While waiting, the line says what to do: after the system's own request for Screen
+Recording, Accessibility or Input Monitoring (macOS shows its prompt; System Settings does
+not open by itself) "Choose Open System Settings in the prompt, then switch on Second
+Hand."; after the app opened System Settings, and for the microphone (its prompt has
+Allow), "Switch on Second Hand in the list that opened." A footer says where the
 screen and the audio go. When any row needs a restart, one "Restart Second Hand" button
 under the list relaunches the app and reopens the same window (`ResumePoint`).
 
@@ -500,20 +507,23 @@ secondhand permissions
   planning after failed turns runs either way. The app's "Plan before acting" is the same.
 - `--verify-done always|unseen|never`: when the watcher checks a `done` against the
   screen. `never` (the default, `AgentSettings.verifyDone` off) makes no watcher call: a
-  `done` after keyboard input or none is taken at once, and so is one after clicks by id that
-  ran; a `done` in the same reply as other pointer input (a click by coordinates, a drag, a
-  scroll, a move) does not run, and the next turn, with the picture after it, may say `done`.
+  `done` with no input in its turn is taken at once; one in the same reply as input that ran
+  (keys, typing, clicks, drags, scrolls, `open-app`) does not run, and the next turn, with the
+  picture after it, may say `done`.
   `always` checks every `done`, and always one written in the same turn as input; `unseen`
   skips the check when the turn that wrote `done` ran no input and the screen did not change.
-- `--no-elements`: the actor's turns carry no element list and `click eN` is not run
-  (`AgentSettings.elementList` off). By default every turn has one (docs/agent-loop.md, "The
+- `--done-unseen`: a `done` is taken at once after keys and clicks on listed elements, and
+  the actor's prompt says so (`AgentSettings.doneUnseen`, `LiveConfiguration.doneUnseen`).
+  Faster by one model call, but a wrong result can be reported as done. For measurement.
+- `--no-elements`: the actor's turns carry no element list and `click "Label"` and
+  `click eN` are not run (`AgentSettings.elementList` off). By default every turn has one (docs/agent-loop.md, "The
   element list in a turn").
 - `--latency-json` writes the agent's latency report (report `version` 2: every
   `LatencyStage`, with `frameToFirstCommand`, and a `task` block with `startupMs`,
   `planMs`, `firstActionMs`, `doneCheckMs`, `teardownMs` and `totalMs`, each absent when
   not recorded; see docs/agent-loop.md; each turn's `turnTotal` sample has `requestsSent`,
   the copies of the actor request sent, and the element numbers `elementsMs`,
-  `elementsCount`, `elementsTruncated`, `elementClicks`, `pointClicks`) plus `usage` (tokens
+  `elementsCount`, `elementsTruncated`, `elementClicks`, `labelClicks`, `pointClicks`) plus `usage` (tokens
   per role: calls, input, output, cache read and write, model), `prompts` (each confirmation
   or question and its answer) and `turns`.
 - `--setup` takes a preset id or name, or a JSON file holding a `ModelSetup`

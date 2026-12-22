@@ -329,13 +329,13 @@ func setupCheckerGradesFromMeasurements() async throws {
     #expect(SetupPicker.selectedPresetID(AppSettings(presetID: "slow"), catalog: cat) == "slow", "the saved preset")
     // A saved preset the catalog lacks (say, a user preset whose file did not load): the
     // row shown is the one the app really uses, and the saved id is left alone.
-    let missing = AppSettings(presetID: "omg-fast")
+    let missing = AppSettings(presetID: "gateway-fast")
     #expect(SetupPicker.selectedPresetID(missing, catalog: cat) == "fast")
-    #expect(missing.presetID == "omg-fast")
+    #expect(missing.presetID == "gateway-fast")
     let withUserPreset = cat.merging(ModelCatalog(presets: [
-        CatalogPreset(id: "omg-fast", name: "Mine", summary: "", setup: ModelSetup(actor: TestCatalog.fast)),
+        CatalogPreset(id: "gateway-fast", name: "Mine", summary: "", setup: ModelSetup(actor: TestCatalog.fast)),
     ]))
-    #expect(SetupPicker.selectedPresetID(missing, catalog: withUserPreset) == "omg-fast")
+    #expect(SetupPicker.selectedPresetID(missing, catalog: withUserPreset) == "gateway-fast")
 }
 
 @Test func thePresetListKeepsEveryEntry() {

@@ -32,7 +32,7 @@ private func local(at address: String?) -> AppSettings {
 
     let cannot = SetupSnapshot(settings: local(at: "http://gateway.example.com/v1"), catalog: bundled).banner
     #expect(cannot.lead(checking: false) == .cannotRun && ReadinessLead.cannotRun.symbol == "xmark.octagon.fill")
-    let unknown = SetupSnapshot(settings: AppSettings(presetID: "omg-fast"), catalog: bundled).banner
+    let unknown = SetupSnapshot(settings: AppSettings(presetID: "gateway-fast"), catalog: bundled).banner
     #expect(unknown.lead(checking: false) == .cannotRun, "choose a setup: it cannot run either")
 
     let ready = SetupSnapshot(settings: AppSettings(presetID: "anthropic-fast"), catalog: bundled).banner

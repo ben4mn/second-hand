@@ -38,7 +38,7 @@ import Testing
         == "Needs permission: Screen Recording")
     #expect(line(MenuSetupState(missingPermissions: [], restartNeeded: [], missingKeys: [], cannotRun: "x", unknownSetup: nil))
         == "Cannot run · Anthropic Fast")
-    #expect(line(MenuSetupState(missingPermissions: [], restartNeeded: [], missingKeys: [], cannotRun: nil, unknownSetup: "omg-fast"))
+    #expect(line(MenuSetupState(missingPermissions: [], restartNeeded: [], missingKeys: [], cannotRun: nil, unknownSetup: "gateway-fast"))
         == "Choose a setup")
     #expect(MenuSetupState(missingPermissions: [], restartNeeded: [], missingKeys: [.anthropic], cannotRun: nil, unknownSetup: nil).fix == .apiKeys)
     #expect(MenuSetupState(missingPermissions: [.accessibility], restartNeeded: [], missingKeys: [], cannotRun: nil, unknownSetup: nil).fix == .permissions)
@@ -48,12 +48,12 @@ import Testing
 
 @Test func aSetupThatIsNotInTheCatalogIsSaidAndNotReplaced() {
     let cat = RuntimeCatalog.withExtras((try? ModelCatalog.bundled()) ?? ModelCatalog())
-    let s = AppSettings(presetID: "omg-fast")
+    let s = AppSettings(presetID: "gateway-fast")
     let snap = SetupSnapshot(settings: s, catalog: cat)
-    #expect(snap.unknownSetup == "omg-fast")
-    #expect(snap.setupProblem == "The setup \"omg-fast\" is not in the model catalog. Choose a setup.")
+    #expect(snap.unknownSetup == "gateway-fast")
+    #expect(snap.setupProblem == "The setup \"gateway-fast\" is not in the model catalog. Choose a setup.")
     #expect(snap.banner.cannotRun == snap.setupProblem && !snap.banner.showsGrade)
-    #expect(snap.name == "omg-fast", "it does not pass for another provider's setup")
+    #expect(snap.name == "gateway-fast", "it does not pass for another provider's setup")
     #expect(SetupSnapshot(settings: AppSettings(presetID: "anthropic-fast"), catalog: cat).unknownSetup == nil)
 }
 

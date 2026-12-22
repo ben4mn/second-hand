@@ -296,7 +296,7 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
             Self.settings(Fixtures.gatewayModel(keys: [], otherServers: [Fixtures.otherServer]), tab: .keys)
         }
         add("settings-setup-unknown", "Settings", "Setup, the saved setup is not in the catalog: choose one (no fallback)") {
-            Self.settings(Fixtures.model(settings: Fixtures.settings(preset: "omg-fast")), tab: .setup)
+            Self.settings(Fixtures.model(settings: Fixtures.settings(preset: "gateway-fast")), tab: .setup)
         }
         add("settings-keys-cannot-hold-key", "Settings", "API Keys, an address whose host cannot be stored with a key") {
             Self.settings(Fixtures.model(settings: Fixtures.localSettings(Fixtures.oddHostURL), keys: []), tab: .keys)
@@ -767,7 +767,7 @@ private enum Fixtures {
         let none: [RunPermission] = []
         let states = [
             MenuSetupState(missingPermissions: none, restartNeeded: none, missingKeys: [], cannotRun: nil, unknownSetup: nil),
-            MenuSetupState(missingPermissions: none, restartNeeded: none, missingKeys: [], cannotRun: nil, unknownSetup: "omg-fast"),
+            MenuSetupState(missingPermissions: none, restartNeeded: none, missingKeys: [], cannotRun: nil, unknownSetup: "gateway-fast"),
             MenuSetupState(missingPermissions: none, restartNeeded: none, missingKeys: [], cannotRun: ServerKeyText.httpBlocked, unknownSetup: nil),
             MenuSetupState(missingPermissions: [.screenRecording, .inputMonitoring], restartNeeded: none, missingKeys: [], cannotRun: nil, unknownSetup: nil),
             MenuSetupState(missingPermissions: none, restartNeeded: none, missingKeys: [.openAICompatible], cannotRun: nil, unknownSetup: nil),

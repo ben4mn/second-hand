@@ -41,15 +41,24 @@ public struct ProviderEnvironment: Sendable {
     public var prewarm: Bool
     /// How the session waits between retries (injectable for tests).
     public var sleep: @Sendable (Double) async throws -> Void
+    /// How the session waits, in seconds, before it sends a copy of a request that has said
+    /// nothing yet (`SessionOptions.hedgeAfterMs`). Cancelled when the reply arrives.
+    /// Injectable, so tests decide when it fires instead of waiting.
+    public var hedgeSleep: @Sendable (Double) async throws -> Void
 
     public init(configuration: URLSessionConfiguration = ProviderEnvironment.defaultConfiguration(),
                 retry: RetryPolicy = RetryPolicy(), prewarm: Bool = true,
-                sleep: @escaping @Sendable (Double) async throws -> Void = { try await Task.sleep(nanoseconds: UInt64(max(0, $0) * 1_000_000_000)) }) {
+                sleep: @escaping @Sendable (Double) async throws -> Void = ProviderEnvironment.realSleep,
+                hedgeSleep: @escaping @Sendable (Double) async throws -> Void = ProviderEnvironment.realSleep) {
         self.configuration = configuration
         self.retry = retry
         self.prewarm = prewarm
         self.sleep = sleep
+        self.hedgeSleep = hedgeSleep
     }
+
+    /// `Task.sleep` for that many seconds.
+    public static let realSleep: @Sendable (Double) async throws -> Void = { try await Task.sleep(nanoseconds: UInt64(max(0, $0) * 1_000_000_000)) }
 
     /// Ephemeral (no cookies or cache), HTTP/2-friendly settings.
     public static func defaultConfiguration() -> URLSessionConfiguration {
@@ -111,20 +120,31 @@ enum HTTPErrorMapper {
 struct StreamingHTTPClient: Sendable {
     let environment: ProviderEnvironment
     private let connection: Connection
+    /// A second `URLSession` (its own connections), made on first use, for the last copy of
+    /// a hedged request: if the shared connection itself is what stalled, that copy does not
+    /// wait on it too.
+    private let spare: Connection
     private let warmed = Once()
 
     init(environment: ProviderEnvironment) {
         self.environment = environment
         connection = Connection(configuration: environment.configuration)
+        spare = Connection(configuration: environment.configuration, lazily: true)
     }
 
     /// The `URLSession` requests go out on now.
     var session: URLSession { connection.current }
 
+    /// The spare `URLSession` (see `spare`).
+    var spareSession: URLSession { spare.current }
+
     /// Drops `failed` (a connection that stalled or timed out) for a fresh `URLSession`, so
     /// the resend and every session sharing this client do not reuse a half-open
     /// connection. Nothing happens if it was replaced already.
-    func replace(_ failed: URLSession) { connection.replace(failed) }
+    func replace(_ failed: URLSession) {
+        connection.replace(failed)
+        spare.replace(failed)
+    }
 
     /// Network errors that suggest the connection itself is broken.
     static func suggestsDeadConnection(_ e: URLError) -> Bool {
@@ -133,18 +153,19 @@ struct StreamingHTTPClient: Sendable {
 
     /// Opens `request` and returns the body stream of a 2xx response. `onRetry` hears of
     /// each backoff before it starts. Throws `ModelError` (never a raw error); a final
-    /// failure keeps the server's `retry-after`.
-    func open(_ request: URLRequest, secrets: [String], trace: RequestTrace? = nil,
+    /// failure keeps the server's `retry-after`. `onSpare`: on the spare `URLSession`.
+    func open(_ request: URLRequest, onSpare: Bool = false, secrets: [String], trace: RequestTrace? = nil,
               onRetry: @Sendable (ModelError, Double) async -> Void = { _, _ in }) async throws -> URLSession.AsyncBytes {
         var attempt = 0
         while true {
             try checkCancelled()
             let failure: ModelError
             var retryAfter: Double?
-            let session = self.session
+            let session = onSpare ? spareSession : self.session
             trace?.sent(on: session)
             do {
                 let (bytes, response) = try await session.bytes(for: request)
+                trace?.progressed() // the server answered, whatever it said
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
                 if (200..<300).contains(status) { return bytes }
                 var body = Data()
@@ -197,18 +218,26 @@ struct StreamingHTTPClient: Sendable {
 /// The `URLSession` of one client, replaced when its connection fails.
 private final class Connection: Sendable {
     private let configuration: URLSessionConfiguration
-    private let session: Mutex<URLSession>
+    private let session: Mutex<URLSession?>
 
-    init(configuration: URLSessionConfiguration) {
+    /// `lazily`: the `URLSession` is made on first use.
+    init(configuration: URLSessionConfiguration, lazily: Bool = false) {
         self.configuration = configuration
-        session = Mutex(URLSession(configuration: configuration))
+        session = Mutex(lazily ? nil : URLSession(configuration: configuration))
     }
 
-    var current: URLSession { session.withLock { $0 } }
+    var current: URLSession {
+        session.withLock { s in
+            if let s { return s }
+            let made = URLSession(configuration: configuration)
+            s = made
+            return made
+        }
+    }
 
     func replace(_ failed: URLSession) {
         let old: URLSession? = session.withLock { s in
-            guard s === failed else { return nil }
+            guard let current = s, current === failed else { return nil }
             s = URLSession(configuration: configuration)
             return failed
         }
@@ -218,11 +247,15 @@ private final class Connection: Sendable {
 }
 
 /// What one request is doing, for the session that sent it: the `URLSession` it went out
-/// on and when it last made progress.
+/// on, when it last made progress, and whether anything came back at all.
 final class RequestTrace: Sendable {
-    private let state = Mutex<(session: URLSession?, lastProgress: ContinuousClock.Instant)>((nil, .now))
-    func sent(on session: URLSession) { state.withLock { $0 = (session, .now) } }
-    func progressed() { state.withLock { $0.lastProgress = .now } }
+    private let state = Mutex<(session: URLSession?, lastProgress: ContinuousClock.Instant, heard: Bool)>((nil, .now, false))
+    func sent(on session: URLSession) { state.withLock { $0 = (session, .now, false) } }
+    func progressed() { state.withLock { $0.lastProgress = .now; $0.heard = true } }
+    /// The `URLSession` the request last went out on.
+    var session: URLSession? { state.withLock { $0.session } }
+    /// True once anything (the response headers, a byte) came back since the request last went out.
+    var heard: Bool { state.withLock { $0.heard } }
     /// The `URLSession` of a request that has made no progress for `seconds`.
     func stalledSession(after seconds: Double) -> URLSession? {
         state.withLock { s in

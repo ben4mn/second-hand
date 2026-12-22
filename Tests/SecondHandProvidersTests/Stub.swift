@@ -16,9 +16,19 @@ struct StubResponse: Sendable {
     /// Real-time pause after the first chunk (to test cancelling mid-stream).
     var holdAfterFirst: TimeInterval = 0
     var error: URLError?
+    /// The request is recorded at once, but nothing (not even the headers) comes back until
+    /// the test opens the gate: a server that has not answered yet.
+    var gate: StubGate?
 
     static func sse(_ text: String, chunkSize: Int = 64, delay: TimeInterval = 0) -> StubResponse {
         StubResponse(chunks: Data(text.utf8).chunked(chunkSize), chunkDelay: delay)
+    }
+
+    /// This response, held back until `gate` opens.
+    func gated(_ gate: StubGate) -> StubResponse {
+        var r = self
+        r.gate = gate
+        return r
     }
 
     static func status(_ code: Int, body: String = "", headers: [String: String] = ["content-type": "application/json"]) -> StubResponse {
@@ -43,8 +53,9 @@ final class StubHost: Sendable {
     let host: String
     private let state = Mutex<(responses: [StubResponse], requests: [SeenRequest], heads: Int, stops: Int)>(([], [], 0, 0))
 
-    init(_ responses: [StubResponse] = []) {
-        host = "stub-\(UUID().uuidString.lowercased()).test"
+    /// `local`: a `.local` name, which counts as a server on the local network.
+    init(_ responses: [StubResponse] = [], local: Bool = false) {
+        host = "stub-\(UUID().uuidString.lowercased())" + (local ? ".local" : ".test")
         state.withLock { $0.responses = responses }
         StubURLProtocol.register(self)
     }
@@ -67,12 +78,16 @@ final class StubHost: Sendable {
 
     func stopped() { state.withLock { $0.stops += 1 } }
 
-    /// An environment whose sessions talk to the stub, with recorded (instant) backoff.
-    func environment(retry: RetryPolicy = RetryPolicy(maxRetries: 3, baseDelay: 0.5, maxDelay: 8, jitter: 0), sleeps: SleepLog = SleepLog()) -> ProviderEnvironment {
+    /// An environment whose sessions talk to the stub, with recorded (instant) backoff. The
+    /// hedge timer runs on `hedges`, which only fires when the test says so: a test that
+    /// does not touch it never sees a copy of a request.
+    func environment(retry: RetryPolicy = RetryPolicy(maxRetries: 3, baseDelay: 0.5, maxDelay: 8, jitter: 0), sleeps: SleepLog = SleepLog(),
+                     hedges: HedgeClock = HedgeClock()) -> ProviderEnvironment {
         let c = ProviderEnvironment.defaultConfiguration()
         c.protocolClasses = [StubURLProtocol.self]
         c.timeoutIntervalForRequest = 20 // a stuck stub fails the test instead of hanging the suite
-        return ProviderEnvironment(configuration: c, retry: retry, prewarm: false, sleep: { sleeps.add($0) })
+        return ProviderEnvironment(configuration: c, retry: retry, prewarm: false, sleep: { sleeps.add($0) },
+                                   hedgeSleep: { try await hedges.sleep($0) })
     }
 }
 
@@ -80,6 +95,75 @@ final class SleepLog: Sendable {
     private let values = Mutex<[Double]>([])
     func add(_ v: Double) { values.withLock { $0.append(v) } }
     var all: [Double] { values.withLock { $0 } }
+}
+
+/// Opens once; a gated stub response waits for it.
+final class StubGate: Sendable {
+    private let state = Mutex(false)
+    init() {}
+    func open() { state.withLock { $0 = true } }
+    var isOpen: Bool { state.withLock { $0 } }
+}
+
+/// The hedge timer under the test's control: every sleep parks until `fire()` ends it (oldest
+/// first) or its task is cancelled. Nothing waits for real time.
+final class HedgeClock: Sendable {
+    private struct Sleeper {
+        let id: Int
+        let continuation: CheckedContinuation<Void, any Error>
+    }
+
+    private let state = Mutex<(next: Int, sleepers: [Sleeper], requested: [Double], cancelled: Set<Int>)>((0, [], [], []))
+
+    init() {}
+
+    func sleep(_ seconds: Double) async throws {
+        let id = state.withLock { s in
+            s.next += 1
+            s.requested.append(seconds)
+            return s.next
+        }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in
+                let early = state.withLock { s in
+                    if s.cancelled.contains(id) { return true }
+                    s.sleepers.append(Sleeper(id: id, continuation: c))
+                    return false
+                }
+                if early { c.resume(throwing: CancellationError()) }
+            }
+        } onCancel: {
+            let parked = state.withLock { s -> Sleeper? in
+                if let i = s.sleepers.firstIndex(where: { $0.id == id }) { return s.sleepers.remove(at: i) }
+                s.cancelled.insert(id)
+                return nil
+            }
+            parked?.continuation.resume(throwing: CancellationError())
+        }
+    }
+
+    /// Ends the oldest pending sleep, as if its time had come. False if none was pending.
+    @discardableResult
+    func fire() -> Bool {
+        let s = state.withLock { $0.sleepers.isEmpty ? nil : $0.sleepers.removeFirst() }
+        s?.continuation.resume()
+        return s != nil
+    }
+
+    /// Sleeps waiting now.
+    var pending: Int { state.withLock { $0.sleepers.count } }
+    /// Every sleep asked for, in seconds, in order.
+    var requested: [Double] { state.withLock { $0.requested } }
+}
+
+/// Waits (in 5 ms steps, at most about 5 s) until `condition` holds; returns whether it did.
+@discardableResult
+func eventually(_ condition: () -> Bool) async -> Bool {
+    for _ in 0..<1000 {
+        if condition() { return true }
+        try? await Task.sleep(nanoseconds: 5_000_000)
+    }
+    return condition()
 }
 
 final class StubURLProtocol: URLProtocol, @unchecked Sendable {
@@ -105,6 +189,23 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocol(self, didFailWithError: URLError(.resourceUnavailable))
             return
         }
+        // Held back: check the gate from a timer on this thread's run loop (callbacks must
+        // come from this thread), until it opens or the request is cancelled.
+        if let gate = r.gate, !gate.isOpen {
+            let timer = Timer(timeInterval: 0.002, repeats: true) { [weak self] t in
+                guard let self, !self.stopped.withLock({ $0 }) else { t.invalidate(); return }
+                guard gate.isOpen else { return }
+                t.invalidate()
+                self.respond(r, url: url)
+            }
+            RunLoop.current.add(timer, forMode: .common)
+            self.timer = timer
+            return
+        }
+        respond(r, url: url)
+    }
+
+    private func respond(_ r: StubResponse, url: URL) {
         if let e = r.error {
             client?.urlProtocol(self, didFailWithError: e)
             return

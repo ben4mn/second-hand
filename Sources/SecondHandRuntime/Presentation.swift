@@ -832,6 +832,16 @@ public struct HUDState: Hashable, Sendable {
     /// arrived: a request that arrived before the last answer is not answerable.
     public private(set) var answersGiven = 0
     private var requestArrivedAfter = 0
+    /// In a session that stays open after a task: it waits for the person's next request
+    /// (`SessionEvent.waitingForNextRequest`). The result of the request before is on screen
+    /// (`mode` is `.finished(.done)`) and the session goes on; only `requestStarted` or the
+    /// end of the session leaves the wait.
+    public private(set) var waitsForNextRequest = false
+    /// The session ended while it waited for the next request (the end words, Stop or close,
+    /// the silence limit): its result was on screen already.
+    public private(set) var endedWhileWaiting = false
+    /// The request the pill shows: 1 for the task, then 2, 3, ... in a session that stays open.
+    public private(set) var requestNumber = 1
 
     public init() {}
 
@@ -865,16 +875,19 @@ public struct HUDState: Hashable, Sendable {
             loopStarted = true
         case .state(let s):
             agentState = s
+            // A result is on screen. The loop's states and its updates come on two streams,
+            // so a state sent before the `done` can arrive after `requestFinished`: only
+            // `requestStarted` takes the pill back to running.
+            if case .finished = mode { break }
             switch s {
             case .thinking, .acting:
-                if case .finished = mode { break }
                 mode = .running
             case .waitingForUser(let w):
                 switch w {
                 case .question(let q): mode = .waiting(.question(q))
                 case .confirmation(let r): mode = .waiting(.confirm(r))
-                case .speech: if case .finished = mode {} else { mode = .running } // listening; the task goes on
-                case .nextRequest: break // a session that stays open after done (the app does not turn it on yet)
+                case .speech: mode = .running // listening; the task goes on
+                case .nextRequest: break // `requestFinished` and `waitingForNextRequest` say it
                 }
             case .idle, .paused:
                 break
@@ -926,9 +939,42 @@ public struct HUDState: Hashable, Sendable {
                 modelRetrying = false
                 lookedAgain = nil
             }
-        case .finished(let o):
-            mode = .finished(o)
+        case .requestFinished(let summary, let verified):
+            // A request of a session that stays open ended in `done`: its result, as a
+            // finished task shows it, while the session goes on.
+            mode = .finished(.done(summary: summary, verified: verified))
             finishedAt = now
+            activity = nil
+            modelRetrying = false
+            lookedAgain = nil
+            stepFailed = false
+        case .waitingForNextRequest:
+            if case .finished(.done) = mode { waitsForNextRequest = true }
+        case .requestStarted(let n, let text, _):
+            // The next request: the running look, its own text and its own clock.
+            waitsForNextRequest = false
+            requestNumber = n
+            task = text
+            mode = .running
+            startedAt = now
+            finishedAt = nil
+            turn = 0
+            commandCount = 0
+            currentCommand = nil
+            lastSay = nil
+            warning = nil
+            pausedError = nil
+            activity = nil
+            modelRetrying = false
+            lookedAgain = nil
+            stepFailed = false
+            openingApp = false
+            loopStarted = true
+        case .finished(let o):
+            endedWhileWaiting = waitsForNextRequest
+            waitsForNextRequest = false
+            if case .finished = mode {} else { finishedAt = now } // a request's result keeps its time
+            mode = .finished(o)
             activity = nil
             modelRetrying = false
             lookedAgain = nil
@@ -1006,6 +1052,24 @@ public struct HUDState: Hashable, Sendable {
     }
 
     public var isVisible: Bool { mode != .hidden }
+
+    /// The session ended while it waited for the next request, after a `done`: the pill goes
+    /// away at once, since that result was on screen already. Any other end shows as today.
+    public var hidesAtOnce: Bool { endedWhileWaiting && result?.kind == .done }
+
+    /// What the pill shows while the session waits for the next request, nil otherwise.
+    /// Microphone on: "Listening", the result's headline under it, and what to say (the last
+    /// seconds counted out: `endsIn`). Off: the result as a finished task shows it, and how to
+    /// go on in the command bar.
+    public func nextRequestLook(listening: Bool, endsIn: Int?, hotkey: HotkeySpec, hotkeyAvailable: Bool) -> NextRequestLook? {
+        guard waitsForNextRequest, let r = result else { return nil }
+        if listening {
+            return NextRequestLook(title: NextRequestCopy.listeningTitle, subtitle: r.headline,
+                                   hint: endsIn.map(NextRequestCopy.endsIn) ?? NextRequestCopy.sayNext, endsSoon: endsIn != nil)
+        }
+        return NextRequestLook(title: r.headline, subtitle: task, hint: NextRequestCopy.typeNext(hotkey, available: hotkeyAvailable),
+                               endsSoon: false)
+    }
 
     public var isActive: Bool {
         switch mode {
@@ -1340,6 +1404,234 @@ public struct RunResult: Hashable, Sendable {
 /// A place in Settings a result can send the user to.
 public enum SettingsPlace: String, Hashable, Sendable {
     case setup, apiKeys
+}
+
+/// The pill while a session that stays open waits for the next request
+/// (`HUDState.nextRequestLook`).
+public struct NextRequestLook: Hashable, Sendable {
+    public var title: String
+    public var subtitle: String
+    /// What to do next, or "Ends in N s" in the last seconds.
+    public var hint: String
+    /// The hint counts out the last seconds.
+    public var endsSoon: Bool
+
+    public init(title: String, subtitle: String, hint: String, endsSoon: Bool) {
+        self.title = title
+        self.subtitle = subtitle
+        self.hint = hint
+        self.endsSoon = endsSoon
+    }
+}
+
+/// The words of the pill while a session waits for the next request.
+public enum NextRequestCopy {
+    public static let listeningTitle = "Listening"
+    public static let sayNext = "Say what's next, or say stop."
+    /// The last seconds before the session ends (`NextRequestClock.countdownSeconds`).
+    public static func endsIn(_ seconds: Int) -> String { "Ends in \(seconds) s" }
+    /// With the microphone off: the command bar goes on with the same session.
+    public static func typeNext(_ hotkey: HotkeySpec, available: Bool) -> String {
+        available ? "Press \(hotkey.display) to type what's next." : "Choose New Task in the menu bar to type what's next."
+    }
+    /// The pill's buttons while it waits.
+    public static let listenHelp = "Listen, so you can say what's next"
+    public static let stopListeningHelp = "Stop listening"
+    public static let closeHelp = "Close and end the session"
+}
+
+/// "Keep the session open after a task" in Settings (`AppSettings.keepsSessionOpen`).
+public enum SessionSettingCopy {
+    public static let header = "After a task"
+    public static let title = "Keep the session open after a task"
+    public static let caption = "The next thing you say or type continues the same session. While the pill shows Listening, the microphone is on: it can also hear other people, or a video playing on this Mac. The session ends when you say \"stop\", close the result, or after the silence below. With the microphone off, it ends when the result goes away."
+    public static let silenceTitle = "End after silence of"
+
+    /// "30 seconds", "1 minute", "2 minutes".
+    public static func choice(_ seconds: Int) -> String {
+        guard seconds % 60 == 0 else { return "\(seconds) seconds" }
+        let m = seconds / 60
+        return m == 1 ? "1 minute" : "\(m) minutes"
+    }
+}
+
+/// The app's clock for a session that waits for the next request: the one source of truth
+/// for when the wait ends. The app ends the conversation (`Session.endConversation()`) when
+/// `isOver`, and restarts the loop's own limit (`Session.restartIdleClock()`) when the wait
+/// starts and every `heartbeat` seconds; that limit (`loopIdleMs`) lies past anything this
+/// clock can show, so the loop never ends the session while the pill shows time left.
+///
+/// The limit is the silence limit while the microphone is on, else the time a result shows;
+/// turning the microphone on or off starts the new one. The pointer resting on the pill and
+/// the command bar being open hold the count (a few seconds are left when it goes on: the
+/// result countdown's grace). Speech holds it too, at most `speechHoldLimit` (as the loop
+/// waits for an utterance), and an utterance with nothing to act on starts the limit again,
+/// as the loop does. Whatever holds it, a wait lasts at most `longestWait`.
+public struct NextRequestClock: Hashable, Sendable {
+    public enum Hold: Hashable, Sendable { case pointer, commandBar, speech }
+
+    /// What the app sees now.
+    public struct Facts: Hashable, Sendable {
+        public var listening: Bool
+        public var pointerOver: Bool
+        public var commandBarOpen: Bool
+        public var speaking: Bool
+
+        public init(listening: Bool, pointerOver: Bool = false, commandBarOpen: Bool = false, speaking: Bool = false) {
+            self.listening = listening
+            self.pointerOver = pointerOver
+            self.commandBarOpen = commandBarOpen
+            self.speaking = speaking
+        }
+    }
+
+    /// The last seconds the pill counts out ("Ends in 8 s").
+    public static let countdownSeconds = 10
+    /// The longest an utterance holds the count: as long as the loop waits for one to end.
+    public static let speechHoldLimit = TimeInterval(AgentSettings().maxSpeechWaitMs) / 1000
+    /// Left at least when a hold ends near the end.
+    public static let graceAfterHold: TimeInterval = 3
+    /// How often the app restarts the loop's own limit while the session waits.
+    public static let heartbeat: TimeInterval = 5
+    /// How far the loop's own limit lies past the longest count.
+    public static let loopMarginSeconds = 10
+
+    /// The loop's idle limit for a silence limit of `listeningSeconds`
+    /// (`AgentSettings.nextRequestIdleMs`): past the longest count this clock shows.
+    public static func loopIdleMs(listeningSeconds: Int) -> Int {
+        (max(listeningSeconds, Int(RunResult.hideAfterSeconds)) + loopMarginSeconds) * 1000
+    }
+
+    public let listeningLimit: TimeInterval
+    public let resultLimit: TimeInterval
+    public private(set) var listening: Bool
+    /// What holds the count now, and since when.
+    public private(set) var holds: [Hold: Date] = [:]
+    /// An utterance that held the count for `speechHoldLimit`: it holds it no more until it ends.
+    private var speechLapsed = false
+    /// The count left at `since` (frozen while held).
+    private var left: TimeInterval
+    private var since: Date
+    private let startedAt: Date
+
+    public init(listeningLimit: TimeInterval, listening: Bool, now: Date, resultLimit: TimeInterval = RunResult.hideAfterSeconds) {
+        self.listeningLimit = listeningLimit
+        self.resultLimit = resultLimit
+        self.listening = listening
+        startedAt = now
+        since = now
+        left = listening ? listeningLimit : resultLimit
+    }
+
+    /// The limit in force: the silence limit while listening, else the result's time.
+    public var limit: TimeInterval { listening ? listeningLimit : resultLimit }
+    /// The longest a wait lasts, whatever holds it.
+    public var longestWait: TimeInterval { 2 * max(listeningLimit, resultLimit) }
+    public var isHeld: Bool { !holds.isEmpty }
+
+    private func counted(_ now: Date) -> TimeInterval {
+        isHeld ? left : max(0, left - now.timeIntervalSince(since))
+    }
+
+    /// Seconds until the session ends if nothing changes: the count, or while it is held,
+    /// the end of the longest wait.
+    public func remaining(now: Date) -> TimeInterval {
+        let cap = max(0, longestWait - now.timeIntervalSince(startedAt))
+        return isHeld ? cap : min(counted(now), cap)
+    }
+
+    public func isOver(now: Date) -> Bool { remaining(now: now) <= 0 }
+
+    /// "Ends in N s": the whole seconds left in the last `countdownSeconds`, while listening.
+    public func endsIn(now: Date) -> Int? {
+        guard listening else { return nil }
+        let r = remaining(now: now)
+        guard r > 0, r <= TimeInterval(Self.countdownSeconds) else { return nil }
+        return Int(r.rounded(.up))
+    }
+
+    /// Moves the clock to `now` with what the app sees.
+    public mutating func update(_ facts: Facts, now: Date) {
+        if facts.listening != listening {
+            listening = facts.listening
+            left = limit
+            since = now
+        }
+        if let s = holds[.speech], now.timeIntervalSince(s) >= Self.speechHoldLimit {
+            release(.speech, now: now)
+            speechLapsed = true
+        }
+        if !facts.speaking { speechLapsed = false }
+        set(.pointer, facts.pointerOver, now: now)
+        set(.commandBar, facts.commandBarOpen, now: now)
+        set(.speech, facts.speaking && !speechLapsed, now: now)
+    }
+
+    private mutating func set(_ hold: Hold, _ on: Bool, now: Date) {
+        if on, holds[hold] == nil {
+            if !isHeld { left = counted(now) }
+            holds[hold] = now
+        } else if !on, holds[hold] != nil {
+            release(hold, now: now)
+        }
+    }
+
+    private mutating func release(_ hold: Hold, now: Date) {
+        guard holds.removeValue(forKey: hold) != nil else { return }
+        // An utterance with nothing to act on: the full limit again, as the loop does.
+        if hold == .speech { left = limit }
+        guard !isHeld else { return }
+        since = now
+        if hold != .speech { left = max(left, min(limit, Self.graceAfterHold)) }
+    }
+}
+
+/// Which results of a session go into recent runs: in a session that stays open, each
+/// request's own when it ends in `done` (`requestFinished`); at the end of the session, its
+/// result unless that request was recorded already (a failure, a stop, a task without the
+/// option). Fold the event into the HUD first.
+public struct RunRecorder: Hashable, Sendable {
+    public struct Entry: Hashable, Sendable {
+        public var task: String
+        public var result: RunResult
+        public var duration: TimeInterval
+        public var finishedAt: Date
+    }
+
+    private var recordedRequest = false
+
+    public init() {}
+
+    public mutating func entry(after event: SessionEvent, hud: HUDState, now: Date = Date()) -> Entry? {
+        switch event {
+        case .requestFinished:
+            recordedRequest = true
+            return Self.entry(hud, now: now)
+        case .requestStarted:
+            recordedRequest = false
+            return nil
+        case .finished:
+            defer { recordedRequest = false }
+            return recordedRequest ? nil : Self.entry(hud, now: now)
+        default:
+            return nil
+        }
+    }
+
+    private static func entry(_ hud: HUDState, now: Date) -> Entry? {
+        hud.result.map { Entry(task: hud.task, result: $0, duration: hud.elapsed(now: now), finishedAt: hud.finishedAt ?? now) }
+    }
+}
+
+/// The microphone is never on with nothing on screen: the pill or the command bar shows
+/// that it listens. The app checks it after every change to either and to the microphone.
+public enum MicrophoneRule {
+    public static func mayListen(pillShown: Bool, commandBarOpen: Bool) -> Bool { pillShown || commandBarOpen }
+
+    /// The microphone is on and nothing on screen says so: turn it off.
+    public static func mustStop(listening: Bool, pillShown: Bool, commandBarOpen: Bool) -> Bool {
+        listening && !mayListen(pillShown: pillShown, commandBarOpen: commandBarOpen)
+    }
 }
 
 /// Counts down a result's time on screen. The count stops while the pointer is over

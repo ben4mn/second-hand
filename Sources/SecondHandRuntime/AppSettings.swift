@@ -102,13 +102,26 @@ public struct AppSettings: Codable, Hashable, Sendable {
     /// (`AgentSettings.doneUnseen`, and the actor's prompt says so). Faster by one model call,
     /// but a wrong result can be reported as done. Off by default.
     public var doneUnseen: Bool
+    /// "Keep the session open after a task": a `done` does not end the session, and the next
+    /// thing the person says or types is its next request (`AgentSettings.staysOpenAfterDone`,
+    /// and the actor's prompt says so: `LiveConfiguration.staysOpenAfterDone`). On by default.
+    public var keepsSessionOpen: Bool
+    /// "End after silence of": how long the session waits for the next request while the
+    /// microphone is on, in seconds, one of `silenceChoices` (with it off, the time a result
+    /// shows: `RunResult.hideAfterSeconds`). The app's own clock ends the wait
+    /// (`NextRequestClock`); the loop's limit is a later backstop.
+    public var silenceLimitSeconds: Int
+
+    /// The limits "End after silence of" offers.
+    public static let silenceChoices = [30, 60, 120, 300]
 
     public init(presetID: String = "anthropic-fast", roleOverrides: [String: ModelChoice] = [:],
                 serverAddresses: [String: String] = [:], hotkey: HotkeySpec = .default,
                 cursorSpeed: MoveSpeed = .fast, blockedApps: [String] = [], auditDirectory: String? = nil,
                 showOverlay: Bool = true, measuredChecks: [ReadinessCheckResult] = [], onboardingDone: Bool = false,
                 voice: VoiceSettings = VoiceSettings(), planFirst: Bool = false, keyCommands: [String: String] = [:],
-                elementList: Bool = true, askAppsForAccessibility: Bool = true, doneUnseen: Bool = false) {
+                elementList: Bool = true, askAppsForAccessibility: Bool = true, doneUnseen: Bool = false,
+                keepsSessionOpen: Bool = true, silenceLimitSeconds: Int = 120) {
         self.presetID = presetID
         self.roleOverrides = roleOverrides
         self.serverAddresses = serverAddresses
@@ -128,6 +141,8 @@ public struct AppSettings: Codable, Hashable, Sendable {
         self.elementList = elementList
         self.askAppsForAccessibility = askAppsForAccessibility
         self.doneUnseen = doneUnseen
+        self.keepsSessionOpen = keepsSessionOpen
+        self.silenceLimitSeconds = silenceLimitSeconds
     }
 
     public static let currentVersion = 2
@@ -136,6 +151,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         case presetID, roleOverrides, compatibleBaseURL, hotkey, cursorSpeed, blockedApps, auditDirectory, showOverlay, measuredChecks, onboardingDone
         case voice, planFirst, keyCommands, serverAddresses, oldKeyServer, settingsVersion
         case elementList, askAppsForAccessibility, doneUnseen
+        case keepsSessionOpen, silenceLimitSeconds
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -160,6 +176,8 @@ public struct AppSettings: Codable, Hashable, Sendable {
         try c.encode(elementList, forKey: .elementList)
         try c.encode(askAppsForAccessibility, forKey: .askAppsForAccessibility)
         try c.encode(doneUnseen, forKey: .doneUnseen)
+        try c.encode(keepsSessionOpen, forKey: .keepsSessionOpen)
+        try c.encode(silenceLimitSeconds, forKey: .silenceLimitSeconds)
     }
 
     /// Missing fields take their defaults, so older settings keep loading.
@@ -187,6 +205,10 @@ public struct AppSettings: Codable, Hashable, Sendable {
         elementList = (try? c.decodeIfPresent(Bool.self, forKey: .elementList)) ?? d.elementList
         askAppsForAccessibility = (try? c.decodeIfPresent(Bool.self, forKey: .askAppsForAccessibility)) ?? d.askAppsForAccessibility
         doneUnseen = (try? c.decodeIfPresent(Bool.self, forKey: .doneUnseen)) ?? d.doneUnseen
+        keepsSessionOpen = (try? c.decodeIfPresent(Bool.self, forKey: .keepsSessionOpen)) ?? d.keepsSessionOpen
+        // A limit the picker does not offer (an edited file) loads as the default.
+        let limit = (try? c.decodeIfPresent(Int.self, forKey: .silenceLimitSeconds)) ?? d.silenceLimitSeconds
+        silenceLimitSeconds = Self.silenceChoices.contains(limit) ? limit : d.silenceLimitSeconds
     }
 
     /// Only commands saved for a server (scheme, host and port) with this build's Save are
@@ -380,14 +402,18 @@ public struct AppSettings: Codable, Hashable, Sendable {
     }
 
     /// The agent's settings for a run of `setup`: "Plan before acting" only when the
-    /// setup has a planner to wait for, a timing line per turn in `TimingLogLocation`, and the
-    /// element list and the `done` rule as `elementList` and `doneUnseen` say.
+    /// setup has a planner to wait for, a timing line per turn in `TimingLogLocation`, the
+    /// element list and the `done` rule as `elementList` and `doneUnseen` say, and a session
+    /// that stays open after `done` as `keepsSessionOpen` says. Its idle limit is the app
+    /// clock's backstop (`NextRequestClock.loopIdleMs`), past the end the pill shows.
     public func agentSettings(for setup: ModelSetup) -> AgentSettings {
         var a = AgentSettings()
         a.planFirst = planFirst && setup.planner != nil
         a.timingLogDirectory = TimingLogLocation.defaultDirectory
         a.elementList = elementList
         a.doneUnseen = doneUnseen
+        a.staysOpenAfterDone = keepsSessionOpen
+        if keepsSessionOpen { a.nextRequestIdleMs = NextRequestClock.loopIdleMs(listeningSeconds: silenceLimitSeconds) }
         return a
     }
 
@@ -406,6 +432,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
                                   auditLocation: auditURL, showOverlay: showOverlay)
         c.askAppsForAccessibility = askAppsForAccessibility
         c.doneUnseen = doneUnseen
+        c.staysOpenAfterDone = keepsSessionOpen
         return c
     }
 }

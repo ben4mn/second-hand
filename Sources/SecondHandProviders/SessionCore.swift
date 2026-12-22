@@ -90,8 +90,9 @@ public struct SessionOptions: Hashable, Sendable {
     public var turnReminder: String?
     /// An interrupt of a request that has made no progress for this long counts as a
     /// stall: its connection is replaced for every session sharing it. Below the agent's
-    /// role-call timeout (10 s), so a watcher or safety call that timed out counts too.
-    public var staleConnectionSeconds: Double = 8
+    /// role-call timeout (5 s) and its first-byte timeout (8 s), so a watcher, safety or
+    /// actor call that timed out counts too.
+    public var staleConnectionSeconds: Double = 4
     /// Milliseconds a streamed call may go without output before an identical copy of its
     /// request goes out; a third goes out at 2.5 times as long, and the first copy with output
     /// wins. 0: no copies. Never for a server on this machine or the local network, where one

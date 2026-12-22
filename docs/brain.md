@@ -92,8 +92,9 @@ error).
   open the connection early (`prewarm`), once per client. Without sharing each session
   has its own `URLSession`, as before. A shared connection must not become a shared
   failure: when a request times out or loses its connection, or is interrupted after
-  making no progress for `staleConnectionSeconds` (8 s; the agent's role-call timeout,
-  `roleTimeoutMs`, is 5 s, so a role call that timed out does not count), the client's
+  making no progress for `staleConnectionSeconds` (4 s: below the agent's role-call timeout,
+  `roleTimeoutMs`, 5 s, and its first-byte timeout, 8 s, so a role call or an actor turn
+  that timed out counts), the client's
   `URLSession` is replaced (the old one finishes its requests and takes no new ones), so
   the resend and every other role on that host start a fresh connection. Otherwise one
   `URLSession` serves every turn and every role of a run on that host, so later requests

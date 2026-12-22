@@ -280,7 +280,7 @@ private func sharedPair(_ stub: StubHost, staleAfter: Double) throws -> (actor: 
 /// Review finding: one shared connection can be a shared failure. After a stall, the
 /// actor's resend and the other roles get a fresh connection for the host.
 @Test func aTimedOutRoleCallCountsAsAStall() {
-    #expect(SessionOptions().staleConnectionSeconds < 10, "below the agent's role-call timeout, so its interrupt replaces the connection")
+    #expect(SessionOptions().staleConnectionSeconds < 5, "below the agent's role-call timeout (5 s), so its interrupt replaces the connection")
 }
 
 @Test(.timeLimit(.minutes(1)))

@@ -31,6 +31,12 @@ model-facing prompt in `Sources/SecondHandProtocol/Resources/action-language-pro
   runs. The parser never guesses text arguments: `type hello` (no quotes) is rejected.
 - Lines over `maxLineBytes` (64 KiB) are dropped with `.lineTooLong`, except `type`
   lines, which are never dropped.
+- A `frame <id>` line may go on with one more command: `frame 3 click 5,5` means the
+  same as the two lines `frame 3` and `click 5,5`, with the same sequence numbers and
+  bindings (source lines `frame 3` and `click 5,5`; a list marker stays with the frame
+  part). The command cannot be another `frame`. If it has bad arguments, the frame still
+  binds and the command is an `.invalidArguments` issue, as on two lines. Text after the
+  id that is not a command is an error and binds nothing, as before.
 
 ## Values
 
@@ -40,6 +46,7 @@ model-facing prompt in `Sources/SecondHandProtocol/Resources/action-language-pro
 | string | `"..."` | JSON escapes: `\" \\ \/ \b \f \n \r \t \uXXXX` (surrogate pairs combine). Unknown escapes such as `\U` are kept literally (`C:\Users` survives). An unterminated string runs to end of line (`.repaired`). |
 | duration | `500`, `500ms`, `1.5s` | Milliseconds unless suffixed `s`. |
 | frame id | `12` or `f12` | Unsigned integer, as shown to the model. |
+| element id | `e7` | `e` and an integer of 1 or more (any case), as listed in the turn's element list. `e0`, `e-3`, `ex` are rejected. |
 
 ### Coordinates
 
@@ -59,15 +66,45 @@ extent   = pictureSize (pixels) | 1000x1000 (norm1000)
 The result is clamped onto the display (the far edge maps to its last physical
 pixel). Lengths (circle radius, box size) scale the same way.
 
+### Element ids
+
+A turn may come with an element list for its picture: the controls of the front window
+that can be clicked, read from Accessibility (docs/hands.md, "The element list"). The
+model can click one by its id instead of aiming at pixels:
+
+```
+Elements in Calculator (click by id, e.g. click e1):
+e1 button "All Clear" 477,472
+e2 button "4" 477,551
+More elements exist; use coordinates for them.
+```
+
+Each line is the id, a one-word role (`button`, `link`, `field`, `checkbox`, `radio`,
+`tab`, `popup`, `menu`, `item`, `slider`, `row`), the label in quotes and the center in
+the session's coordinates. A disabled element ends with `disabled`. The last line appears
+only when the list was cut short. Ids are stable inside one list only: an earlier turn's
+list is replaced by `(Elements list no longer shown.)`.
+
+`click eN`, `double-click eN`, `right-click eN` (and the other click aliases) click the
+center of element N. The id takes the place of the point; button and count options
+follow as usual (`click e7 right`, `click e3 x2`). `at` is not accepted with an id.
+The parser yields `Command.clickElement(id, button:, count:)`, a `.pointer` command with
+no `anchor`. The agent loop finds the element again right before it clicks
+(`ElementSource.locate`), turns the command into a `click x,y` at its center
+(`Command.resolved(at:)`), and reviews and runs that. When the element is gone, disabled,
+covered or off screen, nothing is clicked and the receipt says why. Until the loop does
+this, Hands refuses an element click with `not run: clicking by element is not wired
+yet`.
+
 ## Commands
 
 `[...]` optional, `a|b` alternatives. Canonical form is what the serializer writes.
 
 | Command | Meaning |
 |---|---|
-| `frame <id>` | Bind following commands to frame `id`. Before any `frame` line, commands bind to the parser's `initialFrame` (the agent sets it to the frame sent with the turn). |
+| `frame <id> [command]` | Bind following commands to frame `id`. Before any `frame` line, commands bind to the parser's `initialFrame` (the agent sets it to the frame sent with the turn). One command may follow on the same line (Lines, above). |
 | `move x,y [instant\|fast\|smooth]` | Move the pointer. No speed: executor default. |
-| `click [x,y] [left\|right\|middle] [xN]` | Click; `xN` = click count 1...10 (`x2` double). No point: click where the pointer is. Options in any order; `at x,y` also accepted. Aliases: `double-click`, `triple-click`, `right-click` (also `doubleclick`, `dclick`, `rightclick`, `rclick`). |
+| `click [x,y \| eN] [left\|right\|middle] [xN]` | Click; `xN` = click count 1...10 (`x2` double). No point: click where the pointer is. `eN`: the center of element N of the turn's element list (Element ids, above). Options in any order; `at x,y` also accepted. Aliases: `double-click`, `triple-click`, `right-click` (also `doubleclick`, `dclick`, `rightclick`, `rclick`). |
 | `drag x,y -> x,y` | Left-button drag. `->`, `→` or `to`, or nothing between points. |
 | `scroll dy[,dx] [at x,y]` | Wheel notches. Positive `dy` scrolls down (reveals content below), positive `dx` right. Also `scroll up\|down\|left\|right [n]` (default 3). No `at`: under the pointer. |
 | `type "text"` | Type the text. Streams (below). Trailing text after the closing quote is ignored (`.repaired`), never rejected, so streaming and whole-line parsing always agree. |
@@ -162,7 +199,9 @@ arrives (an escape split across chunks is held back until complete, as is a
 trailing `\r`). When the line closes, any remainder comes as one more
 `.typeDelta`, then the final `.type(fullText)` with `textAlreadyStreamed == true`.
 Executors type deltas and skip such a final `.type`. The fragments and the final
-command share one sequence number. Off: one `.type` when the line closes.
+command share one sequence number. Off: one `.type` when the line closes. After a frame
+prefix (`frame 3 type "...`) the line streams the same way; its `.frame` command goes out
+first, as soon as the `type "` is seen.
 
 ## ParsedCommand
 
@@ -176,8 +215,10 @@ command share one sequence number. Off: one `.type` when the line closes.
 ## Serializer
 
 `Command.line` writes the canonical form. For every command in canonical form
-(lowercase character keys, click count 1...10, non-negative sizes),
-`parse(cmd.line) == cmd` (property-tested). `typeDelta(s)` serializes as `type "s"`.
+(lowercase character keys, click count 1...10, element ids 1 or more, non-negative
+sizes), `parse(cmd.line) == cmd` (property-tested). `typeDelta(s)` serializes as
+`type "s"`, `clickElement` as `click e7 [button] [xN]`. The serializer never writes a
+frame prefix: a `frame` command is its own line.
 
 ## Receipts back to the model
 
@@ -211,3 +252,10 @@ apply.`
 8. **`key` takes several chords** (`key cmd+a cmd+c`): fewer lines, same meaning.
 9. **Integers only on the wire**; decimals round with a `.repaired` issue.
 10. **Numbers above 10^9** are rejected (garbage protection).
+11. **Element ids beside coordinates.** A fast vision model's aim on small targets was
+    poor in a live check (3 of 8 first attempts hit every key of a six-click task), and a
+    miss costs a turn. An id names the element instead, and the loop finds it again at
+    click time, so a picture that is a moment old does not move the click. Coordinates
+    stay for everything the list does not hold.
+12. **A frame prefix on the line** is accepted because one model writes it that way in
+    about 1 reply in 20; rejecting the whole line lost the click.

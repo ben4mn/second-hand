@@ -36,13 +36,20 @@ error).
   0 to 4 in the catalog (`historyImages`); then older ones are replaced by the same line
   in batches, so the cached prefix changes rarely. History is trimmed to half once it
   passes `maxHistoryTurns`. Watcher and safety sessions are stateless (no history).
+- **Element list.** `TurnInput.elements`, when set, is the current picture's element list
+  (docs/action-language.md, "Element ids"). It goes as a text block right after the
+  current (last) picture, before the turn's text, on every wire. An earlier turn shows
+  `(Elements list no longer shown.)` in its place, even when it keeps its picture: its
+  ids belong to an old snapshot, and a model reading them could click the wrong element.
+  A turn without a list gets no line.
 - **Prompt caching.** Request JSON is built with sorted keys so the prefix is
   byte-stable. Anthropic: `cache_control` on the system prompt and on one more block
   (2 of the 4 allowed breakpoints). With a text history that block is the last earlier
   reply: the newest turn's picture is gone from the next request, so caching it would
   only cost a cache write, while everything up to the last reply is repeated byte for
   byte. With `historyImages` above 0 it is the last block of the newest user message, as
-  before. OpenAI: automatic prefix caching with a stable `prompt_cache_key` per role
+  before, or the block before its element list (its picture) when it has one, because
+  the next request shows the short line there instead. OpenAI: automatic prefix caching with a stable `prompt_cache_key` per role
   and system prompt; explicit breakpoints are opt-in and follow the same rule (on the
   newest earlier user turn for a text history). Cache reads and writes are reported in
   `TokenUsage.cachedInputTokens` / `cacheWriteInputTokens`. On the server measured

@@ -1089,10 +1089,11 @@ turn's latest successful `open-app` brought to the front. *Takes typing* is
 3. After a successful `open-app`, once the app is in front, the next keyboard command reads
    the app's focus (up to `shortcutFocusWaitMs` for it to arrive in the app with that bundle
    id and for the front-app reading to name that app too), marked `notSeen`, and that app
-   (the focus's own) is the working app. Live, the focus can be in the opened app while the
-   front-app reading (the workspace's frontmost app, refreshed only when the main run loop
-   turns) still names the app in front before; taking that reading made the old app the
-   working app, and a `type` after `key cmd+n` was held back. While it is not seen, a shortcut
+   (the focus's own) is the working app. The front-app reading is the Accessibility focused
+   application (docs/hands.md, "The app in front"); the workspace's frontmost app, refreshed
+   only when the main run loop turns, had named the old app: first the `type` after `key
+   cmd+n` was held back, then, while waiting for it to agree, every command after `open-app`
+   in the command-line tool. While it is not seen, a shortcut
    runs; a `type` runs only into an element that takes typing; Return, Enter, Space and
    Escape are held back (`open-app ended this turn`). The mark clears when a shortcut of
    this turn ran (rule 2 then applies, also when the focus did not move: Command-L on an
@@ -1258,6 +1259,28 @@ applies.`, and one line in the next turn: `#1 ran; #4 was not run because #3 did
 element, ...`), and the next turn, with a new picture and a new list, starts without a settle
 unless input ran. Its timing line ends `heldBack`.
 
+
+## Settle after a turn
+
+When a turn's input ran, the next picture waits for the screen to settle after the last input
+(`AgentLoop.settleAfterTurn`). Only what happens after the last input was posted counts. Live,
+six clicks on Calculator's keys about 90 ms apart, ending in "Equals", got a picture 35 to 53 ms
+after the last click (`actionToSettle`), before its result showed; the model clicked "Equals"
+again or wrote prose, and the task took 9 to 14 s instead of 4. The frame read before the last
+click (`frameBeforeLastInput`, taken before the pointer's glide) was older than an earlier
+click's change, so that change counted as "changed", and the quiet time was measured from it,
+partly before the last click. Now:
+
+- the picture is never taken sooner than `settleQuietMs` (120 ms) after the last input;
+- it waits until the screen has been quiet for `settleQuietMs` from the last input or the
+  last change after it, whichever is later;
+- when nothing has changed since the frame before the last input, the app has until
+  `turnChangeTimeoutMs` (300 ms) after the input to start changing; an input that changes
+  nothing costs that;
+- `turnSettleTimeoutMs` (800 ms) caps the whole wait.
+
+The timing log's `lastInputToFrameMs` says how long after the last input the picture was
+captured (numbers only).
 
 ## A line that does not parse
 
@@ -1490,6 +1513,7 @@ empty reply, a retryable error) has a line for each try.
 | `at` | when the turn ended (Unix time, ms) |
 | `turn`, `retries` | the turn's number; how often it was sent before |
 | `settleMs` | the waits for the screen to settle before this request (after the last turn's input, an answer or a re-plan); absent if none |
+| `lastInputToFrameMs` | from the last input the turn before posted to the capture of this turn's picture; negative when no frame came after that input (nothing new on screen); absent when no input ran since the last picture |
 | `sendToFirstTokenMs`, `firstTokenToFirstCommandMs` | as the latency stages; absent when there was none |
 | `turnTotalMs` | the turn's start → ready for the next one (its own settle included) |
 | `commands` | commands in the reply (a streamed `type` once, `frame` not at all) |
@@ -1555,9 +1579,10 @@ turn as input always (see "See before you type"); `verifyDoneOnlyWhenUnseen` (of
 `--verify-done unseen`) then skips the check when the turn that wrote `done` ran no input,
 the screen has not changed since the frame the actor saw, and the watcher has not rejected a
 `done` since the last input (a NO is never overridden by repeating `done`). After a turn's
-input the loop waits up to `turnChangeTimeoutMs` (300 ms) for the screen to start changing
-and up to `turnSettleTimeoutMs` (800 ms) in all for it to settle (quiet for 120 ms) before the
-next frame. After an answer in the app the next command, prompt or re-pressed key
+input the loop takes the next frame only after the screen settles after the last input (see
+"Settle after a turn"): never sooner than `settleQuietMs` (120 ms) after it, quiet for 120 ms
+from the last input or the last change after it, up to `turnChangeTimeoutMs` (300 ms) after the
+last input for a screen that has not changed, and `turnSettleTimeoutMs` (800 ms) in all. After an answer in the app the next command, prompt or re-pressed key
 waits `answerHoldMs` (400 ms) from the answer; the last-moment check of a keyboard command
 waits up to `ownFocusWaitMs` (500 ms) for focus to leave Second Hand's own UI. After a click
 the next keyboard command waits up to `clickFocusWaitMs` (500 ms) for the focus to arrive;
@@ -2241,9 +2266,10 @@ One `AgentLoop` actor per task. Each turn:
 7. `open-app "Name"` starts an app or brings it to the front, and waits until it is in
    front with a window (no pointer, no keyboard); keys and typing after it wait for the next
    turn (docs/agent-loop.md, "Opening apps").
-8. After the turn, if input ran, wait briefly (`turnChangeTimeoutMs`, 300 ms) for a change
-   and then for it to settle (`turnSettleTimeoutMs`, 800 ms total cap); the next turn
-   starts as soon as the screen is quiet.
+8. After the turn, if input ran, wait for the screen to settle after the last input: at
+   least `settleQuietMs` (120 ms) after it, quiet that long after the last change after it,
+   up to `turnChangeTimeoutMs` (300 ms) for a change to start, `turnSettleTimeoutMs`
+   (800 ms) in all (docs/agent-loop.md, "Settle after a turn").
 
 ### Roles
 
@@ -2778,6 +2804,16 @@ the executor looks up the context at the mapped anchor with its
 `ActionContextProvider`; `block` returns `blocked`, `confirm` returns `needsUser`.
 
 ## ActionContextProvider
+
+**The app in front** is read live (`FrontAppReader`, SecondHandInput): the Accessibility
+focused application (`kAXFocusedApplicationAttribute` on the system-wide element, where
+keyboard input goes), and only when that cannot be read the workspace's frontmost app. The
+workspace's value is updated by notifications on the main run loop, so in the command-line
+tool it lagged after `open-app` and every later command of the turn was held back (22 Dec).
+Every reader of the app in front uses it: `SystemAXBackend.frontmostBundleID` (the safety
+policy's protected-app, System Settings and system-prompt rules, check A's app comparison and
+the audit), `SystemAXBackend.target` (`frontmostPID`: the working-app rule and through it the
+near-miss guard), `AXElementSource` (which app's window is listed) and `AppOpener.isInFront`.
 
 `AXContextProvider` returns the frontmost app's bundle id and, at a point, the
 element from `AXUIElementCopyElementAtPosition`: role, title, description and

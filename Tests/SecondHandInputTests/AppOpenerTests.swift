@@ -17,6 +17,20 @@ import Testing
         for (path, allowed) in table { #expect(AppOpener.isInApplicationsFolder(path, home: home) == allowed, "\(path)") }
     }
 
+    /// Safari lives in the system's app cryptex: `/Applications/Safari.app` is a symbolic link
+    /// into it, and the link is resolved before the check.
+    @Test func safariInTheAppCryptexIsInAnApplicationsFolder() {
+        let table: [(String, Bool)] = [
+            ("/Applications/Safari.app", true),
+            ("/System/Cryptexes/App/System/Applications/Safari.app", true),
+            ("/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app", true),
+            ("/System/Volumes/Preboot/Cryptexes/App/usr/bin/x.app", false), ("/System/Volumes/Preboot/evil/Applications/x.app", false),
+            ("/tmp/Applications/x.app", false), ("/System/Volumes/Preboot/Cryptexes/App/System/Applicationsfoo/x.app", false),
+            ("/System/Cryptexes/App/System/Applications/../../usr/x.app", false), ("/System/Cryptexes/App/System/Applications", false),
+        ]
+        for (path, allowed) in table { #expect(AppOpener.isInApplicationsFolder(path, home: home) == allowed, "\(path)") }
+    }
+
     @Test func aQuarantineWithoutTheUserApprovedFlagIsRefused() {
         #expect(AppOpener.isUnapprovedQuarantine("0083;676a1b2c;Safari;ABC"), "downloaded, never opened")
         #expect(!AppOpener.isUnapprovedQuarantine("00c3;676a1b2c;Safari;ABC"), "opened and approved by the person")

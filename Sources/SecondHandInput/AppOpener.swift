@@ -44,9 +44,13 @@ public struct InstalledApp: Hashable, Sendable {
 /// (`isInApplicationsFolder`), and not when it was downloaded and never opened by the person
 /// (a quarantine attribute without the user-approved flag).
 public struct AppOpener: Sendable {
-    /// The Applications folders: apps below these may be started.
+    /// The Applications folders: apps below these may be started. The system's own apps,
+    /// `/Applications`, `~/Applications`, the system's core services, and the system's app
+    /// cryptex (Safari lives there; `/Applications/Safari.app` is a symbolic link into it), by
+    /// both of its paths.
     public static func applicationRoots(home: String = NSHomeDirectory()) -> [String] {
-        ["/System/Applications", "/Applications", home + "/Applications", "/System/Library/CoreServices"]
+        ["/System/Applications", "/Applications", home + "/Applications", "/System/Library/CoreServices",
+         "/System/Cryptexes/App/System/Applications", "/System/Volumes/Preboot/Cryptexes/App/System/Applications"]
     }
 
     /// True if `path` (symbolic links resolved, `..` removed) lies inside an Applications folder.

@@ -205,7 +205,8 @@ those 50 ms. Tests: `Tests/SecondHandInputTests/ContextHandoffTests.swift`.
 `AppOpener` serves `open-app` (the runtime adapts it to the agent's `AppLauncher` in
 `LiveContext`). `apps(named:)` finds installed apps by an exact display name or bundle name
 (ignoring case) or an exact bundle id, in `folders` order (`/System/Applications`, its
-Utilities, `/Applications`, its Utilities, `~/Applications`, `/System/Library/CoreServices`),
+Utilities, `/Applications`, its Utilities, `~/Applications`, `/System/Library/CoreServices`,
+the app cryptex's `System/Applications` by both of its paths),
 plus running apps and LaunchServices' apps for that bundle id; running ones first. Names with
 a `/` or a `:` match nothing (no paths, no URLs). `open(_:)` uses
 `NSWorkspace.openApplication(at:configuration:)` with `activates`. `isInFront(_:)` is true
@@ -213,7 +214,10 @@ while the app is the frontmost one and owns a normal-layer window on screen. It 
 events. A running app may be brought to the front wherever it lives; one that does not run
 may be started only from an Applications folder (`isInApplicationsFolder`: the system's own
 application folders, `/Applications` and its subfolders, `~/Applications`,
-`/System/Library/CoreServices`; symbolic links resolved) and not while its quarantine
+`/System/Library/CoreServices`, and the system's app cryptex,
+`/System/Cryptexes/App/System/Applications` or
+`/System/Volumes/Preboot/Cryptexes/App/System/Applications`, where Safari lives and where
+`/Applications/Safari.app` points; symbolic links resolved) and not while its quarantine
 attribute lacks the user-approved flag (downloaded, never opened); other copies come back
 with a `refusal`, and each app lists the bundle ids of the app bundles it lies inside, so a
 helper of a protected app is protected too.

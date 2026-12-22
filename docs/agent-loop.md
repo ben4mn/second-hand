@@ -431,11 +431,12 @@ workspace: `AppOpener`).
 - **The name.** An exact match, ignoring case, on an installed app's display name or bundle
   name, or an exact bundle id. Installed means in the standard application folders (the
   system's own apps and utilities, `/Applications` and its utilities, the person's own
-  `~/Applications`, the system's core services), or running, or known to LaunchServices by
-  that bundle id. No near matches, no file paths, no URLs, no documents. Of several apps
-  with the name, a running one comes first, then the folders' order; the note says which
-  one was opened. No match: it does not run, receipt `failed: No app named X is
-  installed.`, so the model can find another way.
+  `~/Applications`, the system's core services, the system's app cryptex where Safari
+  lives), or running, or known to LaunchServices by that bundle id. No near matches, no
+  file paths, no URLs, no documents. Of several apps with the name, a running one comes
+  first, then the folders' order; the note says which one was opened. No match: it does
+  not run, receipt `failed: No app named X is installed.`, so the model can find another
+  way.
 - **Where it may start apps from.** A running app may be brought to the front wherever it
   lives (the person started it). One that does not run is started only from an Applications
   folder, and never while it was downloaded and not yet opened by the person (a quarantine

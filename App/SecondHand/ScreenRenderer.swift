@@ -171,10 +171,10 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
             m.loadPreview(check: .running)
             return Self.onboarding(m, step: 3)
         }
-        add("onboarding-step4-permissions-off", "Onboarding", "Step 4 with Screen Recording, Accessibility and Input Monitoring off: which ones, the way back is the main action") {
+        add("onboarding-step4-permissions-off", "Onboarding", "Step 4 with Screen Recording, Accessibility and Input Monitoring off: how many, the way back is the main action") {
             Self.onboarding(Fixtures.gatewayModel(permissions: await Fixtures.center(usable: [.microphone])), step: 3)
         }
-        add("onboarding-step4-one-permission-off", "Onboarding", "Step 4 with only Input Monitoring off: it alone is named, the way back is the main action") {
+        add("onboarding-step4-one-permission-off", "Onboarding", "Step 4 with only Input Monitoring off: one permission, the way back is the main action") {
             Self.onboarding(Fixtures.gatewayModel(permissions: await Fixtures.center(usable: [.screenRecording, .accessibility, .microphone])), step: 3)
         }
         add("onboarding-step3-invalid-address", "Onboarding", "Step 3, \"ftp://example.com/v1\" committed: not saved, Continue off") {
@@ -197,8 +197,22 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
                 return Self.onboarding(Fixtures.model(catalog: cat, settings: Fixtures.settings(preset: Fixtures.lastPresetID(cat))), step: 1)
             }
         }
+        add("onboarding-step1-none", "Onboarding", "Step 1, first launch: none on, none asked yet") {
+            Self.onboarding(Fixtures.gatewayModel(permissions: await Fixtures.center(usable: [], asked: false)), step: 0)
+        }
         add("onboarding-step1-waiting", "Onboarding", "Step 1, Screen Recording waiting") {
             Self.onboarding(Fixtures.gatewayModel(permissions: await Fixtures.center(usable: [.accessibility, .microphone], waiting: .screenRecording)), step: 0)
+        }
+        add("onboarding-step1-waiting-fix", "Onboarding", "Step 1, Input Monitoring waiting 16 s: Fix beside the spinner") {
+            Self.onboarding(Fixtures.gatewayModel(permissions: await Fixtures.center(usable: [.screenRecording, .accessibility, .microphone],
+                                                                                   waiting: .inputMonitoring, waitedSeconds: 16)), step: 0)
+        }
+        add("onboarding-step1-restart", "Onboarding", "Step 1, Screen Recording on, restart needed: Restart Second Hand is the main button") {
+            Self.onboarding(Fixtures.gatewayModel(permissions: await Fixtures.center(usable: [.accessibility, .microphone, .inputMonitoring],
+                                                                                   restart: [.screenRecording])), step: 0)
+        }
+        add("onboarding-step1-updated-build", "Onboarding", "Step 1 after an update: asked by an older build, all off, why macOS asks again") {
+            Self.onboarding(Fixtures.gatewayModel(permissions: await Fixtures.center(usable: [.microphone], askedBuild: Fixtures.olderBuild)), step: 0)
         }
         add("onboarding-step1-microphone-off", "Onboarding", "Step 1, the three needed permissions granted, Microphone (optional) not granted") {
             Self.onboarding(Fixtures.gatewayModel(permissions: await Fixtures.center(usable: [.screenRecording, .accessibility, .inputMonitoring])), step: 0)
@@ -206,12 +220,29 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
 
         // Permissions window.
         let permissionStates: [(String, String, () async -> PermissionCenter)] = [
-            ("permissions-none", "First launch: none granted, none asked yet", { await Fixtures.center(usable: [], asked: false) }),
+            ("permissions-none", "First launch: none on, none asked yet", { await Fixtures.center(usable: [], asked: false) }),
+            ("permissions-two-left", "Accessibility on, two left", { await Fixtures.center(usable: [.accessibility, .microphone]) }),
             ("permissions-one-left", "One needed permission left", { await Fixtures.center(usable: [.accessibility, .microphone, .inputMonitoring]) }),
-            ("permissions-waiting", "Screen Recording waiting for you", { await Fixtures.center(usable: [.accessibility, .microphone, .inputMonitoring], waiting: .screenRecording) }),
-            ("permissions-waiting-long", "Input Monitoring waiting 25 s (stale-entry help)", { await Fixtures.center(usable: [.accessibility, .microphone, .screenRecording], waiting: .inputMonitoring, waitedSeconds: 25) }),
-            ("permissions-restart", "Screen Recording granted, restart needed", { await Fixtures.center(usable: [.accessibility, .microphone, .inputMonitoring], restart: .screenRecording) }),
-            ("permissions-all", "All granted", { await Fixtures.center(usable: Set(AppPermission.allCases)) }),
+            ("permissions-waiting", "Screen Recording waiting", { await Fixtures.center(usable: [.accessibility, .microphone, .inputMonitoring], waiting: .screenRecording) }),
+            ("permissions-waiting-fix", "Input Monitoring waiting 16 s: Fix beside the spinner", {
+                await Fixtures.center(usable: [.accessibility, .microphone, .screenRecording], waiting: .inputMonitoring, waitedSeconds: 16)
+            }),
+            ("permissions-restart", "Screen Recording on, restart needed: one Restart Second Hand", {
+                await Fixtures.center(usable: [.accessibility, .microphone, .inputMonitoring], restart: [.screenRecording])
+            }),
+            ("permissions-restart-two", "Screen Recording and Input Monitoring on, restart needed: still one Restart", {
+                await Fixtures.center(usable: [.accessibility, .microphone], restart: [.screenRecording, .inputMonitoring])
+            }),
+            ("permissions-restart-one-left", "Screen Recording needs a restart, Input Monitoring still off", {
+                await Fixtures.center(usable: [.accessibility, .microphone], restart: [.screenRecording])
+            }),
+            ("permissions-updated-build", "After an update: asked by an older build, all off, why macOS asks again", {
+                await Fixtures.center(usable: [.microphone], askedBuild: Fixtures.olderBuild)
+            }),
+            ("permissions-microphone-off", "The three needed on, Microphone (optional) off", {
+                await Fixtures.center(usable: [.screenRecording, .accessibility, .inputMonitoring])
+            }),
+            ("permissions-all", "All on", { await Fixtures.center(usable: Set(AppPermission.allCases)) }),
         ]
         for (name, state, center) in permissionStates {
             add(name, "Permissions", state) {
@@ -370,8 +401,12 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
         add("settings-general-full", "Settings", "General, voice ready, whole page") {
             Self.settings(Fixtures.gatewayModel(), tab: .general, height: 1500)
         }
-        add("settings-permissions", "Settings", "Permissions, two granted, one restart needed") {
-            Self.settings(Fixtures.gatewayModel(permissions: await Fixtures.center(usable: [.accessibility, .microphone, .inputMonitoring], restart: .screenRecording)),
+        add("settings-permissions", "Settings", "Permissions, two on, one restart needed") {
+            Self.settings(Fixtures.gatewayModel(permissions: await Fixtures.center(usable: [.accessibility, .microphone, .inputMonitoring], restart: [.screenRecording])),
+                          tab: .permissions)
+        }
+        add("settings-permissions-updated-build", "Settings", "Permissions after an update: asked by an older build, Accessibility on") {
+            Self.settings(Fixtures.gatewayModel(permissions: await Fixtures.center(usable: [.accessibility, .microphone], askedBuild: Fixtures.olderBuild)),
                           tab: .permissions)
         }
 
@@ -388,11 +423,14 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
                 m.loadPreview(recent: Fixtures.recentRuns(), commandText: Fixtures.longTask)
                 return m
             }),
-            ("command-bar-permission", "Missing permission", {
+            ("command-bar-permission", "One permission off", {
                 Fixtures.gatewayModel(permissions: await Fixtures.center(usable: [.accessibility, .inputMonitoring, .microphone]))
             }),
+            ("command-bar-permissions-three", "All three needed permissions off", {
+                Fixtures.gatewayModel(permissions: await Fixtures.center(usable: [.microphone]))
+            }),
             ("command-bar-restart", "Screen Recording needs a restart", {
-                Fixtures.gatewayModel(permissions: await Fixtures.center(usable: [.accessibility, .inputMonitoring, .microphone], restart: .screenRecording))
+                Fixtures.gatewayModel(permissions: await Fixtures.center(usable: [.accessibility, .inputMonitoring, .microphone], restart: [.screenRecording]))
             }),
             ("command-bar-caution", "Caution (tested grade C setup on this Mac)", {
                 Fixtures.model(settings: Fixtures.settings(preset: "local"), keys: [])
@@ -429,7 +467,7 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
 
         // The menu bar's status line: a menu cannot be drawn offscreen, so the line is drawn
         // in each state from the same `MenuSetupState` the menu reads.
-        add("menu-status-lines", "Menu", "The status line in each state: Ready, Choose a setup, Cannot run, Needs permission, Needs a key, Checking…") {
+        add("menu-status-lines", "Menu", "The status line in each state: Ready, Choose a setup, Cannot run, permissions needed (3, 1), Restart to finish, Needs a key, Checking…") {
             let host = NSHostingView(rootView: MenuStatusStrip(lines: Fixtures.menuLines()).renderedActive())
             let p = FloatingPanel(focusable: false)
             p.title = "Menu"
@@ -619,10 +657,16 @@ private final class FixedPermissionSystem: PermissionSystem {
 }
 
 private struct NoAskedStore: AskedStore {
-    /// False: the first launch, the system has asked nothing yet (rows say "Grant").
+    /// False: the first launch, the system has asked nothing yet.
     var asked = true
+    /// The build that asked: this one, unless a fixture shows the state after an update.
+    var build: String? = Fixtures.renderBuild
     func wasAsked(_ p: AppPermission) -> Bool { asked }
     func setAsked(_ p: AppPermission, _ value: Bool) {}
+    func askedBuild(_ p: AppPermission) -> String? { build }
+    func setAskedBuild(_ p: AppPermission, _ build: String?) {}
+    var grantPending: Bool { false }
+    func setGrantPending(_ value: Bool) {}
 }
 
 @MainActor
@@ -713,23 +757,29 @@ private enum Fixtures {
         model(catalog: catalog, settings: settings, keys: keys, otherServers: otherServers, voice: voice, permissions: permissions)
     }
 
-    /// Permissions: `usable` granted; `waiting` pressed Grant (`waitedSeconds` ago);
-    /// `restart` granted in System Settings but not usable in this process.
+    /// The build the renders run as, and an earlier one (the state after an update).
+    nonisolated static let renderBuild = "render-build"
+    static let olderBuild = "older-build"
+
+    /// Permissions: `usable` on; `waiting` pressed Turn on (`waitedSeconds` ago);
+    /// `restart` on in System Settings but not usable in this process (seen by the probe,
+    /// with no press); `askedBuild` the build that asked.
     static func center(usable: Set<AppPermission> = Set(AppPermission.allCases), waiting: AppPermission? = nil,
-                       waitedSeconds: TimeInterval = 2, restart: AppPermission? = nil, asked: Bool = true) async -> PermissionCenter {
+                       waitedSeconds: TimeInterval = 2, restart: Set<AppPermission> = [], asked: Bool = true,
+                       askedBuild: String? = renderBuild) async -> PermissionCenter {
         let system = FixedPermissionSystem(usable: usable)
         system.neverAskedAnswer = !asked
         let clock = RenderClock()
-        let center = PermissionCenter(system: system, asked: NoAskedStore(asked: asked), autoPoll: false, now: { clock.now })
+        let center = PermissionCenter(system: system, asked: NoAskedStore(asked: asked, build: askedBuild), build: FixedBuildIdentity(renderBuild),
+                                      bundleID: "com.example.render", autoPoll: false, now: { clock.now })
         if let waiting {
-            center.grant(waiting)
+            await center.grant(waiting)
             clock.now = clock.now.addingTimeInterval(waitedSeconds)
             center.refresh()
         }
-        if let restart {
-            center.grant(restart) // the probe runs only for a row waiting for its grant
-            system.live[restart] = true
-            await center.tick()
+        if !restart.isEmpty {
+            for p in restart { system.live[p] = true }
+            await center.appBecameActive()
         }
         return center
     }
@@ -738,7 +788,8 @@ private enum Fixtures {
                       keys: Set<ProviderKind> = [.anthropic], otherServers: Set<ServerBinding> = [], oldUnboundKey: Bool = false,
                       voice: VoiceAvailability? = .ready, permissions: PermissionCenter? = nil) -> AppModel {
         let center = permissions
-            ?? PermissionCenter(system: FixedPermissionSystem(usable: Set(AppPermission.allCases)), asked: NoAskedStore(), autoPoll: false)
+            ?? PermissionCenter(system: FixedPermissionSystem(usable: Set(AppPermission.allCases)), asked: NoAskedStore(),
+                                build: FixedBuildIdentity(renderBuild), bundleID: "com.example.render", autoPoll: false)
         return AppModel(store: MemorySettingsStore(settings),
                         preview: AppModel.Preview(catalog: catalog, storedKeys: keys, otherSavedServers: otherServers,
                                                   oldUnboundKey: oldUnboundKey, voiceAvailability: voice, permissions: center))
@@ -769,7 +820,9 @@ private enum Fixtures {
             MenuSetupState(missingPermissions: none, restartNeeded: none, missingKeys: [], cannotRun: nil, unknownSetup: nil),
             MenuSetupState(missingPermissions: none, restartNeeded: none, missingKeys: [], cannotRun: nil, unknownSetup: "gateway-fast"),
             MenuSetupState(missingPermissions: none, restartNeeded: none, missingKeys: [], cannotRun: ServerKeyText.httpBlocked, unknownSetup: nil),
-            MenuSetupState(missingPermissions: [.screenRecording, .inputMonitoring], restartNeeded: none, missingKeys: [], cannotRun: nil, unknownSetup: nil),
+            MenuSetupState(missingPermissions: RunPermission.allCases, restartNeeded: none, missingKeys: [], cannotRun: nil, unknownSetup: nil),
+            MenuSetupState(missingPermissions: [.inputMonitoring], restartNeeded: none, missingKeys: [], cannotRun: nil, unknownSetup: nil),
+            MenuSetupState(missingPermissions: [.screenRecording], restartNeeded: [.screenRecording], missingKeys: [], cannotRun: nil, unknownSetup: nil),
             MenuSetupState(missingPermissions: none, restartNeeded: none, missingKeys: [.openAICompatible], cannotRun: nil, unknownSetup: nil),
             MenuSetupState(missingPermissions: none, restartNeeded: none, missingKeys: [], cannotRun: nil, unknownSetup: nil, keysKnown: false),
         ]

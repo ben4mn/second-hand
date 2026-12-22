@@ -62,7 +62,9 @@ model.events:
         stale   = frames.hasChanged(since: cmd.frame, until: frame before this turn's first input,
                                     near: mapper(anchor), radius: 48pt)
                   (changes the turn's own input caused never make a chained command stale)
-                  ─► receipt .skippedStale, drop the rest of this turn's input commands
+                  ─► receipt .skippedStale, hold back the rest of this turn's input commands;
+                     the same verb at the same target stale again (no input between): runs if
+                     the element under it is the same one, else the run pauses (below)
         context = contextProvider.context(at: mapped anchor)
         verdict = safety.review(cmd, context)     (+ safety role model for risky ones, below)
                   .block ─► receipt .blocked;  .confirm ─► waitingForUser(confirmation)
@@ -542,6 +544,25 @@ recorded. Version 1 reports still decode, with `task` nil. `secondhand run
 --latency-json` writes this report plus `usage`, `prompts` and `turns`. Frame → first command
 (the readiness headline) is recorded directly as `frameToFirstCommand`; it equals
 `captureToEncoded + encode→send + sendToFirstToken + firstTokenToFirstCommand`.
+
+### Stale twice in a row
+
+The stale check compares the frame a command was written for with what came after, near
+the target (`FrameSource.hasChanged`). The frame source keeps a ring of recent frames; the
+live app and the CLI keep 30 s of them at the stream's full rate
+(`LiveConfiguration.defaultCapture`, 1800 frames, a luma thumbnail each). A smaller ring lost
+the frame while the model thought (live: 55 frames a second, so 90 frames lasted 1.6 s), and
+without it the check can only say whether anything changed anywhere on the screen.
+
+A blinking caret alone never counts as a change. Something that really changes next to the
+target (a spinner, a progress bar, a video) makes a command stale every time. So when the
+same command (the same verb within the stale radius) is stale a second time in a row, with
+no input run in between, the loop reads the element under the point: if it is the element
+that was under it the first time (the same element, window and app), the command runs; if
+it is another one, or cannot be read, the run pauses with `PauseReason.targetChanged`
+("What the agent was about to act on has changed. Check the screen, then Resume.") instead
+of asking the model a third time. A stale command on another target is not a repeat, and
+without element identities (tests, the script runner) every drop re-plans as before.
 
 ## Defaults (`AgentSettings`)
 

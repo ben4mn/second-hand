@@ -468,6 +468,9 @@ public actor AgentLoop {
     private var lastChangedRefusal: RefusedTarget?
     /// Set when check A refused the same command twice: the run pauses with this text.
     private var targetPause: String?
+    /// The last command the stale check dropped and the element under it then, until input
+    /// runs: the same drop on the same element runs; on another element it pauses.
+    private var lastStaleDrop: (target: RefusedTarget, element: TargetIdentity?)?
     /// Interrupt events received so far.
     private var interruptCount = 0
     /// Commands waiting for the interrupt event that goes with an `.interrupted` receipt.
@@ -546,6 +549,7 @@ public actor AgentLoop {
         windowOpenedAt = nil
         carriedRecord = nil
         lastChangedRefusal = nil
+        lastStaleDrop = nil
         targetPause = nil
         await dependencies.latch?.closePrompt() // nothing from an earlier run carries over
         self.task = task
@@ -580,6 +584,7 @@ public actor AgentLoop {
         ignoredInterrupt = nil
         speech = nil
         lastChangedRefusal = nil // the user saw to it
+        lastStaleDrop = nil
         targetPause = nil
         if let note { pendingNotes.append(.text(note)) }
         if let since = pausedSince {
@@ -1432,12 +1437,32 @@ public actor AgentLoop {
         let point = c.command.anchor.map { mapper.screenPoint($0) }
         if let point, dependencies.frames.hasChanged(since: frameID, until: t.frameBeforeFirstInput, near: point,
                                                      radius: CGFloat(settings.staleRadiusPoints)) {
-            let r = Receipt(seq: c.seq, outcome: .skippedStale, startedAt: clock.now(), finishedAt: clock.now())
-            addReceipt(r, t)
-            await audit(c, verdict: nil, context: nil, receipt: r)
-            t.staleSeq = c.seq
-            await abortTurn(.stale)
-            return
+            // The same drop twice in a row (no input between): the pixels near the target keep
+            // changing (a caret, a spinner). If the element under it is the one under it last
+            // time, it runs; if not, asking a third time would not help: the run pauses. (Without
+            // element identities, as in tests, each drop re-plans as before.)
+            let target = RefusedTarget(verb: c.command.keyword, point: point)
+            let here = await untilStopped { [targets = dependencies.targets] in await targets?.identity(at: point) } ?? nil
+            if t.abort != nil || stopRequested { return }
+            let repeated = dependencies.targets != nil && lastStaleDrop.map { $0.target.matches(target, radius: settings.staleRadiusPoints) } == true
+            let then = lastStaleDrop?.element
+            lastStaleDrop = repeated ? nil : (target, here)
+            let sameElement = if let then, let here, then.element != nil, !here.isOwnProcess {
+                here.element == then.element && here.window == then.window && here.pid == then.pid
+            } else { false }
+            if !(repeated && sameElement) {
+                let r = Receipt(seq: c.seq, outcome: .skippedStale, startedAt: clock.now(), finishedAt: clock.now())
+                addReceipt(r, t)
+                await audit(c, verdict: nil, context: nil, receipt: r)
+                t.staleSeq = c.seq
+                if repeated {
+                    targetPause = Self.targetChangedMessage(.pointer)
+                    await abortTurn(.cannotProceed)
+                } else {
+                    await abortTurn(.stale)
+                }
+                return
+            }
         }
 
         // Safety.
@@ -1578,6 +1603,7 @@ public actor AgentLoop {
             if let last = lastChangedRefusal, last.matches(RefusedTarget(verb: c.command.keyword, point: points.first), radius: settings.staleRadiusPoints) {
                 lastChangedRefusal = nil // what was refused went through in the end
             }
+            lastStaleDrop = nil // input ran: a later drop is not a repeat
             if var r = t.promptRecord {
                 // From here the agent's own input changes the screen and the focus by design.
                 if r.pixelsUntil == nil { r.pixelsUntil = t.frameBeforeLastInput }

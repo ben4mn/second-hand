@@ -166,6 +166,25 @@ struct AgentLoopTests {
         #expect(second.receipts.map(\.description) == ["#1 failed: no change within 10000 ms"])
     }
 
+    /// L2: the words of the next turn's line, for the shapes a turn can end in.
+    @Test func theHeldBackLineSaysWhatRanAndWhatToSendAgain() {
+        let t = MonotonicInstant(nanoseconds: 1)
+        func r(_ seq: Int, _ o: ReceiptOutcome) -> Receipt { Receipt(seq: seq, outcome: o, startedAt: t, finishedAt: t) }
+        let h = HeldBack.endedBy("open-app")
+        #expect(HeldBack.note([r(1, .ok)], h) == nil, "nothing held back: no line")
+        #expect(HeldBack.note([r(1, .ok), r(2, h.receipt), r(3, h.receipt), r(4, h.receipt)], h)
+            == "#1 ran; #2, #3 and #4 were not run because open-app ended this turn. Send them again if they still apply.")
+        let stale = HeldBack.afterStale(3)
+        #expect(HeldBack.note([r(1, .ok), r(2, .ok), r(3, .skippedStale), r(4, stale.receipt)], stale)
+            == "#1 and #2 ran; #4 was not run because #3 was stale, so the rest of the turn did not run. Send it again if it still applies.")
+        #expect(stale.receipt == .failed(reason: "not run: #3 was stale, so the rest of the turn did not run; you now see the newest screen. Send this again if it still applies."))
+        let ret = HeldBack.endedBy(AgentLoop.describe(.type("a\nb")))
+        #expect(HeldBack.note([r(1, ret.partly), r(2, ret.receipt)], ret)
+            == "#1 ran in part; the rest of #1 and #2 were not run because the Return in your text ended this turn. Send them again if they still apply.")
+        #expect(AgentLoop.describe(.key([KeyChord([], .named(.escape))])) == "key escape")
+        #expect(AgentLoop.describe(.key([KeyChord(.cmd, .character("n"))])) == "key cmd+n")
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func commandBoundToAFrameNeverShownIsHeldBack() async throws {
         let rig = Rig(turns: [VM.turn(["frame 99", "click 1,1", "frame 1", "click 2,2"]), VM.turn(["done"])])

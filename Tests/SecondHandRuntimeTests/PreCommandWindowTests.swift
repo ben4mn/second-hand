@@ -1856,6 +1856,53 @@ func openAppRunsInClassicMode() async throws {
 }
 
 
+// MARK: - L3: a target whose pixels keep changing
+
+/// A spinner (or a blinking caret) right next to the target keeps the pixels near it changing:
+/// the first click is stale. The model looks again and sends the same click; the element under
+/// it is still the same one, so the second time it runs: no third round.
+@Test(.timeLimit(.minutes(1)))
+func aClickNextToAnAnimationRunsTheSecondTimeOnTheSameElement() async throws {
+    let targets = FakeTargets { p in p == nil ? element("doc") : element("button") }
+    let rig = WindowRig(turns: [VM.turn(["click 100,100", "type \"x\""]), VM.turn(["click 100,100"]), VM.turn(["done \"ok\""])], clock: VirtualClock(),
+                        policy: AllowAllPolicy(), targets: targets)
+    rig.frames.setChangeRule { _, near, _, _ in near != nil } // always changing near any point
+    #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
+    #expect(rig.agentClicks.count == 1, "the second click ran")
+    let sent = await rig.actor.sent
+    try #require(sent.count == 3)
+    #expect(sent[1].receipts.map(\.modelText) == ["#1 stale"], "the model was stopped there")
+    #expect(sent[2].receipts.map(\.outcome) == [.ok])
+}
+
+/// The same, but the element under the point is another one the second time: asking the model
+/// a third time would not help, so the run pauses with words for the person.
+@Test(.timeLimit(.minutes(1)))
+func aClickWhoseTargetKeepsChangingPausesTheSecondTime() async throws {
+    let lookups = Mutex(0)
+    let targets = FakeTargets { p in
+        guard p != nil else { return element("doc") }
+        return element(lookups.withLock { $0 += 1; return $0 } == 1 ? "button" : "banner")
+    }
+    let rig = WindowRig(turns: [VM.turn(["click 100,100"]), VM.turn(["click 100,100"]), VM.turn(["done \"ok\""])], clock: VirtualClock(),
+                        policy: AllowAllPolicy(), targets: targets)
+    rig.frames.setChangeRule { _, near, _, _ in near != nil }
+    #expect(await rig.loop.run(task: "x") == .paused(.targetChanged("What the agent was about to act on has changed. Check the screen, then Resume.")))
+    #expect(rig.agentClicks.isEmpty)
+}
+
+/// Stale on two different targets in a row is not a repeat: each re-plans as before.
+@Test(.timeLimit(.minutes(1)))
+func twoStaleClicksOnDifferentTargetsEachReplan() async throws {
+    let targets = FakeTargets { p in p == nil ? element("doc") : element("button") }
+    let rig = WindowRig(turns: [VM.turn(["click 100,100"]), VM.turn(["click 400,400"]), VM.turn(["done \"ok\""])], clock: VirtualClock(),
+                        policy: AllowAllPolicy(), targets: targets)
+    rig.frames.setChangeRule { _, near, _, _ in near != nil }
+    #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
+    #expect(rig.agentClicks.isEmpty, "both stale")
+    #expect(await rig.actor.sent[2].receipts.map(\.outcome) == [.skippedStale])
+}
+
 // MARK: - Review 5: the Return exception, element equality, keys outside text, prompt timing, the read-to-post gap
 
 private let chromeBox = focus("Chrome", pid: 80, bundle: "com.google.Chrome", element: "box", role: "AXTextArea", says: "text area")

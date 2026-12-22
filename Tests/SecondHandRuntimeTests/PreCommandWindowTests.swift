@@ -206,9 +206,17 @@ private func ms(_ a: MonotonicInstant, _ b: UInt64) -> Double { Double(Int64(bit
 
 /// key a engages Hands; the click needs approval; then done.
 private let approveTurn: [VM.Step] = VM.turn(["key a", "click 100,100", "done \"sent\""])
+/// The turn after it: a `done` in the same reply as a click waits for the next picture, which shows it sent.
+private let sentTurn: [VM.Step] = VM.turn(["done \"sent\""])
 private let replanned: [VM.Step] = VM.turn(["done \"replanned\""])
 
 private func notes(_ input: TurnInput) -> [String] { input.notes.compactMap { if case .text(let t) = $0 { t } else { nil } } }
+
+/// `approveTurn` ran as planned: its key and the approved click in the first turn (no re-plan),
+/// and a second turn only because its `done` waited for the picture after the click.
+private func ranAsApproved(_ sent: [TurnInput]) -> Bool {
+    sent.count == 2 && sent[1].receipts.prefix(2).map(\.outcome) == [.ok, .ok] && sent[1].receipts.last?.isHeldBack == true
+}
 
 // MARK: - Input during the prompt
 
@@ -304,7 +312,7 @@ func anApprovedTypeAfterFocusMovedToAnotherAppDoesNotRun() async throws {
 /// (`answerHoldMs`, 400 ms), then runs if the pointer is still.
 @Test(.timeLimit(.minutes(1)))
 func allowWithAStillPointerRunsTheApprovedCommandAfterTheHold() async throws {
-    let rig = WindowRig(turns: [approveTurn])
+    let rig = WindowRig(turns: [approveTurn, sentTurn])
     async let outcome = rig.loop.run(task: "send it")
     #expect(await rig.waitFor(isConfirmation))
     rig.clickAllow()
@@ -318,7 +326,7 @@ func allowWithAStillPointerRunsTheApprovedCommandAfterTheHold() async throws {
 
 @Test(.timeLimit(.minutes(1)))
 func pointerMovementAfterAllowDelaysThroughThePointerQuietPeriod() async throws {
-    let rig = WindowRig(turns: [approveTurn])
+    let rig = WindowRig(turns: [approveTurn, sentTurn])
     async let outcome = rig.loop.run(task: "send it")
     #expect(await rig.waitFor(isConfirmation))
     rig.clickAllow()
@@ -332,7 +340,7 @@ func pointerMovementAfterAllowDelaysThroughThePointerQuietPeriod() async throws 
 
 @Test(.timeLimit(.minutes(1)))
 func returnAsTheAnswerWithItsUpLaterRunsTheApprovedCommand() async throws {
-    let rig = WindowRig(turns: [approveTurn])
+    let rig = WindowRig(turns: [approveTurn, sentTurn])
     async let outcome = rig.loop.run(task: "send it")
     #expect(await rig.waitFor(isConfirmation))
     rig.user(.keyDown, key: 36) // Return presses Allow
@@ -341,14 +349,14 @@ func returnAsTheAnswerWithItsUpLaterRunsTheApprovedCommand() async throws {
     rig.user(.keyUp, key: 36)
     #expect(await outcome == .done(summary: "sent", verified: nil))
     #expect(rig.agentClicks.count == 1)
-    #expect(await rig.actor.sent.count == 1, "no re-plan")
+    #expect(ranAsApproved(await rig.actor.sent), "no re-plan")
 }
 
 /// The tap lags 100 ms: Return's event arrives after the answer. Hands syncs with the tap
 /// before judging the answer, so it is the gesture.
 @Test(.timeLimit(.minutes(1)))
 func anAnsweringKeyDownDeliveredLateStillRunsTheApprovedCommand() async throws {
-    let rig = WindowRig(turns: [approveTurn])
+    let rig = WindowRig(turns: [approveTurn, sentTurn])
     async let outcome = rig.loop.run(task: "send it")
     #expect(await rig.waitFor(isConfirmation))
     rig.tap.lagMs = 100
@@ -359,7 +367,7 @@ func anAnsweringKeyDownDeliveredLateStillRunsTheApprovedCommand() async throws {
     rig.user(.keyUp, key: 36)
     #expect(await outcome == .done(summary: "sent", verified: nil))
     #expect(rig.agentClicks.count == 1)
-    #expect(await rig.actor.sent.count == 1)
+    #expect(ranAsApproved(await rig.actor.sent), "no re-plan")
 }
 
 @Test(.timeLimit(.minutes(1)))
@@ -384,7 +392,7 @@ func aButtonDownJustAfterTheAnswerReplansOnceAndTheNewTurnRuns() async throws {
 /// pointer moving during the last-moment lookup (200 ms in a slow app) paused the run.
 @Test(.timeLimit(.minutes(1)))
 func pointerMovementAfterShiftIsPressedAgainDoesNotPause() async throws {
-    let rig = WindowRig(turns: [VM.turn(["key a", "hold shift", "click 100,100", "done \"sent\""])], slowLookupMs: 200)
+    let rig = WindowRig(turns: [VM.turn(["key a", "hold shift", "click 100,100", "done \"sent\""]), sentTurn], slowLookupMs: 200)
     async let outcome = rig.loop.run(task: "shift-click")
     #expect(await rig.waitFor(isConfirmation))
     rig.clickAllow()
@@ -453,7 +461,7 @@ func typingDuringTheModelCallAfterAnAnswerDropsThatTurn() async throws {
 @Test(.timeLimit(.minutes(1)))
 func aTerminalApprovedClickRunsWhenItsRegionIsUnchanged() async throws {
     let context = SwitchableContext(textEdit)
-    let rig = WindowRig(turns: [approveTurn], context: context)
+    let rig = WindowRig(turns: [approveTurn, sentTurn], context: context)
     async let outcome = rig.loop.run(task: "send it")
     #expect(await rig.waitFor(isConfirmation))
     context.set(ActionContext(frontmostBundleID: "com.apple.Terminal", targetAXRole: "AXTextArea")) // the terminal is in front
@@ -481,7 +489,7 @@ func aTerminalApprovedKeyDoesNotRunWhenFocusIsOnTheTerminal() async throws {
 
 @Test(.timeLimit(.minutes(1)))
 func aRealClickWhileTheApprovedCommandRunsPauses() async throws {
-    let rig = WindowRig(turns: [approveTurn])
+    let rig = WindowRig(turns: [approveTurn, sentTurn])
     rig.sink.onPost { [rig] e in
         if e.type == .leftMouseDown, e.isTagged { rig.user(.mouseDown, at: CGPoint(x: 400, y: 300)) }
     }
@@ -494,7 +502,7 @@ func aRealClickWhileTheApprovedCommandRunsPauses() async throws {
 
 @Test(.timeLimit(.minutes(1)))
 func inputThatNeverGoesQuietPausesAfterTheGiveUpTime() async throws {
-    let rig = WindowRig(turns: [approveTurn])
+    let rig = WindowRig(turns: [approveTurn, sentTurn])
     async let outcome = rig.loop.run(task: "send it")
     #expect(await rig.waitFor(isConfirmation))
     rig.clickAllow()
@@ -532,7 +540,7 @@ func doubleEscapeStraightAfterAnAnswerStops() async throws {
 
 @Test(.timeLimit(.minutes(1)))
 func doubleEscapeDuringAQuietWaitStops() async throws {
-    let rig = WindowRig(turns: [approveTurn])
+    let rig = WindowRig(turns: [approveTurn, sentTurn])
     async let outcome = rig.loop.run(task: "send it")
     #expect(await rig.waitFor(isConfirmation))
     rig.clickAllow()
@@ -548,7 +556,7 @@ func doubleEscapeDuringAQuietWaitStops() async throws {
 
 @Test(.timeLimit(.minutes(1)))
 func doubleEscapeWhilePausedStops() async throws {
-    let rig = WindowRig(turns: [approveTurn])
+    let rig = WindowRig(turns: [approveTurn, sentTurn])
     async let outcome = rig.loop.run(task: "send it")
     #expect(await rig.waitFor(isConfirmation))
     rig.clickAllow()
@@ -647,7 +655,7 @@ func whenHandsRefusesBecauseThePersonActedTheLoopReplans() async throws {
 /// record of held input follows, so nothing is pressed again later.
 @Test(.timeLimit(.minutes(1)))
 func aFailedCommandClearsTheLoopsRecordOfHeldInput() async throws {
-    let rig = WindowRig(turns: [VM.turn(["hold shift", "key b"]), approveTurn])
+    let rig = WindowRig(turns: [VM.turn(["hold shift", "key b"]), approveTurn, sentTurn])
     let once = Mutex(true)
     rig.sink.onPost { [rig] e in
         // Right after shift goes down the first time, the next post (key b) fails.
@@ -743,7 +751,7 @@ func aLaggingTapNeverTurnsAClickElsewhereIntoTheAnswer(lagMs: Int) async throws 
 /// nothing is excused.
 @Test(.timeLimit(.minutes(1)))
 func anAccessibilityPressAnswersWithoutAGesture() async throws {
-    let rig = WindowRig(turns: [approveTurn])
+    let rig = WindowRig(turns: [approveTurn, sentTurn])
     async let outcome = rig.loop.run(task: "send it")
     #expect(await rig.waitFor(isConfirmation))
     #expect(await rig.loop.confirmPending(true, source: .userInterface) == .accepted)
@@ -836,7 +844,7 @@ func anApprovedDragWhoseDropPointChangedDoesNotRun() async throws {
 @Test(.timeLimit(.minutes(1)))
 func ourOwnWindowUnderTheTargetFallsBackToTheScreenCheck() async throws {
     let targets = FakeTargets { p in element(p == nil ? "focus" : "send-button") }
-    let rig = WindowRig(turns: [approveTurn], targets: targets)
+    let rig = WindowRig(turns: [approveTurn, sentTurn], targets: targets)
     async let outcome = rig.loop.run(task: "send it")
     #expect(await rig.waitFor(isConfirmation))
     targets.set { p in p == nil ? element("focus") : element("hud-pill", pid: ownPID) }
@@ -916,7 +924,7 @@ func aHeldKeyIsNotPressedAgainWhenTheFocusMoved() async throws {
 /// beginning, the move only delays it through the pointer quiet period, and it runs.
 @Test(.timeLimit(.minutes(1)))
 func aSmallMoveJustAfterAllowDelaysTheClickAndDoesNotPause() async throws {
-    let rig = WindowRig(turns: [approveTurn], slowLookupMs: 20)
+    let rig = WindowRig(turns: [approveTurn, sentTurn], slowLookupMs: 20)
     async let outcome = rig.loop.run(task: "send it")
     #expect(await rig.waitFor(isConfirmation))
     rig.clickAllow()
@@ -1295,12 +1303,15 @@ func clickAFieldThenTypeThenReturnRunsInOneTurn() async throws {
     let clock = VirtualClock()
     let desktop = Desktop(clock: clock, focus: chatPrompt) { _ in field }
     desktop.clicked = { d, _ in d.later(250) { $0.setFocus(field) } } // the field takes focus after `type` arrived (100 ms)
-    let rig = WindowRig(turns: [VM.turn(["click 300,300", "type \"hello\"", "key return", "done \"typed\""])], clock: clock, policy: AllowAllPolicy(), targets: desktop)
+    let rig = WindowRig(turns: [VM.turn(["click 300,300", "type \"hello\"", "key return", "done \"typed\""]), VM.turn(["done \"typed\""])], clock: clock,
+                        policy: AllowAllPolicy(), targets: desktop)
     desktop.watch(rig.sink)
     #expect(await rig.loop.run(task: "type hello") == .done(summary: "typed", verified: nil))
     #expect(desktop.typed == [.init(app: "Notes", text: "hello")], "nothing went to the chat app before the focus arrived")
     #expect(desktop.returns == ["Notes"])
-    #expect(await rig.actor.sent.count == 1, "one turn")
+    let sent = await rig.actor.sent
+    try #require(sent.count == 2, "the input in one turn; the done after the click waits for the next picture")
+    #expect(sent[1].receipts.prefix(3).map(\.outcome) == [.ok, .ok, .ok])
 }
 
 @Test(.timeLimit(.minutes(1)))
@@ -1308,12 +1319,14 @@ func clickAFieldSelectAllAndReplaceRunsInOneTurn() async throws {
     let clock = VirtualClock()
     let desktop = Desktop(clock: clock, focus: chatPrompt) { _ in document }
     desktop.clicked = { d, _ in d.later(60) { $0.setFocus(document) } }
-    let rig = WindowRig(turns: [VM.turn(["click 500,500", "key cmd+a", "type \"new text\"", "done \"replaced\""])], clock: clock, policy: AllowAllPolicy(),
-                        targets: desktop)
+    let rig = WindowRig(turns: [VM.turn(["click 500,500", "key cmd+a", "type \"new text\"", "done \"replaced\""]), VM.turn(["done \"replaced\""])],
+                        clock: clock, policy: AllowAllPolicy(), targets: desktop)
     desktop.watch(rig.sink)
     #expect(await rig.loop.run(task: "replace it") == .done(summary: "replaced", verified: nil))
     #expect(desktop.typed == [.init(app: "TextEdit", text: "new text")])
-    #expect(await rig.actor.sent.count == 1)
+    let sent = await rig.actor.sent
+    try #require(sent.count == 2, "the input in one turn; the done after the click waits for the next picture")
+    #expect(sent[1].receipts.prefix(3).map(\.outcome) == [.ok, .ok, .ok])
 }
 
 @Test(.timeLimit(.minutes(1)))
@@ -2044,7 +2057,7 @@ func keysInTextStayInPlace() async throws {
 /// prompt appeared is refused; the press is excused, so a deliberate answer later is clean.
 @Test(.timeLimit(.minutes(1)))
 func aClickRightAfterThePromptAppearsIsRefused() async throws {
-    let rig = WindowRig(turns: [approveTurn]) { $0.promptMinVisibleMs = 500 }
+    let rig = WindowRig(turns: [approveTurn, sentTurn]) { $0.promptMinVisibleMs = 500 }
     async let outcome = rig.loop.run(task: "send it")
     #expect(await rig.waitFor(isConfirmation))
     await rig.sleep(150)
@@ -2060,7 +2073,7 @@ func aClickRightAfterThePromptAppearsIsRefused() async throws {
 
 @Test(.timeLimit(.minutes(1)))
 func anAnswerTypedAheadAtATerminalIsRefused() async throws {
-    let rig = WindowRig(turns: [approveTurn]) { $0.promptMinVisibleMs = 500 }
+    let rig = WindowRig(turns: [approveTurn, sentTurn]) { $0.promptMinVisibleMs = 500 }
     async let outcome = rig.loop.run(task: "send it")
     #expect(await rig.waitFor(isConfirmation))
     rig.type(16)
@@ -2425,4 +2438,51 @@ func afterAShortcutReturnOnAButtonIsHeldBack() async throws {
     #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
     #expect(desktop.returns.isEmpty, "Return would press a button nobody has seen")
     #expect(await rig.actor.sent[1].receipts.map(\.outcome) == [.ok, heldBack(after: "key cmd+k")])
+}
+
+// MARK: - Speed B, change 2: a `type` after a shortcut waits for a field that takes it
+
+private let textEditApp = LaunchableApp(name: "TextEdit", bundleID: "com.apple.TextEdit", path: "/System/Applications/TextEdit.app")
+/// TextEdit just opened: its open panel has the focus, on a file list that takes no typing.
+private let openPanelFiles = focus("TextEdit", pid: 41, bundle: "com.apple.TextEdit", window: "open-panel", element: "files", role: "AXOutline",
+                                   says: "outline")
+/// The window cmd+n opens: first the window itself has the focus, later its text area.
+private let untitledWindow = focus("TextEdit", pid: 41, bundle: "com.apple.TextEdit", window: "untitled", element: "window", role: "AXWindow",
+                                   says: "standard window")
+private let untitledText = focus("TextEdit, Untitled", pid: 41, bundle: "com.apple.TextEdit", window: "untitled", element: "text", role: "AXTextArea",
+                                 says: "text area")
+
+/// Live: `open-app "TextEdit"`, `key cmd+n`, `type`: the new window was there, but its text area
+/// had no keyboard focus yet at the first settled focus read, so the text was held back. The
+/// `type` now waits for a field that takes typing, up to `shortcutTypeWaitMs` (1000 ms) after
+/// the shortcut. With the text area focused 600 ms after cmd+n, all of it runs in one turn;
+/// when no such field ever has the focus, the text is held back as before, after that wait.
+@Test(.timeLimit(.minutes(1)), arguments: [600, nil])
+func aTypeAfterANewWindowShortcutWaitsForItsTextArea(textAreaAfterMs: Int?) async throws {
+    let clock = VirtualClock()
+    let desktop = Desktop(clock: clock, focus: chatPrompt)
+    let workspace = FakeWorkspace(clock: clock, installed: [textEditApp], front: "com.anthropic.claudefordesktop")
+    workspace.cameToFront = { _ in desktop.setFocus(openPanelFiles) }
+    desktop.react = { d, code, flags in
+        guard code == 45, flags.contains(.maskCommand) else { return } // cmd+n
+        d.later(40) { $0.setFocus(untitledWindow) }
+        if let ms = textAreaAfterMs { d.later(ms) { $0.setFocus(untitledText) } }
+    }
+    let rig = WindowRig(turns: [VM.turn(["open-app \"TextEdit\"", "key cmd+n", "type \"Groceries\"", "done \"written\""]), VM.turn(["done \"written\""])],
+                        clock: clock, policy: AllowAllPolicy(), targets: desktop, launcher: workspace)
+    desktop.watch(rig.sink)
+    #expect(await rig.loop.run(task: "Write Groceries in a new TextEdit document.") == .done(summary: "written", verified: nil))
+    let sent = await rig.actor.sent
+    if textAreaAfterMs != nil {
+        #expect(desktop.typed == [.init(app: "TextEdit, Untitled", text: "Groceries")], "into the new window's text area")
+        #expect(sent.count == 1, "one turn")
+    } else {
+        #expect(desktop.typed.isEmpty)
+        try #require(sent.count == 2)
+        #expect(sent[1].receipts.map(\.outcome) == [.ok, .ok, heldBack(after: "key cmd+n")])
+        let n = try #require(rig.sink.events.first { $0.type == .keyDown && $0.isTagged && $0.keyCode == 45 })
+        let held = try #require(sent[1].receipts.last)
+        let waited = ms(MonotonicInstant(nanoseconds: n.time), held.startedAt.nanoseconds)
+        #expect(waited >= 1000 && waited < 1200, "held back once the 1000 ms after the shortcut had passed (\(waited) ms)")
+    }
 }

@@ -37,14 +37,16 @@ struct SpeedLoopTests {
 
     @Test(.timeLimit(.minutes(1)))
     func theConfirmPromptOpensBeforeTheSafetyModelAnswers() async throws {
-        let rig = Rig(turns: [VM.turn(["click 100,100", "done \"sent\""])], roles: [.safety: [VM.reply("CONFIRM\nsends an email", ttftMs: 4000)]],
+        let rig = Rig(turns: [VM.turn(["click 100,100"]), VM.turn(["done \"sent\""])], roles: [.safety: [VM.reply("CONFIRM\nsends an email", ttftMs: 4000)]],
                       context: sendButton)
         let start = rig.clock.now()
         let loop = rig.loop
         async let outcome = loop.run(task: "send it")
         #expect(await waitForConfirmation(loop) != nil)
         #expect(ms(start, rig.clock.now()) < 1500, "the prompt is up at once, not after the 4 s safety call")
-        #expect(await rig.role(.safety)?.sent.count == 1, "the safety model reviews beside it")
+        // The review starts before the prompt opens, but its request reaches the safety model
+        // a few hops later than the prompt reaches this test: wait for it, do not race it.
+        #expect(await eventually(5) { await rig.role(.safety)?.sent.count == 1 }, "the safety model reviews beside it")
         await loop.confirmPending(true)
         #expect(await outcome == .done(summary: "sent", verified: nil))
         let click = try #require(await rig.hands.records.first)
@@ -72,7 +74,7 @@ struct SpeedLoopTests {
 
     @Test(.timeLimit(.minutes(1)))
     func aSafetyBlockAfterTheAnswerChangesNothing() async throws {
-        let rig = Rig(turns: [VM.turn(["click 100,100", "done \"sent\""])], roles: [.safety: [VM.reply("BLOCK\ntoo late", ttftMs: 3000)]],
+        let rig = Rig(turns: [VM.turn(["click 100,100"]), VM.turn(["done \"sent\""])], roles: [.safety: [VM.reply("BLOCK\ntoo late", ttftMs: 3000)]],
                       context: sendButton)
         let outcome = await {
             let loop = rig.loop
@@ -104,8 +106,8 @@ struct SpeedLoopTests {
     func anAllowWithAutoApproveApprovesBeforeTheAnswer() async throws {
         var s = AgentSettings.testing
         s.safetyModelMayAutoApprove = true
-        let rig = Rig(turns: [VM.turn(["click 100,100", "done \"sent\""])], roles: [.safety: [VM.reply("ALLOW\nthe user asked to send", ttftMs: 800)]],
-                      settings: s, context: sendButton)
+        let rig = Rig(turns: [VM.turn(["click 100,100"]), VM.turn(["done \"sent\""])],
+                      roles: [.safety: [VM.reply("ALLOW\nthe user asked to send", ttftMs: 800)]], settings: s, context: sendButton)
         let loop = rig.loop
         let start = rig.clock.now()
         async let outcome = loop.run(task: "send the email")
@@ -125,6 +127,8 @@ struct SpeedLoopTests {
         #expect(!s.planFirst, "the actor starts at once")
         #expect(!s.verifyDone, "done is taken at once")
         #expect(s.keyFocusWaitMs == 150 && s.shortcutFocusWaitMs == 500)
+        #expect(s.shortcutTypeWaitMs == 1000, "a type after a shortcut waits this long for a field that takes it")
+        #expect(s.nearMissPoints == 40, "a click this close outside the working window is held back")
         #expect(s.timingLogDirectory == nil, "only the app writes a timing log")
     }
 
@@ -229,5 +233,163 @@ struct SpeedLoopTests {
         #expect(TurnTiming.milliseconds(1_234_567) == 1.2)
         #expect(TurnTiming.milliseconds(1_250_000) == 1.3)
         #expect(TurnTiming.milliseconds(0) == 0)
+    }
+
+    // MARK: - Speed B, change 1: no `done` before the model has seen what its clicks did
+
+    /// Live: six clicks on small keys and `done` in one reply; the clicks had missed and the run
+    /// reported success with a wrong result on screen. The `done` waits for the next picture.
+    @Test(.timeLimit(.minutes(1)))
+    func aDoneInTheSameReplyAsClicksWaitsForTheNextPicture() async throws {
+        let rig = Rig(turns: [VM.turn(["click 100,100", "click 200,200", "done \"391\""]), VM.turn(["done \"391\""])])
+        #expect(await rig.loop.run(task: "work out 17 times 23") == .done(summary: "391", verified: nil))
+        let sent = await rig.actor.sent
+        try #require(sent.count == 2, "one more turn, with the picture after the clicks")
+        #expect(sent[1].receipts.map(\.modelText) == ["#1 ok", "#2 ok", "#3 \(doneBeforeSeeing("clicks"))"])
+        #expect(notes(sent[1]).contains("#1 and #2 ran; #3 was not run because you have not seen the result of your clicks yet. "
+                                        + "Look at the new picture and write done if it shows the task is complete, or correct it."))
+        #expect(await rig.role(.watcher)?.sent.isEmpty == true, "no watcher call")
+        #expect(await rig.hands.records.count == 2, "the clicks ran once")
+    }
+
+    /// Every pointer command counts, not only a plain click.
+    @Test(.timeLimit(.minutes(1)), arguments: [("click 100,100 right", "clicks"), ("click 100,100 x2", "clicks"),
+                                              ("drag 100,100 -> 300,300", "mouse input"), ("scroll 3 at 100,100", "mouse input"),
+                                              ("move 100,100", "mouse input")])
+    func aDoneAfterAnyPointerCommandWaits(line: String, words: String) async throws {
+        let rig = Rig(turns: [VM.turn([line, "done \"ok\""]), VM.turn(["done \"ok\""])])
+        #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
+        let sent = await rig.actor.sent
+        try #require(sent.count == 2)
+        #expect(sent[1].receipts.map(\.modelText) == ["#1 ok", "#2 \(doneBeforeSeeing(words))"])
+    }
+
+    /// A `done` after keyboard input only, or with no input at all, is still taken at once.
+    @Test(.timeLimit(.minutes(1)), arguments: [["type \"17*23\"", "key return", "done \"391\""], ["done \"391\""],
+                                              ["open-app \"Calculator\"", "done \"391\""]])
+    func aDoneAfterKeyboardInputOrNoInputIsTakenAtOnce(lines: [String]) async throws {
+        let rig = Rig(turns: [VM.turn(lines), VM.turn(["done \"not this one\""])])
+        #expect(await rig.loop.run(task: "x") == .done(summary: "391", verified: nil))
+        #expect(await rig.actor.sent.count == 1, "no extra turn")
+        #expect(await rig.role(.watcher)?.sent.isEmpty == true)
+    }
+
+    /// Nothing the model wrote after a `done` that was held back runs either.
+    @Test(.timeLimit(.minutes(1)))
+    func nothingAfterAHeldBackDoneRuns() async throws {
+        // All three lines arrive at once, so the click after `done` is in hand when `done` is held back.
+        let rig = Rig(turns: [VM.turn(msPerLine: 0, ["click 100,100", "done \"ok\"", "click 300,300"]), VM.turn(["done \"ok\""])])
+        #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
+        #expect(await rig.hands.records.count == 1)
+        let sent = await rig.actor.sent
+        try #require(sent.count == 2)
+        #expect(sent[1].receipts.map(\.modelText) == ["#1 ok", "#2 \(doneBeforeSeeing("clicks"))", "#3 \(doneBeforeSeeing("clicks"))"])
+    }
+
+    /// With `verifyDone` nothing changes: the watcher checks the `done` from a fresh frame.
+    @Test(.timeLimit(.minutes(1)))
+    func withVerifyDoneTheWatcherStillChecksADoneAfterClicks() async throws {
+        var s = AgentSettings.testing
+        s.verifyDone = true
+        let rig = Rig(turns: [VM.turn(["click 100,100", "done \"391\""])], settings: s)
+        #expect(await rig.loop.run(task: "x") == .done(summary: "391", verified: true))
+        #expect(await rig.actor.sent.count == 1)
+        #expect(await rig.role(.watcher)?.sent.count == 1)
+    }
+
+    // MARK: - Speed B, change 3: a click that just misses the working app's window
+
+    /// Live: a click landed 3 points outside the working app's window, on another app's window;
+    /// that app came to the front and covered the target.
+    @Test(.timeLimit(.minutes(1)))
+    func aClickJustOutsideTheWorkingWindowOnAnotherAppIsHeldBack() async throws {
+        // Both lines arrive at once, so the second is in hand when the first is held back.
+        let rig = Rig(turns: [VM.turn(msPerLine: 0, ["click 403,300", "click 200,200"]), VM.turn(["done \"ok\""])], targets: NearMissDesktop())
+        #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
+        #expect(await rig.hands.records.isEmpty, "neither click was posted")
+        let sent = await rig.actor.sent
+        try #require(sent.count == 2, "a fresh picture follows")
+        let words = "not run: that point is just outside Calculator's window, on Finder; aim inside the window, or use open-app to switch apps."
+        #expect(sent[1].receipts.map(\.modelText) == ["#1 \(words)", "#2 \(words)"])
+        #expect(notes(sent[1]).contains("Nothing ran; #1 and #2 were not run because that point is just outside Calculator's window, on Finder. "
+                                        + "Aim inside the window, or use open-app to switch apps."))
+        #expect(sent[1].receipts.allSatisfy { $0.isHeldBack }, "held back, not failed")
+    }
+
+    enum NearMissCase: String, CaseIterable, Sendable {
+        /// 60 points outside the window: a deliberate click on another visible window.
+        case farAway
+        /// The other process is no regular app (the Dock, the menu bar, Control Centre).
+        case notARegularApp
+        /// The working app has no focused window.
+        case noFocusedWindow
+        /// The facts about the apps cannot be read (`TargetIdentifying.appFacts` gives nil).
+        case unreadable
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: NearMissCase.allCases)
+    func aClickNearTheWorkingWindowRunsWhenTheRuleDoesNotApply(_ c: NearMissCase) async throws {
+        var desktop = NearMissDesktop()
+        var line = "click 403,300"
+        switch c {
+        case .farAway: line = "click 460,300"
+        case .notARegularApp: desktop.otherIsRegular = false
+        case .noFocusedWindow: desktop.workingWindow = nil
+        case .unreadable: desktop.readable = false
+        }
+        let rig = Rig(turns: [VM.turn([line]), VM.turn(["done \"ok\""])], targets: desktop)
+        #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
+        #expect(await rig.hands.records.count == 1, "the click ran as before")
+        #expect(await rig.actor.sent[1].receipts.map(\.modelText) == ["#1 ok"])
+    }
+
+    /// A click inside the working window, on an element of the working app, runs.
+    @Test(.timeLimit(.minutes(1)))
+    func aClickInsideTheWorkingWindowRuns() async throws {
+        let rig = Rig(turns: [VM.turn(["click 200,200"]), VM.turn(["done \"ok\""])], targets: NearMissDesktop())
+        #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
+        #expect(await rig.hands.records.count == 1)
+    }
+}
+
+private func notes(_ input: TurnInput) -> [String] { input.notes.compactMap { if case .text(let t) = $0 { t } else { nil } } }
+
+/// The receipt of a `done` written in the same reply as pointer input (`words`: "clicks" or
+/// "mouse input").
+private func doneBeforeSeeing(_ words: String) -> String {
+    "not run: you have not seen the result of your \(words) yet; look at the new picture and write done if it shows the task is complete, or correct it."
+}
+
+private let calculatorPID: Int32 = 30
+private let finderPID: Int32 = 77
+/// Calculator's window, in screen points (the rig's pictures map one to one).
+private let calculatorWindow = CGRect(x: 100, y: 100, width: 300, height: 400)
+
+/// Calculator in front with the keyboard focus; to the right of its window, a Finder window.
+private struct NearMissDesktop: TargetIdentifying {
+    var otherIsRegular: Bool? = true
+    var workingWindow: CGRect? = calculatorWindow
+    var readable = true
+
+    func identity(at point: CGPoint?) async -> TargetIdentity? {
+        guard let point else {
+            return TargetIdentity(pid: calculatorPID, frontmostPID: calculatorPID, element: TargetToken("display"), window: TargetToken("calculator"),
+                                  appName: "Calculator", roleDescription: "group", bundleID: "com.apple.calculator", role: "AXGroup", takesText: false)
+        }
+        if calculatorWindow.contains(point) {
+            return TargetIdentity(pid: calculatorPID, frontmostPID: calculatorPID, element: TargetToken("key"), window: TargetToken("calculator"),
+                                  appName: "Calculator", bundleID: "com.apple.calculator", role: "AXButton")
+        }
+        return TargetIdentity(pid: finderPID, frontmostPID: calculatorPID, element: TargetToken("files"), window: TargetToken("finder"),
+                              appName: "Finder", bundleID: "com.apple.finder", role: "AXOutline")
+    }
+
+    func appFacts(pid: Int32) async -> AppFacts? {
+        guard readable else { return nil }
+        switch pid {
+        case calculatorPID: return AppFacts(name: "Calculator", isRegular: true, focusedWindowFrame: workingWindow)
+        case finderPID: return AppFacts(name: "Finder", isRegular: otherIsRegular, focusedWindowFrame: CGRect(x: 500, y: 0, width: 900, height: 900))
+        default: return nil
+        }
     }
 }

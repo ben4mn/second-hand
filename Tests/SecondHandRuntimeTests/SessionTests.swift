@@ -16,7 +16,8 @@ private let teardownOrder = ["releaseInput", "hideOverlay", "stopCapture", "clos
 
 @Test(.timeLimit(.minutes(3)))
 func fullLifecycleRunsTheTaskAndTearsDown() async throws {
-    let env = FakeEnvironment(turns: [[.action("click 100,100\n"), .action("key cmd+s\n"), .action("done \"saved\"\n")]])
+    // The `done` after the click waits for the next picture: the second turn says it.
+    let env = FakeEnvironment(turns: [[.action("click 100,100\n"), .action("key cmd+s\n"), .action("done \"saved\"\n")], [.action("done \"saved\"\n")]])
     let session = makeSession(env)
     let rec = EventRecorder(session)
 
@@ -45,7 +46,7 @@ func fullLifecycleRunsTheTaskAndTearsDown() async throws {
 
 @Test(.timeLimit(.minutes(3)))
 func eventsArriveInOrder() async throws {
-    let env = FakeEnvironment(turns: [[.action("click 10,10\n", after: .milliseconds(5)), .action("say \"hi\"\n"), .action("done\n")]])
+    let env = FakeEnvironment(turns: [[.action("click 10,10\n", after: .milliseconds(5)), .action("say \"hi\"\n"), .action("done\n")], [.action("done\n")]])
     let session = makeSession(env)
     let rec = EventRecorder(session)
     _ = await session.run(task: "x")
@@ -281,7 +282,7 @@ extension Session: LegacyAnswers {}
 @Test(.timeLimit(.minutes(3)))
 func aStaleConfirmationIDIsIgnoredAndTheNewPromptStaysPending() async throws {
     let safety = ScriptedModelSession(turns: [[.action("CONFIRM\nsends")], [.action("CONFIRM\nsends again")]])
-    let env = FakeEnvironment(turns: [[.action("click 5,5\n"), .action("click 6,6\n"), .action("done \"sent\"\n")]],
+    let env = FakeEnvironment(turns: [[.action("click 5,5\n"), .action("click 6,6\n"), .action("done \"sent\"\n")], [.action("done \"sent\"\n")]],
                               policy: ConfirmClicksPolicy(), roles: [.safety: safety])
     let session = makeSession(env)
     let rec = EventRecorder(session)
@@ -361,7 +362,7 @@ func theCallsWithoutAnIDStillAnswerWhateverIsPending() async throws {
 @Test(.timeLimit(.minutes(3)))
 func confirmGateApproveRunsTheCommand() async throws {
     let safety = ScriptedModelSession(turns: [[.action("CONFIRM\nsends an email")]])
-    let env = FakeEnvironment(turns: [[.action("click 5,5\n"), .action("done \"sent\"\n")]],
+    let env = FakeEnvironment(turns: [[.action("click 5,5\n"), .action("done \"sent\"\n")], [.action("done \"sent\"\n")]],
                               policy: ConfirmClicksPolicy(), roles: [.safety: safety])
     let session = makeSession(env)
     let rec = EventRecorder(session)
@@ -455,7 +456,7 @@ func aMeasuredCheckChangesTheGrade() {
 
 @Test(.timeLimit(.minutes(3)))
 func teardownRunsEveryStepEvenWhenComponentsThrow() async throws {
-    let env = FakeEnvironment(turns: [[.action("click 1,1\n"), .action("done \"ok\"\n")]])
+    let env = FakeEnvironment(turns: [[.action("click 1,1\n"), .action("done \"ok\"\n")], [.action("done \"ok\"\n")]])
     env.failing = ["releaseInput", "hideOverlay", "stopCapture"]
     let session = makeSession(env)
     let rec = EventRecorder(session)

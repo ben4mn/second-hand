@@ -41,7 +41,9 @@ struct AgentLoopTests {
 
     @Test(.timeLimit(.minutes(1)))
     func firstCommandRunsWhileTheModelIsStillStreaming() async throws {
-        let rig = Rig(turns: [VM.turn(["Opening the menu.", "frame 1", "click 100,100", "say \"clicked\"", "key cmd+s", "wait-change", "done \"saved\""])])
+        // The `done` after the click waits for the next picture: the second turn says it.
+        let rig = Rig(turns: [VM.turn(["Opening the menu.", "frame 1", "click 100,100", "say \"clicked\"", "key cmd+s", "wait-change", "done \"saved\""]),
+                              VM.turn(["done \"saved\""])])
         let outcome = await rig.loop.run(task: "save")
         #expect(outcome == .done(summary: "saved", verified: nil))
         let records = await rig.hands.records
@@ -117,7 +119,7 @@ struct AgentLoopTests {
     /// the target. Only changes before the turn's own input count.
     @Test(.timeLimit(.minutes(1)))
     func ownInputDoesNotMakeChainedCommandsStale() async throws {
-        let rig = Rig(turns: [VM.turn(["click 100,100", "type \"Ada\"", "click 100,140", "type \"ada@example.com\"", "done \"filled\""])])
+        let rig = Rig(turns: [VM.turn(["click 100,100", "type \"Ada\"", "click 100,140", "type \"ada@example.com\"", "done \"filled\""]), VM.turn(["done \"filled\""])])
         let outcome = await rig.loop.run(task: "fill the form")
         #expect(outcome == .done(summary: "filled", verified: nil))
         let ran = cmds(await rig.hands.records).filter { if case .click = $0 { true } else { false } }
@@ -414,11 +416,12 @@ struct AgentLoopTests {
     }
 
     /// Change 2: by default `done` is taken at once. No watcher call, not even for a `done`
-    /// written in the same turn as input.
+    /// written in the same turn as keyboard input. (After pointer input it waits for the next
+    /// picture, still with no watcher call: SpeedLoopTests.)
     @Test(.timeLimit(.minutes(1)))
     func doneIsTakenAtOnceByDefaultEvenAfterInput() async throws {
         #expect(!AgentSettings().verifyDone && !AgentSettings().verifyDoneOnlyWhenUnseen)
-        let rig = Rig(turns: [VM.turn(["click 10,10", "type \"milk\"", "done \"wrote milk\""])], roles: [.watcher: [VM.reply("NO\nnot there")]],
+        let rig = Rig(turns: [VM.turn(["type \"milk\"", "done \"wrote milk\""])], roles: [.watcher: [VM.reply("NO\nnot there")]],
                       settings: { var s = AgentSettings(); s.promptMinVisibleMs = 0; return s }())
         #expect(await rig.loop.run(task: "write milk") == .done(summary: "wrote milk", verified: nil))
         #expect(await rig.role(.watcher)?.sent.isEmpty == true, "no watcher call")
@@ -608,7 +611,7 @@ struct AgentLoopTests {
 
     @Test(.timeLimit(.minutes(1)))
     func riskyClickWaitsForTheUserAndRunsWhenApproved() async throws {
-        let rig = Rig(turns: [VM.turn(["click 100,100", "done \"sent\""])], roles: [.safety: [VM.reply("CONFIRM\nsends an email")]],
+        let rig = Rig(turns: [VM.turn(["click 100,100", "done \"sent\""]), VM.turn(["done \"sent\""])], roles: [.safety: [VM.reply("CONFIRM\nsends an email")]],
                       context: sendButton)
         let outcome = await whileRunning(rig) { loop in
             let reason = await waitForConfirmation(loop)
@@ -626,7 +629,7 @@ struct AgentLoopTests {
     @Test(.timeLimit(.minutes(1)))
     func afterAConfirmationTheTargetIsLookedUpAgainBeforeTheCommandRuns() async throws {
         let lookups = Count()
-        let rig = Rig(turns: [VM.turn(["click 100,100", "done \"sent\""])], roles: [.safety: [VM.reply("CONFIRM\nsends an email")]],
+        let rig = Rig(turns: [VM.turn(["click 100,100", "done \"sent\""]), VM.turn(["done \"sent\""])], roles: [.safety: [VM.reply("CONFIRM\nsends an email")]],
                       context: sendButton, contextAt: { _ in lookups.bump(); return nil })
         let outcome = await whileRunning(rig) { loop in
             _ = await waitForConfirmation(loop)
@@ -675,7 +678,7 @@ struct AgentLoopTests {
     func safetyModelMayApproveOnlyWhenAllowed() async throws {
         var s = AgentSettings.testing
         s.safetyModelMayAutoApprove = true
-        let rig = Rig(turns: [VM.turn(["click 100,100", "done \"sent\""])], roles: [.safety: [VM.reply("ALLOW\nthe user asked to send")]],
+        let rig = Rig(turns: [VM.turn(["click 100,100", "done \"sent\""]), VM.turn(["done \"sent\""])], roles: [.safety: [VM.reply("ALLOW\nthe user asked to send")]],
                       settings: s, context: sendButton)
         #expect(await rig.loop.run(task: "send the email") == .done(summary: "sent", verified: nil))
         #expect(await rig.hands.records.count == 1)
@@ -729,7 +732,7 @@ struct AgentLoopTests {
 
     @Test(.timeLimit(.minutes(1)))
     func heldKeysAreReleasedForAConfirmationAndPressedAgainAfterIt() async throws {
-        let rig = Rig(turns: [VM.turn(["hold shift", "click 100,100", "done \"sent\""])], roles: [.safety: [VM.reply("CONFIRM\nsends")]],
+        let rig = Rig(turns: [VM.turn(["hold shift", "click 100,100", "done \"sent\""]), VM.turn(["done \"sent\""])], roles: [.safety: [VM.reply("CONFIRM\nsends")]],
                       context: sendButton)
         let outcome = await whileRunning(rig) { loop in
             _ = await waitForConfirmation(loop)
@@ -744,7 +747,7 @@ struct AgentLoopTests {
 
     @Test(.timeLimit(.minutes(1)))
     func heldKeysArePressedAgainAfterAQuestion() async throws {
-        let rig = Rig(turns: [VM.turn(["hold shift", "ask \"Which one?\""]), VM.turn(["click 1,1", "done"])])
+        let rig = Rig(turns: [VM.turn(["hold shift", "ask \"Which one?\""]), VM.turn(["click 1,1", "done"]), VM.turn(["done"])])
         let outcome = await whileRunning(rig) { loop in
             _ = await waitForState(loop) { if case .waitingForUser(.question) = $0 { true } else { nil } }
             await loop.answerPending("the first", source: .userInterface)
@@ -787,7 +790,7 @@ struct AgentLoopTests {
     func anAnswerWithAStaleIDIsIgnoredAndThePromptStaysPending() async throws {
         // The first click's animation is far from the second target (the virtual screen does
         // not know where changes are, so target-area checks see none).
-        let rig = Rig(turns: [VM.turn(["click 100,100", "click 200,200", "done \"sent\""])],
+        let rig = Rig(turns: [VM.turn(["click 100,100", "click 200,200", "done \"sent\""]), VM.turn(["done \"sent\""])],
                       roles: [.safety: [VM.reply("CONFIRM\nsends"), VM.reply("CONFIRM\nsends again")]], context: sendButton,
                       configure: { _, screen in screen.changeRule = { since, near, _, frames in near == nil && frames.contains { $0.id > since && $0.changeScore > 0 } } })
         let loop = rig.loop
@@ -827,7 +830,7 @@ struct AgentLoopTests {
 
     @Test(.timeLimit(.minutes(1)))
     func promptUpdatesCarryTheID() async throws {
-        let rig = Rig(turns: [VM.turn(["click 100,100", "done"])], roles: [.safety: [VM.reply("CONFIRM\nsends")]], context: sendButton)
+        let rig = Rig(turns: [VM.turn(["click 100,100", "done"]), VM.turn(["done"])], roles: [.safety: [VM.reply("CONFIRM\nsends")]], context: sendButton)
         let updates = rig.loop.updates
         let asked = Task { () -> PromptID? in
             for await u in updates { if case .confirmationNeeded(_, let id) = u { return id } }
@@ -1054,7 +1057,7 @@ struct AgentLoopTests {
 
     @Test(.timeLimit(.minutes(1)))
     func latencyStagesExportAsJSON() async throws {
-        let rig = Rig(turns: [VM.turn(["click 10,10", "wait-change", "key return", "done"])])
+        let rig = Rig(turns: [VM.turn(["click 10,10", "wait-change", "key return", "done"]), VM.turn(["done"])])
         _ = await rig.loop.run(task: "x")
         let data = try rig.loop.latency.exportJSON(metadata: ["mode": "streaming"])
         let report = try JSONDecoder().decode(AgentLatencyReport.self, from: data)
@@ -1095,7 +1098,7 @@ struct AgentLoopTests {
     func firstActionLeavesOutTimeSpentPaused() async throws {
         let error = ModelError(kind: .auth, message: "bad key")
         let rig = Rig(turns: [[.init(event: .error(error), afterMs: 100), .init(event: .turnFinished(TokenUsage(), .error), afterMs: 0)],
-                              VM.turn(["click 10,10", "done"])])
+                              VM.turn(["click 10,10", "done"]), VM.turn(["done"])])
         #expect(await rig.loop.run(task: "x") == .paused(.error("bad key")))
         try await rig.clock.sleep(ms: 5000) // the user takes a while to resume
         #expect(await rig.loop.resume() == .done(summary: "", verified: nil))

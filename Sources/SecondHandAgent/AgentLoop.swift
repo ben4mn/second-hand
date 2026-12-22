@@ -358,6 +358,15 @@ public struct AgentSettings: Hashable, Sendable {
     /// the next keyboard command; after `open-app` (rule 3), the longest wait for the app's
     /// focus. Both end as soon as the focus is there.
     public var shortcutFocusWaitMs: Int = 500
+    /// After such a shortcut, when the next command is `type` and the settled focus takes no
+    /// typing (a new window whose text area is not focused yet): the loop keeps reading the
+    /// focus every 30 ms until an element that takes typing has it in the working app, up to
+    /// this long after the shortcut, then decides as rule 2 says.
+    public var shortcutTypeWaitMs: Int = 1000
+    /// A click is held back when the element under it belongs to another regular app and the
+    /// point lies outside the working app's focused window, by no more than this many points
+    /// (a near miss that would bring the other app to the front). Farther away it runs.
+    public var nearMissPoints: Double = 40
     /// `open-app`: the longest wait for the app to be in front with a window on screen.
     public var openAppWaitMs: Int = 5000
     /// `open-app`: if the app is not in front this long after the workspace was asked, the
@@ -1772,12 +1781,19 @@ public actor AgentLoop {
         } else if let targets = dependencies.targets, case .click(let at, _, _) = c.command, at != nil, let p = points.first {
             clicked = await untilStopped { await targets.identity(at: p) } ?? nil // where the click should put the focus
             if stopRequested || t.abort != nil { return }
+            // Just outside the working app's window, on another app: it would come to the front.
+            if let h = await nearMiss(under: clicked, at: p, turn: t, targets) {
+                if stopRequested || t.abort != nil { return }
+                await refuseUnseen(c, h, verdict: verdict, context: context, turn: t)
+                return
+            }
+            if stopRequested || t.abort != nil { return }
         }
 
         // Execute.
         await dependencies.overlay.showIntent(c, mapper: mapper)
         if t.abort != nil || stopRequested { return } // stopped or interrupted while drawing
-        if steps != nil, await !focusIsExpected(t) {
+        if let steps, await !focusIsExpected(t, before: steps.first) {
             if stopRequested || t.abort != nil { return }
             await refuseUnseen(c, t.keyboardEndedBy ?? .noFocus, verdict: verdict, context: context, turn: t)
             return
@@ -1789,6 +1805,11 @@ public actor AgentLoop {
         t.frameBeforeLastInput = dependencies.frames.latest()?.id ?? frameID
         if t.frameBeforeFirstInput == nil { t.frameBeforeFirstInput = t.frameBeforeLastInput }
         var receipt = if let steps { await runKeyboard(c, steps: steps, mapper: mapper, turn: t) } else { await execute(c, mapper: mapper) }
+        if c.command.category == .pointer {
+            // Whatever its receipt says, the model has not seen what it did (a `done` waits).
+            t.pointerInputRan = true
+            if case .click = c.command {} else { t.onlyClicksRan = false }
+        }
         switch c.command {
         case .click(let at, _, _):
             // The next keyboard command waits for the focus to arrive where this clicked (rule C).
@@ -2027,8 +2048,9 @@ public actor AgentLoop {
     /// Rule A: true if keyboard input may be posted now, by the focus read now, in the turn's
     /// working app (rule 4). After a click this waits (up to `clickFocusWaitMs` from the click)
     /// for the focus to arrive there; after Return, Enter, Space or Escape (rule 1), a shortcut
-    /// (rule 2) or `open-app` (rule 3) it reads where the focus went.
-    private func focusIsExpected(_ t: TurnState) async -> Bool {
+    /// (rule 2) or `open-app` (rule 3) it reads where the focus went. `step`: what is about to
+    /// be posted (after a shortcut, typed text waits for a field that takes it).
+    private func focusIsExpected(_ t: TurnState, before step: KeyboardStep?) async -> Bool {
         switch t.expectedFocus {
         case .unchecked:
             return true
@@ -2051,7 +2073,13 @@ public actor AgentLoop {
             return false
         case .afterKey(let effect, let before, let mark, let at, let ended):
             guard let targets = dependencies.targets else { return true }
-            if let now = await focusAfterKey(effect, before: before, since: at, targets), !stopRequested, Self.inWorkingApp(now, t.workingApp) {
+            var now = await focusAfterKey(effect, before: before, since: at, targets)
+            if case .shortcut(_, let typingWaitMs) = effect, typingWaitMs > 0, let step, Self.isTypedText(step), !stopRequested,
+               !Self.takesTyping(now, app: before.pid, working: t.workingApp) {
+                // A new window or field may get the focus later than the first settled read.
+                now = await typingFocusAfterShortcut(before: before, since: at, waitMs: typingWaitMs, working: t.workingApp, targets)
+            }
+            if let now, !stopRequested, Self.inWorkingApp(now, t.workingApp) {
                 t.expectedFocus = .reading(now, mark)
                 return true
             }
@@ -2088,7 +2116,7 @@ public actor AgentLoop {
             guard let now = await untilStopped({ await targets.identity(at: nil) }) ?? nil, now.isUsableFocus,
                   now.pid == before.pid, now.window == before.window else { return nil }
             return now
-        case .shortcut(let waitMs):
+        case .shortcut(let waitMs, _):
             let deadline = since.nanoseconds &+ UInt64(max(0, waitMs)) * 1_000_000
             var last: TargetIdentity?
             var found: TargetIdentity?
@@ -2108,6 +2136,33 @@ public actor AgentLoop {
             return now
         }
     }
+
+    /// After a shortcut (rule 2), for a `type`: reads the focus every 30 ms until an element
+    /// that takes typing has it in the app the shortcut went to and in the working app, or until
+    /// `waitMs` after the shortcut. The newest reading, if it is still in that app (as rule 2
+    /// reads it); nil if not. Rule 2 then decides on it.
+    private func typingFocusAfterShortcut(before: TargetIdentity, since: MonotonicInstant, waitMs: Int, working: Int32?,
+                                          _ targets: any TargetIdentifying) async -> TargetIdentity? {
+        let deadline = since.nanoseconds &+ UInt64(max(0, waitMs)) * 1_000_000
+        var last: TargetIdentity?
+        while !stopRequested {
+            last = await untilStopped { await targets.identity(at: nil) } ?? nil
+            if Self.takesTyping(last, app: before.pid, working: working) { return last }
+            if clock.now().nanoseconds >= deadline { break }
+            await pause(ms: 30)
+        }
+        guard let now = last, now.isUsableFocus, now.pid == before.pid else { return nil }
+        return now
+    }
+
+    /// The focus is an element that takes typing, in app `app` and in the working app.
+    static func takesTyping(_ now: TargetIdentity?, app: Int32?, working: Int32?) -> Bool {
+        guard let now, now.isUsableFocus, now.pid == app, inWorkingApp(now, working) else { return false }
+        return now.takesText == true
+    }
+
+    /// A post of typed characters (not a Tab, a Return or a key).
+    static func isTypedText(_ step: KeyboardStep) -> Bool { step.kind == .inPlace && step.command.keyword == "type" }
 
     /// Rule 3: the focus of the app `open-app` brought to the front (its bundle id), once it is
     /// there, waiting up to `shortcutFocusWaitMs` from `since`. Nil if it did not arrive.
@@ -2138,7 +2193,7 @@ public actor AgentLoop {
     /// `open-app` are held back. The model is told what ended the keyboard part.
     static func markRefuses(_ step: KeyboardStep, _ expected: ExpectedFocus) -> HeldBack? {
         guard case .reading(let e, let mark) = expected else { return nil }
-        let typing = step.kind == .inPlace && step.command.keyword == "type"
+        let typing = isTypedText(step)
         let commits: Bool = switch step.kind {
         case .returnKey, .escape: true
         case .space: e.takesText != true
@@ -2197,7 +2252,7 @@ public actor AgentLoop {
         let start = clock.now()
         var finished = start
         for (i, step) in steps.enumerated() {
-            if i > 0, await !focusIsExpected(t) || stopRequested || t.abort != nil {
+            if i > 0, await !focusIsExpected(t, before: step) || stopRequested || t.abort != nil {
                 // The steps before this one were posted: the command ran in part.
                 let h = t.keyboardEndedBy ?? .focusMoved
                 if t.abort == nil, !stopRequested { await abortTurn(.unseen(h)) }
@@ -2248,7 +2303,7 @@ public actor AgentLoop {
             case .unchecked:
                 return
             case .reading(let before, _) where Self.hasCommand(step.command):
-                expectAfterShortcut(step, before: before, waitMs: settings.keyFocusWaitMs, turn: t)
+                expectAfterShortcut(step, before: before, waitMs: settings.keyFocusWaitMs, typingWaitMs: 0, turn: t)
             default:
                 endKeyboard(t, by: step.command)
             }
@@ -2283,7 +2338,7 @@ public actor AgentLoop {
                 endKeyboard(t, by: step.command)
                 return
             }
-            expectAfterShortcut(step, before: before, waitMs: settings.shortcutFocusWaitMs, turn: t)
+            expectAfterShortcut(step, before: before, waitMs: settings.shortcutFocusWaitMs, typingWaitMs: settings.shortcutTypeWaitMs, turn: t)
         case .other:
             endKeyboard(t, by: step.command)
         }
@@ -2302,15 +2357,15 @@ public actor AgentLoop {
 
     /// Rule 2: after a shortcut with Command the next keyboard command reads the focus once it
     /// settled, even in a new window, tab or sheet of the same app; from then on its mark is
-    /// `afterShortcut`.
-    private func expectAfterShortcut(_ step: KeyboardStep, before: TargetIdentity, waitMs: Int, turn t: TurnState) {
+    /// `afterShortcut`. A `type` waits up to `typingWaitMs` for a field that takes it.
+    private func expectAfterShortcut(_ step: KeyboardStep, before: TargetIdentity, waitMs: Int, typingWaitMs: Int, turn t: TurnState) {
         guard dependencies.targets != nil else {
             endKeyboard(t, by: step.command)
             return
         }
         let by = Self.describe(step.command)
-        t.expectedFocus = .afterKey(.shortcut(waitMs: waitMs), before: before, mark: .afterShortcut(by: by, textPut: false), at: clock.now(),
-                                    ended: .endedBy(by))
+        t.expectedFocus = .afterKey(.shortcut(waitMs: waitMs, typingWaitMs: typingWaitMs), before: before, mark: .afterShortcut(by: by, textPut: false),
+                                    at: clock.now(), ended: .endedBy(by))
     }
 
     /// Text went into the expected focus (rule 2: Return may follow).
@@ -2366,6 +2421,21 @@ public actor AgentLoop {
     private func refuseUnseen(_ c: ParsedCommand, _ h: HeldBack, verdict: SafetyVerdict?, context: ActionContext, turn t: TurnState) async {
         await refuse(c, h.receipt, verdict: verdict, context: context, turn: t)
         await abortTurn(.unseen(h))
+    }
+
+    /// A click that just misses the working app's window (docs/agent-loop.md, "A click just
+    /// outside the working window"): the element under `p` belongs to another app, that app is
+    /// a regular one, and `p` lies outside the working app's focused window by no more than
+    /// `nearMissPoints`. Then it is held back: the other app would come to the front and cover
+    /// the target. Nil when any of that is not so, or cannot be read: the click runs.
+    private func nearMiss(under: TargetIdentity?, at p: CGPoint, turn t: TurnState, _ targets: any TargetIdentifying) async -> HeldBack? {
+        guard let working = t.workingApp, let under, !under.isOwnProcess, let other = under.pid, other != working else { return nil }
+        guard let otherFacts = await untilStopped({ await targets.appFacts(pid: other) }) ?? nil, otherFacts.isRegular == true else { return nil }
+        guard let workingFacts = await untilStopped({ await targets.appFacts(pid: working) }) ?? nil,
+              let window = workingFacts.focusedWindowFrame else { return nil }
+        let margin = CGFloat(max(0, settings.nearMissPoints))
+        guard !window.contains(p), window.insetBy(dx: -margin, dy: -margin).contains(p) else { return nil }
+        return .nearMiss(app: workingFacts.name, other: under.appName ?? otherFacts.name)
     }
 
     /// Input after which keyboard focus is where the agent put it: a click, a drag, keys.
@@ -2732,6 +2802,14 @@ public actor AgentLoop {
             addReceipt(Receipt(seq: c.seq, outcome: answer == .approved ? .ok : answer.receiptOutcome(turn: t, replan: replanPending),
                                startedAt: now, finishedAt: clock.now()), t)
         case .done(let summary):
+            if !settings.verifyDone, t.pointerInputRan {
+                // Written before the model could see what its clicks did (they may have missed):
+                // the turn ends, and the next one, with the picture after them, may say done.
+                let h = HeldBack.doneBeforeSeeing(clicksOnly: t.onlyClicksRan)
+                addReceipt(Receipt(seq: c.seq, outcome: h.receipt, startedAt: now, finishedAt: now), t)
+                await abortTurn(.unseen(h))
+                break
+            }
             t.doneSummary = summary
             addReceipt(Receipt(seq: c.seq, outcome: .ok, startedAt: now, finishedAt: now), t)
         default:
@@ -3012,13 +3090,14 @@ public actor AgentLoop {
     /// Asks the watcher whether `done` is real, from a fresh frame.
     ///
     /// Without `verifyDone` (the default) nothing is asked: `done` is taken at once, also in a
-    /// turn that ran input. With it, a blind `done` (input ran earlier in the same turn, so the
-    /// actor wrote it before it could see the result) is not a result: it is always checked,
-    /// whatever `verifyDoneOnlyWhenUnseen` says, and never accepted unchecked. When the watcher
-    /// gives no verdict, the loop drops it instead and the next turn, with a fresh frame, may say
-    /// `done` again. After the watcher said NO `maxDoneRejections` times, any `done` ends the run
-    /// without another check: done, not confirmed (a wrong NO must not keep the actor redoing its
-    /// work).
+    /// turn that ran keyboard input (one in the same reply as pointer input never gets here: it
+    /// is held back, and the next turn looks first). With it, a blind `done` (input ran earlier
+    /// in the same turn, so the actor wrote it before it could see the result) is not a result:
+    /// it is always checked, whatever `verifyDoneOnlyWhenUnseen` says, and never accepted
+    /// unchecked. When the watcher gives no verdict, the loop drops it instead and the next turn,
+    /// with a fresh frame, may say `done` again. After the watcher said NO `maxDoneRejections`
+    /// times, any `done` ends the run without another check: done, not confirmed (a wrong NO
+    /// must not keep the actor redoing its work).
     private func verifyDone(summary: String, turn r: TurnResult) async -> (accepted: Bool, verified: Bool?, note: String) {
         guard settings.verifyDone else { return (true, nil, "") }
         // The watcher said NO `maxDoneRejections` times: no third check (it may not read the
@@ -3603,6 +3682,11 @@ private final class TurnState {
     var stopReason: StopReason?
     var inputExecuted = 0
     var inputOK = 0
+    /// Pointer input went to Hands in this turn (a click, drag, scroll, move or held button):
+    /// without `verifyDone` a `done` in the same reply waits for the next picture.
+    /// `onlyClicksRan`: all of it was clicks (for the receipt's words).
+    var pointerInputRan = false
+    var onlyClicksRan = true
     var lastInputFinishedAt: MonotonicInstant?
     var frameBeforeLastInput: FrameID?
     /// The newest frame just before this turn's first input ran (bounds the stale check).

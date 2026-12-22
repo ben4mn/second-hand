@@ -74,11 +74,15 @@ model.events:
         type/key: each chord or piece only if the focus read right before it is the expected
                   focus and its mark lets it through (see "See before you type") ─► else not
                   run, rest of the turn dropped
+        click:    just outside the working app's window, on another app ─► not run, rest of
+                  the turn dropped (see "A click just outside the working window")
         overlay.showIntent(cmd); executor.execute(cmd, mapper) ─► Receipt         [command→executed]
      .timing:  wait ─► sleep (capped);  wait-change ─► frames.waitForSettle(after: latest)  [action→settle]
      .app:     open-app ─► launcher: resolve, safety, the person's input, open, wait until in front
      .overlay: overlay.draw(cmd, mapper)
      .user:    say ─► UI/TTS; ask/confirm ─► waitingForUser; done ─► remember done
+               (without verifyDone, after pointer input in the same turn: not run, the next
+               turn looks first; see "`done` is taken at once by default")
   .textDelta ─► UI only;  .speech ─► audio out
   .turnFinished ─► parser.finish() (run the rest) ─► turnDrained(done:)
   .retrying(error, afterSeconds:) ─► not a reply: the first-byte clock restarts when the
@@ -332,6 +336,12 @@ turn. Send them again if they still apply." The causes and their words:
 | Hands saw the focus move between pieces of a `type` | `not run in full: the keyboard focus moved while typing; you now see where it is. Check what was typed, then send the rest again if it still applies.` |
 | Written for a frame the model was never sent | `not run: frame N was never sent to you; frames come only with a new turn, and you now see the newest one. Send this again if it still applies.` |
 | After a stale command, the rest of the turn | `not run: #4 was stale, so the rest of the turn did not run; you now see the newest screen. Send this again if it still applies.` |
+| A click just outside the working app's window, on another app (and the rest of the turn) | `not run: that point is just outside Calculator's window, on Finder; aim inside the window, or use open-app to switch apps.` |
+| `done` in the same reply as pointer input, without `verifyDone` (and the rest of the turn) | `not run: you have not seen the result of your clicks yet; look at the new picture and write done if it shows the task is complete, or correct it.` ("your mouse input" when a drag, scroll, move or held button ran) |
+
+The next turn's line ends with "Send it again if it still applies." except for the last two
+causes, where sending the same thing again would not help: there it ends with the receipt's
+advice ("Aim inside the window, or use open-app to switch apps.").
 
 Hands' own reason when it sees the focus move (`InputExecutor.focusMovedReason`, "Focus
 moved, so I looked again.") stays as it is; the loop turns it into the words above.
@@ -405,14 +415,18 @@ turn's latest successful `open-app` brought to the front. *Takes typing* is
    this turn`).
 2. After a shortcut with Command (class 4), the next keyboard command reads the focus once
    it settled: it moved and two reads 30 ms apart agree, or `shortcutFocusWaitMs` (500 ms;
-   `keyFocusWaitMs` for an edit shortcut outside text) passed since the key. If the same
-   app is still in front with the focus, that focus becomes the expected one, even in a new
-   window, tab or sheet, marked `afterShortcut`. Then a `type` runs only into an element
-   that takes typing, and Return, Enter, Space or Escape only if a command of this turn
-   after the shortcut put text into the focused element (typed text, a character key, or
-   Command-V there) or the focused element is a text field or text area (`AXTextField`,
-   `AXTextArea`, `AXSearchField`, `AXComboBox`). Otherwise the command is held back (`key
-   cmd+t ended this turn`).
+   `keyFocusWaitMs` for an edit shortcut outside text) passed since the key. When that
+   command is `type` and the focus read takes no typing (a new window whose text area gets
+   the focus a moment later), the loop keeps reading every 30 ms until an element that takes
+   typing has the focus in the working app, or until `shortcutTypeWaitMs` (1000 ms) after
+   the shortcut (not after an edit shortcut outside text), and goes on with the newest
+   reading. If the same app is still in front with the focus, that focus becomes the
+   expected one, even in a new window, tab or sheet, marked `afterShortcut`. Then a `type`
+   runs only into an element that takes typing, and Return, Enter, Space or Escape only if a
+   command of this turn after the shortcut put text into the focused element (typed text, a
+   character key, or Command-V there) or the focused element is a text field or text area
+   (`AXTextField`, `AXTextArea`, `AXSearchField`, `AXComboBox`). Otherwise the command is
+   held back (`key cmd+t ended this turn`).
 3. After a successful `open-app`, once the app is in front, the next keyboard command reads
    the app's focus (up to `shortcutFocusWaitMs` for it to arrive in the app with that bundle
    id), marked `notSeen`, and that app is the working app. While it is not seen, a shortcut
@@ -429,13 +443,16 @@ turn's latest successful `open-app` brought to the front. *Takes typing* is
 So these run in one turn: `open-app "Safari"`, `key cmd+l`, `type "example.com"`, `key
 return`; a click on a field, `type`, `key return`, `wait-change`; `type` and `key return` on
 web content that does not move the focus; `key cmd+n` and `type` into the new window's text
-area; `key cmd+a cmd+c cmd+t cmd+v return`; `key tab`, `type`, `key tab`, `type`. And these
-are held back, with a receipt and a fresh frame: `open-app` then `key return`; `open-app`
-then `type` into an element that takes no typing; anything after a Return that opened a
-sheet or dialog; `type` after Command-Space; any keyboard command after another app came to
-the front. What the loop cannot see: a window that takes the focus later than
-`shortcutFocusWaitMs` after its shortcut. Then the loop reads the old focus; a `type` goes
-there if it takes typing, unless the focus moves before it is posted (A).
+area; `open-app "TextEdit"`, `key cmd+n` and `type`, when the new window's text area gets the
+focus within `shortcutTypeWaitMs` of the shortcut; `key cmd+a cmd+c cmd+t cmd+v return`;
+`key tab`, `type`, `key tab`, `type`. And these are held back, with a receipt and a fresh
+frame: `open-app` then `key return`; `open-app` then `type` into an element that takes no
+typing; a `type` after a shortcut when no element that takes typing has the focus by
+`shortcutTypeWaitMs` after it; anything after a Return that opened a sheet or dialog; `type`
+after Command-Space; any keyboard command after another app came to the front. What the loop
+cannot see: a window that takes the focus later than `shortcutFocusWaitMs` after its shortcut
+while the old focus stays where it was. Then the loop reads the old focus; a `type` goes there
+if it takes typing, unless the focus moves before it is posted (A).
 
 **E. Return.** Return, keypad Enter (U+0003 in typed text) and every line terminator in
 `type` (`\n`, `\r`, `\r\n`, U+000B, U+000C, U+0085, U+2028, U+2029) are Return. Other
@@ -451,8 +468,17 @@ reads that list.) A Return still needs a yes where the safety policy asks for on
 **Sending needs a yes.** The safety policy asks before a send (docs/brain.md, Safety).
 
 **`done` is taken at once by default.** Without `verifyDone` (off by default) the loop makes
-no watcher call for `done` in any case, also when input ran in the same turn: the model is
-told to write `done` in the same reply when its last command plainly completes the task.
+no watcher call for `done`. A `done` in a turn that ran keyboard input only, or no input, is
+taken at once: the model is told to write `done` in the same reply when its last keyboard
+command plainly completes the task. A `done` in the same reply as pointer input (a click of
+any button and count, a drag, a scroll, a move, a held or released button), whatever that
+input's receipt, is not: it was written before the model could see what the clicks did, and
+in live runs they had often missed (a wrong result on screen, reported as success). It does
+not run (`not run: you have not seen the result of your clicks yet; look at the new picture
+and write done if it shows the task is complete, or correct it.`), nor does anything after
+it in that reply; the turn ends as a normal turn, the screen settles, and the next turn, with
+the picture after the clicks, may say `done` (taken at once if it runs no pointer input). The
+prompt says so: after clicks, drags or scrolls, look at the new frame first.
 With `verifyDone` (`--verify-done always` or `unseen`) a blind `done` is not a result: a
 `done` in a turn where input ran was written before the model could see what that input did,
 so it is always checked by the watcher from a fresh frame, whatever
@@ -485,8 +511,33 @@ Cost, in actor turns, for a model that looks:
 | A form filled with Tab | 1 |
 | Three lines into a document (TextEdit) | 1 |
 | Three lines into a browser text area | 1 |
+| `open-app "TextEdit"`, Command-N, type (the new window's text area focused 600 ms after Command-N) | 1 |
+| Clicks that complete the task (Calculator's keys), `done` in the same reply | 2 (the second only says `done`) |
 
-With `verifyDone`, the flows with a `done` after input add one watcher check.
+Without `verifyDone`, a flow whose clicks end the task takes one more turn (the `done` after
+it). With `verifyDone`, the flows with a `done` after input add one watcher check instead.
+
+## A click just outside the working window
+
+A click that misses the working app's window by a few points lands on whatever lies behind
+it. When that is another app's window, that app comes to the front and covers the target, and
+the rest of the run goes wrong. So before a click (any button, any count) is posted, the loop
+reads the element under the point (the same lookup as rule C), and holds the click back when
+all of these hold:
+
+- the element belongs to another app than the turn's working app (and not to Second Hand);
+- that app is a regular app, one with a Dock icon (not the Dock, the menu bar, Control Centre
+  or another system UI process): `AppFacts.isRegular`;
+- the point lies outside the frame of the working app's focused window
+  (`AppFacts.focusedWindowFrame`), by no more than `nearMissPoints` (40 points).
+
+The receipt reads `not run: that point is just outside Calculator's window, on Finder; aim
+inside the window, or use open-app to switch apps.`; the rest of the turn is held back with
+the same words, the screen settles and the next turn starts from a fresh frame. A click
+farther than 40 points from that window runs as before (a deliberate switch to another
+visible window). If any of the facts cannot be read (no element identities, no app facts,
+no focused window), the click runs as before. The facts come from
+`TargetIdentifying.appFacts(pid:)`, whose default answers nil (docs/hands.md).
 
 ## Opening apps (`open-app`)
 
@@ -717,7 +768,8 @@ without element identities (tests, the script runner) every drop re-plans as bef
 radius 48 pt, JPEG quality 0.7, longest wait for a barged-in utterance to end
 (`maxSpeechWaitMs`) 30 s. No planner call before the first turn (`planFirst` false;
 `secondhand run --plan-first` turns it on; the app's "Plan before acting" is off by default).
-`done` is taken at once, with no watcher call (`verifyDone` false; `--verify-done never`).
+`done` is taken at once, with no watcher call (`verifyDone` false; `--verify-done never`),
+except one in the same reply as pointer input: it waits for the next turn's picture.
 `--verify-done always` checks every `done` with the watcher, and a `done` written in the same
 turn as input always (see "See before you type"); `verifyDoneOnlyWhenUnseen` (off;
 `--verify-done unseen`) then skips the check when the turn that wrote `done` ran no input,
@@ -732,7 +784,10 @@ the next keyboard command waits up to `clickFocusWaitMs` (500 ms) for the focus 
 after Tab the loop reads the focus again within `keyFocusWaitMs` (150 ms), and after Return,
 Enter, Space or Escape the next keyboard command reads it `keyFocusWaitMs` after the key.
 After a shortcut with Command, and after `open-app`, the next keyboard command waits up to
-`shortcutFocusWaitMs` (500 ms) for the focus to settle or arrive. `open-app` waits up to `openAppWaitMs` (5 s) for the app to be in
+`shortcutFocusWaitMs` (500 ms) for the focus to settle or arrive; after such a shortcut a
+`type` waits up to `shortcutTypeWaitMs` (1000 ms) from the shortcut for an element that takes
+typing. A click within `nearMissPoints` (40 points) outside the working app's focused window,
+on another regular app, is held back. `open-app` waits up to `openAppWaitMs` (5 s) for the app to be in
 front with a window, and brings it forward through Accessibility after `openAppActivateMs`
 (500 ms). An answer by pointer, keyboard or terminal sooner than
 `promptMinVisibleMs` (500 ms) after its prompt appeared is refused. A watcher, safety or

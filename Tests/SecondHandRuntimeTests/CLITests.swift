@@ -139,7 +139,8 @@ private func runner(_ log: Lines, _ out: Lines, env: [String: String] = [:]) -> 
 func cliRunDoneExitsZeroAndWritesLatency() async throws {
     let dir = FileManager.default.temporaryDirectory.appending(path: "sh-cli-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: dir) }
-    let env = FakeEnvironment(turns: [[.action("click 3,3\n"), .action("done \"typed hello\"\n")]])
+    // The `done` after the click waits for the next picture; the second turn says it again.
+    let env = FakeEnvironment(turns: [[.action("click 3,3\n"), .action("done \"typed hello\"\n")], [.action("done \"typed hello\"\n")]])
     var args = RunArguments(task: "type hello", setup: "fast")
     args.latencyJSON = dir.appending(path: "lat.json").path
     let log = Lines(), out = Lines()

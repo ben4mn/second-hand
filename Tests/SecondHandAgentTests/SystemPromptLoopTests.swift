@@ -41,7 +41,7 @@ struct SystemPromptLoopTests {
 
     @Test(.timeLimit(.minutes(1)))
     func aClickElsewhereWhileThePromptIsUpStillRuns() async {
-        let rig = Rig(turns: [VM.turn(["click 300,300", "done"])], contextAt: promptAt100)
+        let rig = Rig(turns: [VM.turn(["click 300,300", "done"]), VM.turn(["done"])], contextAt: promptAt100)
         #expect(await rig.loop.run(task: "go") == .done(summary: "", verified: nil))
         #expect(await rig.hands.records.map(\.command.command) == [.click(at: ActionPoint(300, 300), button: .left, count: 1)])
     }

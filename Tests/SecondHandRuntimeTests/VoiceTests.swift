@@ -295,7 +295,7 @@ func sayingStopStopsARunningSession() async {
 
 @Test(.timeLimit(.minutes(3)))
 func aLiveAudioActorGetsTheMicrophoneAndNoTranscript() async throws {
-    let env = FakeEnvironment(turns: [[.action("click 10,10\n"), .action("done \"heard\"\n", after: .milliseconds(800))]],
+    let env = FakeEnvironment(turns: [[.action("click 10,10\n"), .action("done \"heard\"\n", after: .milliseconds(800))], [.action("done \"heard\"\n")]],
                               actorCapabilities: ProviderCapabilities(liveAudioIn: true, preferredCoordinates: .pixels, maxImageLongSide: 1440))
     let session = makeSession(env)
     let rec = EventRecorder(session)
@@ -317,7 +317,7 @@ func aLiveAudioActorGetsTheMicrophoneAndNoTranscript() async throws {
 
 @Test(.timeLimit(.minutes(3)))
 func aTurnBasedActorGetsNoAudio() async {
-    let env = FakeEnvironment(turns: [[.action("click 10,10\n"), .action("done\n", after: .milliseconds(300))]])
+    let env = FakeEnvironment(turns: [[.action("click 10,10\n"), .action("done\n", after: .milliseconds(300))], [.action("done\n")]])
     let session = makeSession(env)
     let rec = EventRecorder(session)
     let source = FakeVoiceSource()

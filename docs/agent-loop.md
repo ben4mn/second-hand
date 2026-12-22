@@ -34,6 +34,8 @@ it never imports Capture or Input. The app wires concrete types into
 | `waitingForUser(question)` | `userAnswered` | `thinking` |
 | `waitingForUser(confirmation)` | `userConfirmed(true)` | `acting` (queue continues) |
 | `waitingForUser(confirmation)` | `userConfirmed(false)` | `thinking` (queue dropped, model told) |
+| `waitingForUser(confirmation)` | `safetyReviewed(true)` | `acting` (the safety model's ALLOW, only with `safetyModelMayAutoApprove`) |
+| `waitingForUser(confirmation)` | `safetyReviewed(false)` | `thinking` (the safety model's BLOCK: blocked, queue dropped) |
 | `thinking`, `acting` | `userInterrupted(k)` | `paused(userInterrupt(k))` |
 | `waitingForUser` | `userInterrupted(doubleEscape)` | `paused` (other keys answer the prompt) |
 | `thinking`, `acting` | `userSpeaking` | `waitingForUser(speech)` (queued input dropped, turn interrupted) |
@@ -66,10 +68,12 @@ model.events:
                      the same verb at the same target stale again (no input between): runs if
                      the element under it is the same one, else the run pauses (below)
         context = contextProvider.context(at: mapped anchor)
-        verdict = safety.review(cmd, context)     (+ safety role model for risky ones, below)
-                  .block ─► receipt .blocked;  .confirm ─► waitingForUser(confirmation)
+        verdict = safety.review(cmd, context)
+                  .block ─► receipt .blocked;  .confirm ─► waitingForUser(confirmation) at once,
+                  the safety role model reviewing beside it (below)
         type/key: each chord or piece only if the focus read right before it is the expected
-                  focus (see "See before you type") ─► else not run, rest of the turn dropped
+                  focus and its mark lets it through (see "See before you type") ─► else not
+                  run, rest of the turn dropped
         overlay.showIntent(cmd); executor.execute(cmd, mapper) ─► Receipt         [command→executed]
      .timing:  wait ─► sleep (capped);  wait-change ─► frames.waitForSettle(after: latest)  [action→settle]
      .app:     open-app ─► launcher: resolve, safety, the person's input, open, wait until in front
@@ -83,7 +87,9 @@ model.events:
   out, or none for streamIdleTimeoutMs after the first
                 ─► model.interrupt(), the turn fails with a retryable error (the provider's
                    own, e.g. HTTP 429, if the request had failed before): resent if no input
-                   ran (maxTurnRetries, after at least its retry-after), else paused(error)
+                   ran (maxTurnRetries; a request that got nothing back at once the first time,
+                   a provider's error after 500 ms and at least its retry-after), else
+                   paused(error)
 
 executor.userInterrupts ─► executor.abortAll, model.interrupt() ─► paused
                            next turn carries TurnNote.userInterrupted(kind)
@@ -293,8 +299,10 @@ rendered `Keyboard focus: Claude, text area "Prompt"`): the app, role and title 
 element with keyboard focus when the turn's frame was taken (Second Hand's own window says
 so; `unknown` when nothing could be read). The action prompt says, in a fixed place, that
 typing goes where that line says; to type in a field, click it and type in the same turn;
-after a shortcut that opens a panel, a window or an app, stop and look; and if the line
-does not name the place meant, do not type but click the target or wait.
+that the model may keep going after `open-app`, a shortcut, Return or Tab when it knows
+where the focus will be (the loop checks before each keyboard command and holds the rest
+back); and if the line does not name the place meant and no command of its own moves the
+focus there, not to type but to click the target first.
 
 **A. One expected focus.** A keyboard command (`key`, `type`, and every streamed piece of a
 `type`) runs only if the focus read immediately before each of its posts is the expected
@@ -303,7 +311,10 @@ Tab, each Return), each checked by the loop before it goes to Hands, and again b
 after its own context lookup and quiet wait, in its locked start, and right before each
 20-character chunk of typed text (the loop arms the check with the expected reading,
 `InterruptLatch.armFocusGuard`). So at most the chunk in flight can go out after the focus
-moved. With no expected focus no keyboard command runs until the next frame. A refused
+moved. With no expected focus no keyboard command runs until the next frame. The expected
+focus also carries a mark (`FocusMark`): `seen` (the turn's frame, or where the agent's own
+click, Tab or Return put it), `afterShortcut` (rule 2) or `notSeen` (rule 3); a mark may hold
+a command back although the focus is where it was read (rules 2 and 3 below). A refused
 command is held back, not failed: its receipt reads `not run: <why>; <what to do>` (for the
 model `#3 not run: ...`, never `failed`; `Receipt.isHeldBack`, `HeldBack`), the rest of the
 turn is held back with the same words, the screen settles, and the next turn starts from a
@@ -313,7 +324,7 @@ turn. Send them again if they still apply." The causes and their words:
 
 | Cause | Receipt |
 |---|---|
-| `open-app`, or a key or text step of class 3 or 4 | `not run: open-app ended this turn; you now see the screen after it. Send this again if it still applies.` (`key escape`, `key cmd+n`, `the Return in your text`, `the Tab in your text`, a pointer command) |
+| `open-app` or a shortcut, when its mark holds the command back (rules 2 and 3); a key after which the focus left the app or the window (rules 1 and 2); a key of class 5 | `not run: open-app ended this turn; you now see the screen after it. Send this again if it still applies.` (`key escape`, `key cmd+n`, `the Return in your text`, `the Tab in your text`, a pointer command) |
 | The focus moved on its own | `not run: the keyboard focus moved; you now see where it is. Send this again if it still applies.` |
 | The focus did not arrive where the agent clicked (rule C) | `not run: the keyboard focus did not go where you clicked; you now see the screen after the click. Send this again if it still applies.` |
 | Nothing usable had focus at the turn's frame | `not run: nothing that takes typing had keyboard focus; click the field first, then type, in the same turn.` |
@@ -351,8 +362,11 @@ Second Hand's own UI is never the expected focus (focus there is waited out for 
   focus (a Dock icon) leaves none. Pointer commands may go on meanwhile; they have their own
   stale check.
 - A drag: none. A scroll, a wait or a pointer move: unchanged.
+- Return, Enter, Space (outside text) or Escape: read again at the next keyboard command
+  (rule 1). A shortcut with Command: read again once it settled (rule 2). A successful
+  `open-app`: the app's focus, read at the next keyboard command (rule 3).
 
-**D. Keys fall into three classes.**
+**D. Keys fall into five classes.**
 1. In place, the expected focus stays. Everywhere: characters (with or without Shift) and
    bare or Shift arrow keys. Only when the focused element takes text (a text field, text
    area, search field or combo box, or an element with a settable value and a selected-text
@@ -360,43 +374,93 @@ Second Hand's own UI is never the expected focus (focus there is waited out for 
    Home, End, Page Up, Page Down, a bare Space, and the edit shortcuts Command-A, -C, -X, -V,
    -Z, -B, -I, -U and Command-Shift-Z. On any other focus those keys act (Command-Left goes
    back in a browser, Delete removes a selected item, Space presses a button): they run, and
-   then the keyboard part of the turn ends, as for class 3. The next post is still read and
-   compared (A).
+   then those with Command are shortcuts (class 4, read again after `keyFocusWaitMs`), a
+   bare Space is class 3, and the others end the keyboard part of the turn, as for class 5.
+   The next post is still read and compared (A).
 2. Tab and Shift-Tab: after the key the loop waits up to `keyFocusWaitMs` (150 ms) for the
    focus to settle; if the new focus is in the same app and window, it becomes the expected
-   focus; otherwise there is none. A tab character in `type` is a Tab.
-3. Every other key (any other shortcut with Command or Control, function keys, Escape,
-   Return and its variants, Command-Space, Command-Tab, Command-N, Command-L, Command-F and
-   so on): afterwards there is no expected focus. So a shortcut that opens a panel, a
-   window or another app always ends the keyboard part of the turn, and the model types in
-   the next turn, after it has seen where the focus went. The loop never waits for a panel.
+   focus (a focus marked `afterShortcut` or `notSeen` becomes `afterShortcut`: no text has
+   gone into the new element); otherwise there is none. A tab character in `type` is a Tab.
+3. Return and its variants, a bare Escape, and a bare Space outside text: rule 1.
+4. Any other shortcut with Command (Command-N, -L, -T, -F, -K, Command-Return and so on):
+   rule 2.
+5. Everything else: function keys, shortcuts with Control or Option but not Command, and the
+   shortcuts the system or another app handles, or that send the working app away
+   (`AgentLoop.endsKeyboard`): Command-Space and the other Command-Space panels, Command-Tab,
+   Command-Escape (with Option: Force Quit), Command-Control-Q, Command-Shift-3 to -6,
+   Command-Q, -H and -M (with Option or Shift too), and Command with a function key.
+   Afterwards there is no expected focus: another process may take the focus long after the
+   key, so the model types in the next turn, after it has seen where the focus went.
+
+**Keeping the turn going (rules 1 to 4).** The *working app* is the app in front in the
+frame the model saw, or the one a click of this turn put the focus in (C), or the one this
+turn's latest successful `open-app` brought to the front. *Takes typing* is
+`TargetIdentity.takesText`.
+
+1. After Return, Enter, Space or Escape, the next keyboard command reads the focus again,
+   `keyFocusWaitMs` (150 ms) after the key (no wait if it comes later). If it is in the same
+   app and the same window (a sheet or dialog that appeared is another window), it becomes
+   the expected focus, with the mark it had (after a shortcut: no text put in yet), and the
+   turn goes on. Otherwise there is none, and that command is held back (`key return ended
+   this turn`).
+2. After a shortcut with Command (class 4), the next keyboard command reads the focus once
+   it settled: it moved and two reads 30 ms apart agree, or `shortcutFocusWaitMs` (500 ms;
+   `keyFocusWaitMs` for an edit shortcut outside text) passed since the key. If the same
+   app is still in front with the focus, that focus becomes the expected one, even in a new
+   window, tab or sheet, marked `afterShortcut`. Then a `type` runs only into an element
+   that takes typing, and Return, Enter, Space or Escape only if a command of this turn
+   after the shortcut put text into the focused element (typed text, a character key, or
+   Command-V there) or the focused element is a text field or text area (`AXTextField`,
+   `AXTextArea`, `AXSearchField`, `AXComboBox`). Otherwise the command is held back (`key
+   cmd+t ended this turn`).
+3. After a successful `open-app`, once the app is in front, the next keyboard command reads
+   the app's focus (up to `shortcutFocusWaitMs` for it to arrive in the app with that bundle
+   id), marked `notSeen`, and that app is the working app. While it is not seen, a shortcut
+   runs; a `type` runs only into an element that takes typing; Return, Enter, Space and
+   Escape are held back (`open-app ended this turn`). The mark clears when a shortcut of
+   this turn ran (rule 2 then applies, also when the focus did not move: Command-L on an
+   address bar that has focus already), when Tab moved the focus (rule 2's limits), or when
+   a click put the focus somewhere (C). A failed `open-app` ends the keyboard part.
+4. Always held back, as before: any keyboard command when the app in front is not the
+   working app, when the focus is in Second Hand's own UI or a macOS consent or password
+   prompt, after a click whose focus did not go where it clicked, after a drag, and every
+   safety and confirm rule.
+
+So these run in one turn: `open-app "Safari"`, `key cmd+l`, `type "example.com"`, `key
+return`; a click on a field, `type`, `key return`, `wait-change`; `type` and `key return` on
+web content that does not move the focus; `key cmd+n` and `type` into the new window's text
+area; `key cmd+a cmd+c cmd+t cmd+v return`; `key tab`, `type`, `key tab`, `type`. And these
+are held back, with a receipt and a fresh frame: `open-app` then `key return`; `open-app`
+then `type` into an element that takes no typing; anything after a Return that opened a
+sheet or dialog; `type` after Command-Space; any keyboard command after another app came to
+the front. What the loop cannot see: a window that takes the focus later than
+`shortcutFocusWaitMs` after its shortcut. Then the loop reads the old focus; a `type` goes
+there if it takes typing, unless the focus moves before it is posted (A).
 
 **E. Return.** Return, keypad Enter (U+0003 in typed text) and every line terminator in
 `type` (`\n`, `\r`, `\r\n`, U+000B, U+000C, U+0085, U+2028, U+2029) are Return. Other
 control characters in `type` (below U+0020 except Tab, and U+007F) are never typed: the
 command is held back (`not run: the text has a control character that Second Hand does
 not type; send the text without it.`) and the turn dropped; with instant typing, the text streamed before the character
-may already be typed. After a Return the keyboard part of the turn ends (class 3), with one
-exception: in a known document editor (`DefaultSafetyPolicy.documentEditors`: TextEdit,
-Notes, Stickies, Pages, Microsoft Word, BBEdit, Sublime Text, CotEditor, Obsidian, Bear, iA
-Writer, Ulysses), when the focused element is a multi-line text area (role `AXTextArea`)
-and `keyFocusWaitMs` (150 ms) after the Return the very same element still has focus, the
-expected focus stays, so the rest of a multi-line `type` (or later commands) goes on in the
-document. Never in a browser, a messaging, mail or terminal app, or any app not on that list,
-where a Return always ends the keyboard part of the turn. The list is deliberately short and
-holds no app with a built-in terminal or console. Shift-Return in a text area is a line break
-and follows the same rule.
+may already be typed. After a Return, rule 1 applies in every app: the rest of a multi-line
+`type` (or later commands) goes on while the focus stays in the same app and window.
+Shift-Return follows the same rule. (Before rule 1, typing went on after a Return only in a
+known document editor's text area, `DefaultSafetyPolicy.documentEditors`; the loop no longer
+reads that list.) A Return still needs a yes where the safety policy asks for one.
 
 **Sending needs a yes.** The safety policy asks before a send (docs/brain.md, Safety).
 
-**A blind `done` is not a result.** A `done` in a turn where input ran was written before the
-model could see what that input did. It is always checked by the watcher from a fresh frame,
-whatever `verifyDone` says, and never accepted unchecked: when the watcher gives no verdict,
-it is dropped with a note and the next turn, with a fresh frame, may say `done` again. (With
-the default `verifyDone` this costs no extra model call; dropping it would cost one more
-actor turn.)
+**`done` is taken at once by default.** Without `verifyDone` (off by default) the loop makes
+no watcher call for `done` in any case, also when input ran in the same turn: the model is
+told to write `done` in the same reply when its last command plainly completes the task.
+With `verifyDone` (`--verify-done always` or `unseen`) a blind `done` is not a result: a
+`done` in a turn where input ran was written before the model could see what that input did,
+so it is always checked by the watcher from a fresh frame, whatever
+`verifyDoneOnlyWhenUnseen` says, and never accepted unchecked: when the watcher gives no
+verdict, it is dropped with a note and the next turn, with a fresh frame, may say `done`
+again.
 
-**A wrong NO is bounded.** A NO is a note for the actor, `CheckWording.notConfirmed`: "A check
+**A wrong NO is bounded** (with `verifyDone`). A NO is a note for the actor, `CheckWording.notConfirmed`: "A check
 of the screen could not confirm that the task is done: <reason>. Input whose receipt was ok has
 run: do not send it again unless the new frame shows its result is missing. If the task is
 done, say done again." (after the last check: "If the task is done, say done: it ends the task
@@ -411,16 +475,18 @@ Cost, in actor turns, for a model that looks:
 
 | Flow | Turns |
 |---|---|
-| Open an app with `open-app`, then type | 2 |
-| `open-app`, the text and Return in one turn, the model re-sending what was held back | 2 (a third only says `done`) |
+| `open-app`, a shortcut, the text and Return (Safari: Command-L, an address) | 1 |
+| Open an app with `open-app`, then type where its focus takes typing | 1 |
+| Open an app whose focus takes no typing (Calculator), then type | 2 |
+| `open-app`, the text and Return in one turn into Calculator, the model re-sending what was held back | 2 (a third only says `done`) |
 | Spotlight, then the app, then type (panel focused 100 ms after cmd+space) | 4 (6 when the panel takes 1.5 s) |
-| Click a field, type, Return | 1 |
+| Click a field, type, Return, `wait-change` | 1 |
 | Click a field, select all, type the replacement | 1 |
 | A form filled with Tab | 1 |
 | Three lines into a document (TextEdit) | 1 |
-| Three lines into a browser text area | 3 (one per line) |
+| Three lines into a browser text area | 1 |
 
-The flows with a `done` after input add one watcher check.
+With `verifyDone`, the flows with a `done` after input add one watcher check.
 
 ## Opening apps (`open-app`)
 
@@ -467,9 +533,12 @@ workspace: `AppOpener`).
   apps are named X; this one is at <path> (it was running)." is added); `failed: Calculator
   did not come to the front.` at the limit; `failed: Calculator could not be opened.` when the
   workspace refuses at once.
-- **Afterwards**, success or not, there is no expected focus: the keyboard part of the turn
-  ends, and the next keys and typing wait for the next turn's frame (after the usual settle),
-  whose focus line names the app.
+- **Afterwards**, once it is in front (also when it already was), the next keyboard command
+  reads the app's focus, marked not seen (rule 3 of "See before you type"): shortcuts run, a
+  `type` only into an element that takes typing, Return, Enter, Space and Escape are held
+  back. When it failed (or without element identities) there is no expected focus: the next
+  keys and typing wait for the next turn's frame (after the usual settle), whose focus line
+  names the app.
 
 ## Held input
 
@@ -523,11 +592,11 @@ See docs/model-setups.md for the setups. Unset roles fall back to the actor.
 |---|---|---|---|
 | actor | Every turn: frames in, commands out. | Yes, always. | Full turn: first token (catalog estimate 0.5–1.5 s) plus streaming. Sets the grade. |
 | planner | Before the first turn only with `planFirst` (off by default; a plan made ahead by voice is used if it is finished). After `failedTurnsBeforePlanning` (2) failed turns in a row (stale/failed receipts, no progress), and when the stall check says STUCK. | Yes, on those turns: the next turn waits for the plan. | One stronger-model call, ~1–3 s, then its plan goes into the actor's next turn as a note. |
-| watcher | Two checks. When a turn ran `done` (`verifyDone`, and always for a `done` after input in the same turn): "is the task complete?" (YES/NO) from a fresh frame. After `stallTurns` (3) turns in a row without a screen change: PROGRESSING, STUCK or BLOCKED. | Yes: the task ends, or the next turn starts, after the answer. | Short classifier call (~0.3–0.6 s, estimate). |
-| safety | Before input commands that the rule-based `SafetyPolicy` marks risky (send, delete, pay, post, settings). | Yes, but only for those commands. | One classifier call (~0.3–0.6 s) before the command; plain clicks and typing skip it. |
+| watcher | Two checks. When a turn ran `done` and `verifyDone` is on (off by default; then also always for a `done` after input in the same turn): "is the task complete?" (YES/NO) from a fresh frame. After `stallTurns` (3) turns in a row without a screen change: PROGRESSING, STUCK or BLOCKED. | Yes: the task ends, or the next turn starts, after the answer. | Short classifier call (~0.3–0.6 s, estimate). |
+| safety | Input commands that the rule-based `SafetyPolicy` marks risky (send, delete, pay, post, settings): the person's prompt opens at once, and the call runs beside it. A BLOCK before the answer closes the prompt and blocks; an ALLOW before it approves only with `safetyModelMayAutoApprove`; otherwise the person's answer decides. Nothing runs before one of them. | No: the prompt does not wait for it. | One classifier call (~0.3–0.6 s) beside the prompt; plain clicks and typing skip it. The prompt shows the local rule's reason (the model's own reason comes too late for it). |
 
 Each role gets its own `ModelSession` with `SessionConfig.role` set. Every role call is
-bounded by `roleTimeoutMs` (10 s).
+bounded by `roleTimeoutMs` (5 s).
 
 ## Activity
 
@@ -580,6 +649,33 @@ recorded. Version 1 reports still decode, with `task` nil. `secondhand run
 (the readiness headline) is recorded directly as `frameToFirstCommand`; it equals
 `captureToEncoded + encode→send + sendToFirstToken + firstTokenToFirstCommand`.
 
+### The timing log
+
+The app writes the same per-turn numbers for every run, so a slow run can be read
+afterwards: `AgentSettings.timingLogDirectory`, which `AppSettings.agentSettings(for:)` sets
+to `TimingLogLocation.defaultDirectory`, `Latency/` beside the audit log in this copy's own
+Application Support folder (`~/Library/Application Support/SecondHand/Latency/`; it follows
+the home folder the process was started with, so a walk with a scratch home writes there).
+The CLI writes none (it has `--latency-json`). `TimingLog` appends one JSON line per turn, in
+order and off the loop's path, to `latency-YYYY-MM-DD.jsonl` (the local day); the first line
+a loop writes deletes the files whose day is more than 7 days back. A turn sent again (an
+empty reply, a retryable error) has a line for each try.
+
+| Key | Value |
+|---|---|
+| `run` | when the run started (Unix time, ms): the lines of one run share it |
+| `at` | when the turn ended (Unix time, ms) |
+| `turn`, `retries` | the turn's number; how often it was sent before |
+| `settleMs` | the waits for the screen to settle before this request (after the last turn's input, an answer or a re-plan); absent if none |
+| `sendToFirstTokenMs`, `firstTokenToFirstCommandMs` | as the latency stages; absent when there was none |
+| `turnTotalMs` | the turn's start → ready for the next one (its own settle included) |
+| `commands` | commands in the reply (a streamed `type` once, `frame` not at all) |
+| `end` | one word (`TurnEnd`): `continued`, `done`, `question`, `heldBack`, `stale`, `blocked`, `declined`, `replan`, `interrupted`, `stopped`, `stalled`, `failed`, `paused`, `empty`, `noCommand` |
+| `pictureLongSide` | the long side of the picture sent, in pixels |
+
+Numbers and those words only: never the task, a command, a receipt or any text from a
+model.
+
 ### Replies without a command
 
 Some servers return a reply with an empty text and everything in a reasoning field; the
@@ -618,22 +714,30 @@ without element identities (tests, the script runner) every drop re-plans as bef
 `wait-change` timeout 3000 ms, settle quiet period 120 ms, max `wait` 10 s, stale
 radius 48 pt, JPEG quality 0.7, longest wait for a barged-in utterance to end
 (`maxSpeechWaitMs`) 30 s. No planner call before the first turn (`planFirst` false;
-`secondhand run --plan-first` turns it on). Every `done` is checked by the watcher
-(`verifyDone` true). `verifyDoneOnlyWhenUnseen` (off; `--verify-done unseen`) skips the
-check when the turn that wrote `done` ran no input, the screen has not changed since
-the frame the actor saw, and the watcher has not rejected a `done` since the last input
-(a NO is never overridden by repeating `done`); `--verify-done never` turns the check off,
-except for a `done` written in the same turn as input, which is always checked (see "See
-before you type"). After an answer in the app the next command, prompt or re-pressed key
+`secondhand run --plan-first` turns it on; the app's "Plan before acting" is off by default).
+`done` is taken at once, with no watcher call (`verifyDone` false; `--verify-done never`).
+`--verify-done always` checks every `done` with the watcher, and a `done` written in the same
+turn as input always (see "See before you type"); `verifyDoneOnlyWhenUnseen` (off;
+`--verify-done unseen`) then skips the check when the turn that wrote `done` ran no input,
+the screen has not changed since the frame the actor saw, and the watcher has not rejected a
+`done` since the last input (a NO is never overridden by repeating `done`). After a turn's
+input the loop waits up to `turnChangeTimeoutMs` (300 ms) for the screen to start changing
+and up to `turnSettleTimeoutMs` (800 ms) in all for it to settle (quiet for 120 ms) before the
+next frame. After an answer in the app the next command, prompt or re-pressed key
 waits `answerHoldMs` (400 ms) from the answer; the last-moment check of a keyboard command
 waits up to `ownFocusWaitMs` (500 ms) for focus to leave Second Hand's own UI. After a click
 the next keyboard command waits up to `clickFocusWaitMs` (500 ms) for the focus to arrive;
-after Tab, and after Return in a document, the loop reads the focus again within
-`keyFocusWaitMs` (150 ms). `open-app` waits up to `openAppWaitMs` (5 s) for the app to be in
+after Tab the loop reads the focus again within `keyFocusWaitMs` (150 ms), and after Return,
+Enter, Space or Escape the next keyboard command reads it `keyFocusWaitMs` after the key.
+After a shortcut with Command, and after `open-app`, the next keyboard command waits up to
+`shortcutFocusWaitMs` (500 ms) for the focus to settle or arrive. `open-app` waits up to `openAppWaitMs` (5 s) for the app to be in
 front with a window, and brings it forward through Accessibility after `openAppActivateMs`
 (500 ms). An answer by pointer, keyboard or terminal sooner than
-`promptMinVisibleMs` (500 ms) after its prompt appeared is refused. An actor turn
-whose stream sends nothing for 20 s after the request goes out (`firstByteTimeoutMs`;
+`promptMinVisibleMs` (500 ms) after its prompt appeared is refused. A watcher, safety or
+planner call gets `roleTimeoutMs` (5 s). An actor turn
+whose stream sends nothing for 8 s after the request goes out (`firstByteTimeoutMs`;
 120 s, `localFirstByteTimeoutMs`, for a loopback server), or goes quiet for 30 s once it
 has started (`streamIdleTimeoutMs`), is cancelled; the provider's backoff is not counted;
-0 turns a limit off.
+0 turns a limit off. A request that got nothing back is resent at once the first time; one
+the provider answered with an error waits 500 ms (then 1 s) and at least its `retry-after`.
+An empty reply is sent again at once.

@@ -88,7 +88,7 @@ private func sent(_ w: Int, _ h: Int, scale: CGFloat, _ role: ProviderCapabiliti
         var rng = SplitMix(seed: 7)
         let layout = SyntheticProbeSource.layout(rng: &rng)
         let target = layout[Int(rng.next() % UInt64(layout.count))].rect.offsetBy(dx: (3440 - 1280) / 2, dy: (1440 - 800) / 2)
-        let k = 2560.0 / 3440.0
+        let k: CGFloat = 2560.0 / 3440.0 // one type with `target`'s: no CGFloat and Double mixed
         #expect(probe.hitTest(ActionPoint(Int((target.midX * k).rounded()), Int((target.midY * k).rounded())), mapper))
         // No display known (headless): the default screen at the cap, as before.
         #expect(try await SetupChecker.probeSource(count: 1, for: caps(1280), display: (.zero, 1)).probes()[0].frame.encoded.pixelSize

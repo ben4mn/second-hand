@@ -80,13 +80,16 @@ public struct SyntheticProbeSource: ReadinessProbeSource {
 
     static func render(_ buttons: [Button], id: FrameID, maxLongSide: Int, screen: CGSize = Self.screen, picture: CGSize? = nil) throws -> SentFrame {
         let size = screen
-        let scale = picture.map { $0.width / max(1, size.width) } ?? min(1, Double(maxLongSide) / max(size.width, size.height))
-        let pw = picture.map { Int($0.width) } ?? Int((size.width * scale).rounded())
-        let ph = picture.map { Int($0.height) } ?? Int((size.height * scale).rounded())
+        // Every type spelled out: Swift 6.2 reads the mixed CGFloat and Double of `map` and `??`
+        // as an optional Double.
+        let scale: Double = picture.map { Double($0.width) / max(1, Double(size.width)) }
+            ?? min(1, Double(maxLongSide) / Double(max(size.width, size.height)))
+        let pw: Int = picture.map { Int($0.width) } ?? Int((Double(size.width) * scale).rounded())
+        let ph: Int = picture.map { Int($0.height) } ?? Int((Double(size.height) * scale).rounded())
         guard let ctx = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: 0,
                                   space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
         else { throw RuntimeError("Could not draw the check picture") }
-        ctx.scaleBy(x: scale, y: scale)
+        ctx.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
         // Flip to top-left origin so rects match screen points.
         ctx.translateBy(x: 0, y: size.height)
         ctx.scaleBy(x: 1, y: -1)

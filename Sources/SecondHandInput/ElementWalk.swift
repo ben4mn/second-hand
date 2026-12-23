@@ -41,11 +41,19 @@ protocol ElementTree {
     func value(_ node: Node) -> String?
     /// The children to walk; for a table or an outline its visible rows.
     func children(_ node: Node, role: String?) -> [Node]
+    /// Whether two nodes are the same element. No call to the app.
+    func same(_ a: Node, _ b: Node) -> Bool
+}
+
+extension ElementTree where Node: Equatable {
+    func same(_ a: Node, _ b: Node) -> Bool { a == b }
 }
 
 /// The rules of the element list, as pure functions.
 enum ElementRules {
     static let secureTextField = "AXSecureTextField"
+    /// A search field's subrole (and, in a few apps, its role).
+    static let searchField = "AXSearchField"
     /// Smallest clickable size, in points, in each direction.
     static let minSize: CGFloat = 6
     /// Characters of a text field's value used as its label.
@@ -58,7 +66,9 @@ enum ElementRules {
         switch f.role {
         case "AXButton", "AXDisclosureTriangle": .button
         case "AXLink": .link
-        case "AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", secureTextField: .field
+        case searchField: .search
+        case "AXTextField", "AXComboBox": f.subrole == searchField ? .search : .field
+        case "AXTextArea", secureTextField: .field
         case "AXCheckBox": .checkbox
         case "AXRadioButton": parentRole == "AXTabGroup" || f.subrole == "AXTabButton" ? .tab : .radio
         case "AXPopUpButton": .popup
@@ -83,6 +93,34 @@ enum ElementRules {
 
     /// A web page's content (browsers, Electron apps, web views).
     static let webArea = "AXWebArea"
+
+    /// Containers of many like entries, whatever their size.
+    static let listRoles: Set<String> = ["AXList", "AXTable", "AXOutline", "AXGrid", "AXBrowser"]
+    /// A container with more children than this is a long list too (a conversation, a feed).
+    static let longListChildren = 50
+    /// Long lists inside long lists counted at most, for the walk's order.
+    static let maxListLevel = 3
+
+    /// A long list: what lies inside it is walked after the rest of the window and kept last
+    /// when the list is cut. A root (the window, a menu, a dialog) and a web area are never one
+    /// by their child count alone.
+    static func isLongList(role: String?, children: Int, depth: Int) -> Bool {
+        if let role, listRoles.contains(role) { return true }
+        guard depth > 0, role != webArea else { return false }
+        return children > longListChildren
+    }
+
+    /// A place to type: a field or a search field.
+    static func takesTyping(_ role: ElementRole) -> Bool { role == .field || role == .search }
+
+    /// Which elements a cut keeps first, lowest first: the element with keyboard focus, places
+    /// to type, controls outside long lists, then rows and everything inside a long list.
+    static func rank(_ role: ElementRole, focused: Bool, inLongList: Bool) -> Int {
+        if focused { return 0 }
+        if takesTyping(role) { return 1 }
+        if role == .row || inLongList { return 3 }
+        return 2
+    }
 
     /// Containers that cut off what lies outside them: content scrolled out of a scroll area
     /// or a web page's viewport is not visible.
@@ -122,15 +160,15 @@ enum ElementRules {
         s.count <= limit ? s : String(s.prefix(max(0, limit - 1))) + "…"
     }
 
-    /// The label: the title, else the description, else a short text value, else the help
-    /// text. A text field with none of those: its placeholder, else `(empty)` or the first 30
-    /// characters of its value. A password field's value is never read: with no name it is
-    /// `password field`. A row or a link with no label takes the text inside it. Nil: the
-    /// element is not listed.
+    /// The label: the title, else the description, else the placeholder, else a short text
+    /// value, else the help text. A text or search field with no title, description or
+    /// placeholder: its help text, else `(empty)` or the first 30 characters of its value. A
+    /// password field's value is never read: with no name it is `password field`. A row or a
+    /// link with no label takes the text inside it. Nil: the element is not listed.
     static func label(role: ElementRole, facts f: ElementNodeFacts, value: () -> String?, innerText: () -> String?) -> String? {
-        let name = clean(f.title) ?? clean(f.description)
-        if role == .field {
-            if let n = name ?? clean(f.help) ?? clean(f.placeholder) { return capped(n) }
+        let name = clean(f.title) ?? clean(f.description) ?? clean(f.placeholder)
+        if takesTyping(role) {
+            if let n = name ?? clean(f.help) { return capped(n) }
             if isSecure(f) { return "password field" }
             guard let v = clean(value()) else { return "(empty)" }
             return String(v.prefix(valueLabelLength))
@@ -170,8 +208,12 @@ enum ElementRules {
     }
 }
 
-/// A breadth-first walk from the roots that keeps the elements the list shows, within a time
-/// budget and a cap.
+/// A walk from the roots that keeps the elements the list shows, within a time budget and a
+/// cap. Breadth first, except that what lies inside a long list (`ElementRules.isLongList`)
+/// waits until the rest of the window is read, so the window's own controls (a top bar, a
+/// toolbar, a composer) are reached before hundreds of rows. When more elements are found
+/// than the cap, the cut keeps them by rank (`ElementRules.rank`), in document order inside
+/// a rank.
 struct ElementWalker<Tree: ElementTree> {
     struct Root {
         var node: Tree.Node
@@ -193,10 +235,18 @@ struct ElementWalker<Tree: ElementTree> {
 
     /// What a walk found, and whether it passed a web area on the way.
     struct Walk {
+        /// What the list keeps, breadth first: by depth, then in document order.
         var found: [Found]
+        /// More exist than are listed: some were dropped, or the walk stopped before it read
+        /// the whole window (the budget, the depth limit, or twice the cap found).
         var truncated: Bool
         /// A web area (`AXWebArea`) was read: the window shows web content.
         var sawWebArea: Bool
+        /// Elements the list could show (visible, with a label) that the cut left out: the
+        /// element cap, and visible rows over the row cap.
+        var dropped = 0
+        /// `found` and `dropped`: what the walk saw that the list could show.
+        var seen: Int { found.count + dropped }
         /// Of `found`, the elements inside a web area.
         var webElements: Int { found.filter(\.inWebArea).count }
     }
@@ -209,6 +259,12 @@ struct ElementWalker<Tree: ElementTree> {
     let maxElements: Int
     let maxRows: Int
     var maxDepth = 60
+    /// The element with keyboard focus, when known. It ranks first, is exempt from the row
+    /// cap, and is listed even when the walk does not reach it in time.
+    var focused: Tree.Node?
+
+    /// Elements found at most before the walk stops and cuts: twice the cap.
+    var poolLimit: Int { max(0, maxElements) * 2 }
 
     private struct Entry {
         var node: Tree.Node
@@ -218,6 +274,19 @@ struct ElementWalker<Tree: ElementTree> {
         var root: Int
         var inSheet: Bool
         var inWeb = false
+        /// The root's index, then the index of each child on the way: document order.
+        var path: [Int]
+        /// Long lists around it, at most `ElementRules.maxListLevel`.
+        var listLevel = 0
+    }
+
+    /// An element found, before the cut.
+    private struct Candidate {
+        var found: Found
+        var inSheet: Bool
+        var rank: Int
+        var depth: Int
+        var path: [Int]
     }
 
     /// What it found, by root, in walk order, and whether more exist (budget or cap ran out).
@@ -228,27 +297,42 @@ struct ElementWalker<Tree: ElementTree> {
         return (w.found, w.truncated)
     }
 
-    /// `walk`, and whether it passed a web area and what it found inside one.
+    /// `walk`, with what was dropped, whether it passed a web area and what it found inside one.
     func run(_ roots: [Root]) -> Walk {
-        var queue = roots.enumerated().map { Entry(node: $1.node, clip: $1.clip, parentRole: nil, depth: 0, root: $0, inSheet: false) }
-        var head = 0
-        var found: [(Found, inSheet: Bool)] = []
+        // One queue per list level; the lowest non-empty one is read first.
+        var queues: [[Entry]] = Array(repeating: [], count: ElementRules.maxListLevel + 1)
+        var heads = Array(repeating: 0, count: queues.count)
+        queues[0] = roots.enumerated().map { Entry(node: $1.node, clip: $1.clip, parentRole: nil, depth: 0, root: $0, inSheet: false, path: [$0]) }
+        var found: [Candidate] = []
         var rows = 0
-        var truncated = false
+        var rowsOverCap = 0
+        /// The walk stopped before it read everything it could reach.
+        var cutShort = false
         var sheetRoots = Set<Int>()
         var sawWebArea = false
+        var metFocus = false
+        let pool = poolLimit
         func inTime() -> Bool { now() < deadline }
+        func pending() -> Bool { queues.indices.contains { heads[$0] < queues[$0].count } }
+        func next() -> Entry? {
+            guard let q = queues.indices.first(where: { heads[$0] < queues[$0].count }) else { return nil }
+            let e = queues[q][heads[q]]
+            heads[q] += 1
+            return e
+        }
 
-        walking: while head < queue.count {
-            guard inTime() else { truncated = true; break }
-            let e = queue[head]
-            head += 1
+        let early = focusCandidate(roots)
+        walking: while pending() {
+            guard inTime() else { cutShort = true; break }
+            guard let e = next() else { break }
             guard let f = tree.facts(e.node), ElementRules.mayHoldVisible(f.frame, clip: e.clip) else { continue }
             let isSheet = f.role == "AXSheet"
             if isSheet { sheetRoots.insert(e.root) }
             if let role = ElementRules.role(f, parentRole: e.parentRole) {
+                let isFocus = focused.map { tree.same($0, e.node) } ?? false
+                if isFocus { metFocus = true }
                 guard let frame = f.frame, ElementRules.isVisible(frame, clip: e.clip, screens: screens) else { continue }
-                if role == .row, rows >= maxRows { truncated = true; continue }
+                if role == .row, rows >= maxRows, !isFocus { rowsOverCap += 1; continue }
                 var ranOut = false
                 let label = ElementRules.label(role: role, facts: f, value: {
                     guard inTime() else { ranOut = true; return nil }
@@ -256,34 +340,74 @@ struct ElementWalker<Tree: ElementTree> {
                 }, innerText: {
                     innerText(e.node, ranOut: &ranOut)
                 })
-                if ranOut { truncated = true; break walking }
+                if ranOut { cutShort = true; break walking }
                 guard let label else { continue }
                 if role == .row { rows += 1 }
-                found.append((Found(node: e.node, role: role, label: label, frame: frame, enabled: f.enabled ?? true, root: e.root,
-                                    inWebArea: e.inWeb),
-                              e.inSheet || isSheet))
-                if found.count >= maxElements {
-                    truncated = head < queue.count
+                let element = Found(node: e.node, role: role, label: label, frame: frame, enabled: f.enabled ?? true, root: e.root, inWebArea: e.inWeb)
+                found.append(Candidate(found: element, inSheet: e.inSheet || isSheet,
+                                       rank: ElementRules.rank(role, focused: isFocus, inLongList: e.listLevel > 0), depth: e.depth, path: e.path))
+                if found.count >= pool {
+                    if pending() { cutShort = true }
                     break
                 }
                 continue
             }
             let isWeb = f.role == ElementRules.webArea
             if isWeb { sawWebArea = true }
-            guard ElementRules.descends(f.role), e.depth < maxDepth else { continue }
-            guard inTime() else { truncated = true; break }
+            guard ElementRules.descends(f.role) else { continue }
+            // A container too deep to open: what is inside it is not read.
+            guard e.depth < maxDepth else { cutShort = true; continue }
+            guard inTime() else { cutShort = true; break }
             var clip = e.clip
             if let r = f.role, ElementRules.clipRoles.contains(r), let fr = f.frame, fr.width > 0, fr.height > 0 {
                 clip = clip.intersection(fr)
                 if clip.isNull { continue }
             }
-            for c in tree.children(e.node, role: f.role) {
-                queue.append(Entry(node: c, clip: clip, parentRole: f.role, depth: e.depth + 1, root: e.root, inSheet: e.inSheet || isSheet,
-                                   inWeb: e.inWeb || isWeb))
+            let kids = tree.children(e.node, role: f.role)
+            let long = ElementRules.isLongList(role: f.role, children: kids.count, depth: e.depth)
+            let level = min(e.listLevel + (long ? 1 : 0), ElementRules.maxListLevel)
+            for (i, c) in kids.enumerated() {
+                queues[level].append(Entry(node: c, clip: clip, parentRole: f.role, depth: e.depth + 1, root: e.root, inSheet: e.inSheet || isSheet,
+                                           inWeb: e.inWeb || isWeb, path: e.path + [i], listLevel: level))
             }
         }
-        let kept = found.filter { !sheetRoots.contains($0.0.root) || $0.inSheet }.map(\.0)
-        return Walk(found: kept, truncated: truncated, sawWebArea: sawWebArea)
+        // The focused element the walk did not get to (it stopped early): as read before it.
+        if let early, !metFocus, cutShort { found.append(early) }
+        let shown = found.filter { !sheetRoots.contains($0.found.root) || $0.inSheet }
+        let kept = Self.cut(shown, to: maxElements)
+        let dropped = shown.count - kept.count + rowsOverCap
+        return Walk(found: kept.map(\.found), truncated: cutShort || dropped > 0, sawWebArea: sawWebArea, dropped: dropped)
+    }
+
+    /// At most `cap` of `found`, by rank and then document order, listed breadth first (by
+    /// depth, then document order) as an uncut walk lists them.
+    private static func cut(_ found: [Candidate], to cap: Int) -> [Candidate] {
+        let ranked = found.sorted { a, b in
+            if a.rank != b.rank { return a.rank < b.rank }
+            return a.path.lexicographicallyPrecedes(b.path)
+        }
+        return ranked.prefix(max(0, cap)).sorted { a, b in
+            if a.depth != b.depth { return a.depth < b.depth }
+            return a.path.lexicographicallyPrecedes(b.path)
+        }
+    }
+
+    /// The focused element, read before the walk (a call or two), for when the walk does not
+    /// reach it: placed in the last root (the window) and visible in that root's frame.
+    private func focusCandidate(_ roots: [Root]) -> Candidate? {
+        guard let node = focused, let last = roots.indices.last, now() < deadline, let f = tree.facts(node),
+              let role = ElementRules.role(f, parentRole: nil), let frame = f.frame,
+              ElementRules.isVisible(frame, clip: roots[last].clip, screens: screens) else { return nil }
+        var ranOut = false
+        let label = ElementRules.label(role: role, facts: f, value: {
+            guard now() < deadline else { ranOut = true; return nil }
+            return ElementRules.isSecure(f) ? nil : tree.value(node)
+        }, innerText: {
+            innerText(node, ranOut: &ranOut)
+        })
+        guard !ranOut, let label else { return nil }
+        let element = Found(node: node, role: role, label: label, frame: frame, enabled: f.enabled ?? true, root: last)
+        return Candidate(found: element, inSheet: false, rank: 0, depth: maxDepth + 1, path: [last, Int.max])
     }
 
     /// The first text inside a row or a link (a cell's text, a link's words): up to two

@@ -21,6 +21,15 @@ import Testing
         #expect(gaps.element(ElementID(5))?.label == "e" && gaps.element(ElementID(1)) == nil)
     }
 
+    /// What the walk found counts the listed elements and the ones the cut left out.
+    @Test func aSnapshotCountsWhatWasSeenAndDropped() {
+        let full = ElementSnapshot(serial: 1, pid: 1, appName: "Notes", elements: [element(1, "a"), element(2, "b")])
+        #expect(full.dropped == 0 && full.seen == 2)
+        let cut = ElementSnapshot(serial: 2, pid: 1, appName: "Notes", elements: [element(1, "a")], truncated: true, dropped: 5)
+        #expect(cut.dropped == 5 && cut.seen == 6)
+        #expect(ElementRole.search.rawValue == "search")
+    }
+
     @Test func elementsClickAtTheirCenter() {
         let e = ScreenElement(id: ElementID(1), role: .field, label: "(empty)", frame: CGRect(x: 100, y: 40, width: 200, height: 24))
         #expect(e.center == CGPoint(x: 200, y: 52))

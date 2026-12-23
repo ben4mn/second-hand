@@ -89,6 +89,11 @@ public struct TurnElementNumbers: Hashable, Sendable {
     public var elementsCount: Int?
     /// The read stopped at its time budget or element cap. Nil: no snapshot came.
     public var elementsTruncated: Bool?
+    /// Elements the read found that the list could show, before the cut, and of them those
+    /// the cut left out (`ElementSnapshot.seen`, `.dropped`). Nil: no snapshot came. On the
+    /// timing-log line only.
+    public var elementsSeen: Int?
+    public var elementsDropped: Int?
     /// Clicks on listed elements (`click "Label"`, `click eN`) that found their element and ran.
     public var elementClicks: Int
     /// Of `elementClicks`, those whose element was picked by its label (`click "Label"`, or
@@ -98,10 +103,12 @@ public struct TurnElementNumbers: Hashable, Sendable {
     public var pointClicks: Int
 
     public init(elementsMs: Double? = nil, elementsCount: Int? = nil, elementsTruncated: Bool? = nil, elementClicks: Int = 0, labelClicks: Int = 0,
-                pointClicks: Int = 0) {
+                pointClicks: Int = 0, elementsSeen: Int? = nil, elementsDropped: Int? = nil) {
         self.elementsMs = elementsMs
         self.elementsCount = elementsCount
         self.elementsTruncated = elementsTruncated
+        self.elementsSeen = elementsSeen
+        self.elementsDropped = elementsDropped
         self.elementClicks = elementClicks
         self.labelClicks = labelClicks
         self.pointClicks = pointClicks

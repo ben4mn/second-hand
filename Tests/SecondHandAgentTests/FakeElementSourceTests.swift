@@ -16,6 +16,7 @@ import Testing
         #expect(await fake.snapshot() == snap)
         let capped = await fake.snapshot(budgetMs: 40, maxElements: 1)
         #expect(capped?.elements.map(\.label) == ["All Clear"] && capped?.truncated == true)
+        #expect(capped?.dropped == 1 && capped?.seen == 2, "the cap's cut is counted")
         #expect(fake.snapshotCalls.map(\.budgetMs) == [80, 40] && fake.snapshotCalls.map(\.maxElements) == [150, 1])
         fake.setSnapshot(nil)
         #expect(await fake.snapshot() == nil)

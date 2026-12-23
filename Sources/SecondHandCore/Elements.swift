@@ -26,8 +26,10 @@ public enum ElementRole: String, Hashable, Sendable, Codable, CaseIterable {
     /// Buttons and disclosure triangles.
     case button
     case link
-    /// Text fields and areas, search fields, combo boxes, password fields.
+    /// Text fields and areas, combo boxes, password fields.
     case field
+    /// A search field (a text field or combo box with the search subrole).
+    case search
     case checkbox
     case radio
     case tab
@@ -80,13 +82,17 @@ public struct ElementSnapshot: Hashable, Sendable {
     public var windowTitle: String?
     /// In reading order: top to bottom, then left to right. Ids are 1...count in this order.
     public var elements: [ScreenElement]
-    /// The time budget or the element cap ran out: more elements exist than are listed.
+    /// More elements exist than are listed: the cut left some out (`dropped`), or the walk
+    /// stopped before it read the whole window (the time budget, the depth limit).
     public var truncated: Bool
+    /// Elements the walk found that the list could show (visible, with a label), but the cut
+    /// left out: the element cap, or the row cap.
+    public var dropped: Int
     /// How long the read took, in milliseconds.
     public var elapsedMs: Double
 
     public init(serial: UInt64, pid: Int32, appName: String, windowTitle: String? = nil, elements: [ScreenElement],
-                truncated: Bool = false, elapsedMs: Double = 0) {
+                truncated: Bool = false, elapsedMs: Double = 0, dropped: Int = 0) {
         self.serial = serial
         self.pid = pid
         self.appName = appName
@@ -94,7 +100,11 @@ public struct ElementSnapshot: Hashable, Sendable {
         self.elements = elements
         self.truncated = truncated
         self.elapsedMs = elapsedMs
+        self.dropped = dropped
     }
+
+    /// Elements the walk found that the list could show: the listed ones and the dropped ones.
+    public var seen: Int { elements.count + dropped }
 
     /// The element listed under `id`, if any.
     public func element(_ id: ElementID) -> ScreenElement? {
@@ -134,8 +144,10 @@ public protocol ElementSource: Sendable {
     /// The elements of the frontmost app's focused window, plus any open menu, sheet,
     /// popover or dialog of that app. Returns within about `budgetMs` (plus one
     /// Accessibility call) with at most `maxElements`; when either runs out the snapshot
-    /// is `truncated`. Nil when there is no usable front window (or it is Second Hand's
-    /// own) or Accessibility is not granted.
+    /// is `truncated`. A cut keeps the focused element, places to type and the window's
+    /// controls before rows and the content of long lists (docs/hands.md, "When the list is
+    /// cut"). Nil when there is no usable front window (or it is Second Hand's own) or
+    /// Accessibility is not granted.
     func snapshot(budgetMs: Int, maxElements: Int) async -> ElementSnapshot?
 
     /// Where `id` of `snapshot` is now, in screen points: when it still exists, is

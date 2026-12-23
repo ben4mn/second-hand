@@ -63,6 +63,14 @@ private let halfMapper = CoordinateMapper(geometry: DisplayGeometry(displayID: 1
     #expect(lines[2] == "popup \"Medium\" 200,100")
 }
 
+@Test func aSearchFieldReadsAsASearchField() throws {
+    let s = snapshot([ScreenElement(id: ElementID(1), role: .search, label: "Search Acme", frame: around(800, 50, w: 400, h: 30)),
+                      ScreenElement(id: ElementID(2), role: .field, label: "Message #general", frame: around(600, 700, w: 700, h: 40))])
+    let lines = try #require(ElementListText.render(s, mapper: halfMapper)).split(separator: "\n")
+    #expect(lines[1] == "search \"Search Acme\" 400,25")
+    #expect(lines[2] == "field \"Message #general\" 300,350")
+}
+
 @Test func labelsStayOnOneQuotedLine() throws {
     let s = snapshot([ScreenElement(id: ElementID(1), role: .button, label: "Say \"Hi\"\nnow", frame: around(200, 200))], app: "My \"App\"")
     let text = try #require(ElementListText.render(s, mapper: halfMapper))

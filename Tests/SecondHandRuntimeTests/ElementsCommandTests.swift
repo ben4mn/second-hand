@@ -42,16 +42,17 @@ func theElementsCommandPrintsOneSnapshot() async {
     var snap = keys
     snap.elapsedMs = 12.34
     snap.truncated = true
+    snap.dropped = 3
     let fake = FakeElementSource(snapshot: snap)
     let log = Lines(), out = Lines()
     let r = CLIRunner(catalog: TestCatalog.catalog, environment: [:], store: MemorySecretStore(), log: { log.add($0) }, print: { out.add($0) })
     #expect(await r.elements(ElementsArguments(budgetMs: 200, maxElements: 40), source: fake) == 0)
-    #expect(out.all == ["app: Calculator", "elements: 2", "time: 12.3 ms", "truncated: yes"])
+    #expect(out.all == ["app: Calculator", "elements: 2", "time: 12.3 ms", "truncated: yes", "seen: 5", "dropped: 3"])
     #expect(fake.snapshotCalls.map(\.budgetMs) == [200] && fake.snapshotCalls.map(\.maxElements) == [40])
     let listed = Lines()
     let r2 = CLIRunner(catalog: TestCatalog.catalog, environment: [:], store: MemorySecretStore(), log: { log.add($0) }, print: { listed.add($0) })
     #expect(await r2.elements(ElementsArguments(list: true), source: fake) == 0)
-    #expect(listed.all.dropFirst(4) == ["", "Elements in Calculator (click by label, e.g. click \"All Clear\"):\nbutton \"All Clear\" 30,25\nbutton \"4\" 30,65\n"
+    #expect(listed.all.dropFirst(6) == ["", "Elements in Calculator (click by label, e.g. click \"All Clear\"):\nbutton \"All Clear\" 30,25\nbutton \"4\" 30,65\n"
                                         + ElementListText.moreLine], "the text the model gets")
     #expect(fake.locateCalls.isEmpty, "it only reads")
     #expect(log.all.isEmpty)

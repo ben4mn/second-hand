@@ -48,6 +48,7 @@ public final class FakeElementSource: ElementSource {
             s.snapshotCalls.append((budgetMs, maxElements))
             guard var snap = s.snapshot else { return nil }
             if snap.elements.count > maxElements {
+                snap.dropped += snap.elements.count - max(0, maxElements)
                 snap.elements = Array(snap.elements.prefix(max(0, maxElements)))
                 snap.truncated = true
             }

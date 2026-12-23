@@ -608,10 +608,12 @@ secondhand permissions
   and `--audit` cover the whole session. Without `--then`, `run` is one task, as before.
 - `--no-quick`: every request goes to the model, also one the loop would run itself
   (`AgentSettings.quickRequests` off), for measuring. By default a request that is only
-  opening an app, pressing a key or scrolling ("open Slack", "press command k", "scroll down
-  a page", up to four of them joined by "and" or "then") runs with no model call, through the
-  same safety review, focus checks, receipts and audit as a model's commands; the trace shows
-  its step as `turn 1 (quick request, no model call)` (docs/agent-loop.md, "Quick requests").
+  opening an app, pressing a key or a named shortcut, scrolling, clicking an element by its
+  label or typing ("open Slack", "press command k", "copy", "scroll down a page", "click
+  send", "type hello", up to four of them joined by "and" or "then") runs with no model call,
+  through the same safety review, focus checks, receipts and audit as a model's commands; the
+  trace shows its step as `turn 1 (quick request, no model call)` (docs/agent-loop.md, "Quick
+  requests").
 - `--no-elements`: the actor's turns carry no element list and `click "Label"` and
   `click eN` are not run (`AgentSettings.elementList` off). By default every turn has one (docs/agent-loop.md, "The
   element list in a turn").

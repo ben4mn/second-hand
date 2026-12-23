@@ -377,7 +377,11 @@ holds "send", so it approves the Return.
 
 A quick request (the loop runs it with no model call; docs/agent-loop.md, "Quick requests")
 is reviewed with its own words like any request: a quick "press return" in a chat composer
-asks. Only the request that runs counts: the record of finished requests that the roles and
+asks. A quick click is the model's `click "Label"` and a quick `type` is the model's `type`, so
+"click send" on a Send button is approved by "send" as it would be for the model's click, and
+"click the send button" asks, because "send" after "the" is a noun; with `requestCanApprove`
+off both ask. "type hello and press return" in a composer asks before the Return, as any Return
+there does. Only the request that runs counts: the record of finished requests that the roles and
 the actor are given (`Earlier request (finished): ...`, a quick request's finished note) is
 never read as request words.
 

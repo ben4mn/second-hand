@@ -175,10 +175,11 @@ public enum CLIParser {
     Each turn sends the model the element list of the front window, so it can click a
     listed element by its label (click "Save"); --no-elements sends none.
 
-    A request that is only opening an app, pressing a key or scrolling ("open Slack",
-    "press command k", "scroll down", or up to four of them joined by "and" or "then") runs
-    with no model call: the trace shows its step as "turn N (quick request, no model call)".
-    Anything else goes to the model. --no-quick sends every request to the model.
+    A request that is only opening an app, pressing a key or a named shortcut, scrolling,
+    clicking an element by its label or typing ("open Slack", "press command k", "copy",
+    "scroll down", "click send", "type hello", or up to four of them joined by "and" or
+    "then") runs with no model call: the trace shows its step as "turn N (quick request, no
+    model call)". Anything else goes to the model. --no-quick sends every request to the model.
 
     A line of the reply that looks like a command but does not parse stops the rest of
     that turn; the trace shows it as a "<" line with its kind and message.

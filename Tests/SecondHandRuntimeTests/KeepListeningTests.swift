@@ -167,6 +167,30 @@ private func runningHUD(_ task: String = "open notes") -> HUDState {
     #expect(runningHUD().nextRequestLook(listening: true, endsIn: nil, hotkey: .default, hotkeyAvailable: true) == nil, "only while it waits")
 }
 
+@Test func thePillBetweenRequestsLeavesOutTheUncheckedNote() {
+    // The headline says "Done, not checked" already; the pill shows after every request.
+    var h = runningHUD()
+    h.apply(.requestFinished(summary: "Opened Notes.", verified: nil), now: t0)
+    h.apply(.waitingForNextRequest)
+    #expect(h.resultNote == nil, "with the microphone on or off: the line is not on the pill")
+    #expect(h.result?.headline == "Done, not checked" && h.result?.detail == "Opened Notes.", "the headline and the summary stay")
+    #expect(h.result?.note == RunResult.uncheckedNote, "the result keeps it, for Copy")
+
+    // A session that has ended shows its result as today, the note included.
+    var plain = runningHUD()
+    plain.apply(.finished(.done(summary: "Opened Notes.", verified: nil)), now: t0)
+    #expect(plain.resultNote == RunResult.uncheckedNote, "the setting off: a finished task")
+    var closing = runningHUD()
+    closing.apply(.requestFinished(summary: "Opened Notes.", verified: nil), now: t0)
+    closing.apply(.finished(.done(summary: "Opened Notes.", verified: nil)), now: t0)
+    #expect(closing.resultNote == RunResult.uncheckedNote, "the last request's result, with no wait after it")
+    var failed = h
+    failed.apply(.requestStarted(number: 2, text: "send it", source: .userInterface), now: t0)
+    failed.apply(.finished(.failed("No window to send from.")), now: t0)
+    #expect(failed.result?.headline == "Failed")
+    #expect(failed.resultNote == failed.result?.note, "a failure reads as today")
+}
+
 // MARK: - The clock
 
 @Test func theClockCountsTheListeningLimitWithTheMicrophoneOnAndTheResultTimeWithItOff() {

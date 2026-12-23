@@ -896,13 +896,13 @@ private enum Fixtures {
         next.apply(.requestStarted(number: 2, text: "Now sort the folder by name and open the newest photo in Preview", source: .voice), now: start)
         next.apply(.state(.thinking), now: start)
         return [
-            WaitingHUD(name: "hud-listening-after-result", state: "Session open after a task: Listening, the result (not checked) under it, say what's next",
+            WaitingHUD(name: "hud-listening-after-result", state: "Session open after a task: Listening, the result (not checked, no note line) under it, say what's next",
                        hud: waiting(on), voice: voice(on)),
             WaitingHUD(name: "hud-listening-caption", state: "Session open after a task: Listening, the person speaks, the live caption under the result",
                        hud: waiting(speaking), voice: voice(speaking)),
             WaitingHUD(name: "hud-listening-ends-in", state: "Session open after a task: the last 10 seconds counted out (Ends in 8 s)",
                        hud: waiting(on, verified: true), voice: voice(on), endsIn: 8),
-            WaitingHUD(name: "hud-waiting-microphone-off", state: "Session open after a task, microphone off: the result, the command bar goes on, a Listen button",
+            WaitingHUD(name: "hud-waiting-microphone-off", state: "Session open after a task, microphone off: the result (no note line), the command bar goes on, a Listen button",
                        hud: waiting([]), voice: voice([])),
             WaitingHUD(name: "hud-next-request", state: "The next request started by voice: the running look with its own text and clock",
                        hud: next, voice: voice(on)),

@@ -1071,6 +1071,14 @@ public struct HUDState: Hashable, Sendable {
                                endsSoon: false)
     }
 
+    /// The result's note as the pill shows it ("The agent says it finished. The check of the
+    /// result did not run."): none while the session waits for the next request, with the
+    /// microphone on or off, since the headline ("Done, not checked") says it and the pill
+    /// shows after every request. A session that has ended shows it as before.
+    public var resultNote: String? {
+        waitsForNextRequest ? nil : result?.note
+    }
+
     public var isActive: Bool {
         switch mode {
         case .preparing, .running, .waiting, .paused: true

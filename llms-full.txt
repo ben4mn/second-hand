@@ -3672,8 +3672,12 @@ the session waits for the next request. The microphone stays as it was.
 
 | Microphone | Headline | Under it | Buttons |
 |---|---|---|---|
-| on | Listening, with the orb | the result's headline ("Done, not checked"), the note and the summary, then "Say what's next, or say stop." | Stop listening, Close |
-| off | the result's headline | the task, the note and the summary, then "Press ⌥Space to type what's next." (the shortcut in Settings; "Choose New Task in the menu bar to type what's next." when it did not register) | Listen, Close |
+| on | Listening, with the orb | the result's headline ("Done, not checked") and the summary, then "Say what's next, or say stop." | Stop listening, Close |
+| off | the result's headline | the task and the summary, then "Press ⌥Space to type what's next." (the shortcut in Settings; "Choose New Task in the menu bar to type what's next." when it did not register) | Listen, Close |
+
+The pill shows after every request, so it leaves out the line "The agent says it finished.
+The check of the result did not run." while it waits: the headline says it. A session that
+has ended shows its result as above, that line included.
 
 While you speak, the live caption shows under the result. The next request, typed or
 spoken, takes the pill back to its running look with that request as the task and its own

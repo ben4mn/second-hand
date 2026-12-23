@@ -30,8 +30,8 @@ struct HUDView: View {
             if hud.isActive, voice.isListening, !voice.caption.isEmpty {
                 captionRow
             }
-            if let note = hud.result?.note {
-                Text(note) // how far to trust the result, before the summary
+            if let note = hud.resultNote {
+                Text(note) // how far to trust the result, before the summary; not between requests
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

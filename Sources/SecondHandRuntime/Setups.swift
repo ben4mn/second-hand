@@ -56,6 +56,17 @@ public enum SetupResolver {
         throw RuntimeError("Unknown setup \"\(value)\". Use a preset (\(ids)) or a path to a setup .json file.")
     }
 
+    /// The server address the `--setup` value carries: a catalog preset's `baseURL`, or
+    /// that of a preset in a setup file. Nil for a bare `ModelSetup` or none set.
+    public static func serverAddress(for value: String, catalog: ModelCatalog, fileManager: FileManager = .default) -> String? {
+        let key = slug(value)
+        if let p = catalog.presets.first(where: { slug($0.id) == key || slug($0.name) == key }) { return p.baseURL }
+        let path = (value as NSString).expandingTildeInPath
+        guard let data = fileManager.contents(atPath: path) else { return nil }
+        if (try? JSONDecoder().decode(ModelSetup.self, from: data)) != nil { return nil }
+        return (try? JSONDecoder().decode(CatalogPreset.self, from: data))?.baseURL
+    }
+
     /// A setup file is a `ModelSetup` (`{"actor": {...}, "watcher": {...}}`) or a
     /// preset (`{"id": ..., "setup": {...}}`).
     public static func decode(_ data: Data) throws -> ModelSetup {
@@ -99,10 +110,24 @@ extension ProviderKind {
 /// Reads keys from environment variables (`ANTHROPIC_API_KEY`, ...).
 public struct EnvironmentKeyResolver: APIKeyResolver {
     public let environment: [String: String]
-    public init(environment: [String: String] = ProcessInfo.processInfo.environment) { self.environment = environment }
+    /// The one server `SH_OPENAI_COMPAT_API_KEY` belongs to: the server the same person
+    /// named with `--base-url` or `SH_OPENAI_COMPAT_BASE_URL`, else the default address.
+    /// Nil: that key is never given.
+    public let compatibleServer: ServerBinding?
+
+    public init(environment: [String: String] = ProcessInfo.processInfo.environment, compatibleServer: ServerBinding? = nil) {
+        self.environment = environment
+        self.compatibleServer = compatibleServer
+    }
 
     public func apiKey(for reference: APIKeyReference) throws -> String? {
-        guard let kind = ProviderKind.allCases.first(where: { $0.keychainAccount == reference.keychainAccount }),
+        // The OpenAI-compatible key is asked for under its server's account
+        // (`ServerBoundKeys`): only the server the key was named for gets it.
+        if ProviderKind.owning(account: reference.keychainAccount) == .openAICompatible,
+           reference != compatibleServer?.keyReference {
+            return nil
+        }
+        guard let kind = ProviderKind.owning(account: reference.keychainAccount),
               let v = environment[kind.environmentVariable]?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty
         else { return nil }
         return v
@@ -122,21 +147,12 @@ public struct ChainedKeyResolver: APIKeyResolver {
         return nil
     }
 
-    /// Environment first, then the Keychain (the CLI's order).
-    public static func environmentThenKeychain(environment: [String: String] = ProcessInfo.processInfo.environment) -> ChainedKeyResolver {
-        ChainedKeyResolver([EnvironmentKeyResolver(environment: environment), KeychainKeyResolver()])
-    }
 }
 
 extension OpenAICompatibleOptions {
-    /// Options for a user-given base URL. Local servers (localhost, 127.0.0.1, `.local`)
-    /// need no key.
+    /// Options for a user-given base URL. Only a server elsewhere needs a key: one on this
+    /// Mac or on the local network may go without (`ServerKind`).
     public static func custom(_ url: URL) -> OpenAICompatibleOptions {
-        OpenAICompatibleOptions(baseURL: url, requiresKey: !isLocal(url))
-    }
-
-    public static func isLocal(_ url: URL) -> Bool {
-        guard let host = url.host()?.lowercased() else { return false }
-        return host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]" || host.hasSuffix(".local")
+        OpenAICompatibleOptions(baseURL: url, requiresKey: ServerKind.of(url) == .elsewhere)
     }
 }

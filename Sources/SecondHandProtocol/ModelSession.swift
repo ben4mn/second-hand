@@ -22,16 +22,25 @@ public struct ProviderCapabilities: Hashable, Sendable {
     public var preferredCoordinates: CoordinateSpace
     /// Largest image side worth sending; frames are downscaled to fit.
     public var maxImageLongSide: Int
+    /// Most pixels a picture may have; nil: no limit known. A server that shrinks a larger
+    /// picture would make the model's coordinates refer to a picture the loop never sent.
+    public var maxImagePixels: Int?
     /// Provider supports prompt caching (keep the system prompt byte-stable).
     public var supportsPromptCaching: Bool
     /// Set when the model answers in pixels of a picture its server resized
     /// (`ModelCoordinateSpace.resizedPixels`). The agent maps pointer coordinates
     /// against `modelPictureSize(for:)` instead of the size it sent.
     public var modelImageResize: ImageResizeRule?
+    /// The model runs on this machine or the local network (loopback, private and
+    /// link-local addresses, `.local` names; e.g. Ollama): a cold model load can take long
+    /// before the first byte.
+    public var isLocal: Bool
 
     public init(liveVideo: LiveVideo? = nil, liveAudioIn: Bool = false, audioOut: Bool = false,
                 preferredCoordinates: CoordinateSpace = .pixels, maxImageLongSide: Int = 1568,
-                supportsPromptCaching: Bool = false, modelImageResize: ImageResizeRule? = nil) {
+                supportsPromptCaching: Bool = false, modelImageResize: ImageResizeRule? = nil, isLocal: Bool = false,
+                maxImagePixels: Int? = nil) {
+        self.maxImagePixels = maxImagePixels
         self.liveVideo = liveVideo
         self.liveAudioIn = liveAudioIn
         self.audioOut = audioOut
@@ -39,6 +48,14 @@ public struct ProviderCapabilities: Hashable, Sendable {
         self.maxImageLongSide = maxImageLongSide
         self.supportsPromptCaching = supportsPromptCaching
         self.modelImageResize = modelImageResize
+        self.isLocal = isLocal
+    }
+
+    /// The long side to send a picture of `aspect` (long side over short side) at:
+    /// `maxImageLongSide`, and small enough to stay within `maxImagePixels`.
+    public func pictureLongSide(aspect: Double) -> Int {
+        guard let px = maxImagePixels, px > 0, aspect >= 1 else { return maxImageLongSide }
+        return max(2, min(maxImageLongSide, Int((Double(px) * aspect).squareRoot().rounded(.down))))
     }
 
     /// The picture size the model's coordinates refer to, for a picture sent at `sent`.
@@ -92,6 +109,29 @@ public struct SentFrame: Hashable, Sendable {
     }
 }
 
+extension Receipt {
+    /// The reason of a command that was held back starts with this (`isHeldBack`).
+    public static let notRunPrefix = "not run: "
+
+    /// A command that was held back (a `failed` reason that starts with "not run"): it did
+    /// not run, or not in full, because of where the turn was, not because it failed.
+    public var isHeldBack: Bool {
+        if case .failed(let r) = outcome { r.hasPrefix("not run") } else { false }
+    }
+
+    /// The outcome in words: `ok`, `stale`, `failed: reason`, and for a held-back command
+    /// `not run: ...` (no "failed"). The model's receipt and the audit log both use it.
+    public var outcomeText: String {
+        if isHeldBack, case .failed(let r) = outcome { return r }
+        return outcome.summary
+    }
+
+    /// The model-facing one-liner: `#4 ok`, `#5 stale`, `#6 failed: reason`, and for a
+    /// held-back command `#7 not run: ...` (no "failed"). A `note` follows the outcome:
+    /// `#4 ok: clicked "6" (e13, not e16)`.
+    public var modelText: String { "#\(seq) \(outcomeText)" + (note.map { ": \($0)" } ?? "") }
+}
+
 /// Out-of-band facts the agent tells the model at the start of a turn.
 public enum TurnNote: Hashable, Sendable {
     /// The user took over the mouse or keyboard; remaining commands were dropped.
@@ -102,6 +142,9 @@ public enum TurnNote: Hashable, Sendable {
     case confirmation(approved: Bool)
     /// Lines the parser could not use (so the model can correct itself).
     case parseIssues([ParseIssue])
+    /// In a session that stays open after `done`: the earlier request is finished and the
+    /// turn's user text is the user's next request.
+    case nextRequest
     /// Anything else, as plain text.
     case text(String)
 }
@@ -115,12 +158,22 @@ public struct TurnInput: Hashable, Sendable {
     /// Receipts for commands executed since the previous turn.
     public var receipts: [Receipt]
     public var notes: [TurnNote]
+    /// Where typing and key presses go now, as one plain phrase read at the turn's frame,
+    /// for example `Claude, text area "Prompt"`. Nil: not known.
+    public var focus: String?
+    /// The element list for the current (last) picture, as `ElementListText` renders it.
+    /// Sent right after that picture; an earlier turn shows `(Elements list no longer
+    /// shown.)` in its place, because its ids no longer apply. Nil or empty: none.
+    public var elements: String?
 
-    public init(userText: String? = nil, frames: [SentFrame] = [], receipts: [Receipt] = [], notes: [TurnNote] = []) {
+    public init(userText: String? = nil, frames: [SentFrame] = [], receipts: [Receipt] = [], notes: [TurnNote] = [],
+                focus: String? = nil, elements: String? = nil) {
         self.userText = userText
         self.frames = frames
         self.receipts = receipts
         self.notes = notes
+        self.focus = focus
+        self.elements = elements
     }
 }
 
@@ -150,11 +203,16 @@ public struct TokenUsage: Hashable, Sendable {
     public var cachedInputTokens: Int
     /// Input tokens written to the prompt cache (0 when the provider does not say).
     public var cacheWriteInputTokens: Int
-    public init(inputTokens: Int = 0, outputTokens: Int = 0, cachedInputTokens: Int = 0, cacheWriteInputTokens: Int = 0) {
+    /// Copies of the request sent for this turn: 1, or 2 to 3 when the first was slow to
+    /// answer and identical copies went out (hedged requests; the token counts are the
+    /// winner's). A resend after an error answer is not counted.
+    public var requestsSent: Int
+    public init(inputTokens: Int = 0, outputTokens: Int = 0, cachedInputTokens: Int = 0, cacheWriteInputTokens: Int = 0, requestsSent: Int = 1) {
         self.inputTokens = inputTokens
         self.outputTokens = outputTokens
         self.cachedInputTokens = cachedInputTokens
         self.cacheWriteInputTokens = cacheWriteInputTokens
+        self.requestsSent = requestsSent
     }
 }
 
@@ -172,11 +230,14 @@ public struct ModelError: Error, Hashable, Sendable {
     public var message: String
     /// True if retrying the same request may succeed.
     public var retryable: Bool
+    /// The server's `retry-after`, in seconds, when it gave one.
+    public var retryAfter: Double?
 
-    public init(kind: Kind, message: String, retryable: Bool = false) {
+    public init(kind: Kind, message: String, retryable: Bool = false, retryAfter: Double? = nil) {
         self.kind = kind
         self.message = message
         self.retryable = retryable
+        self.retryAfter = retryAfter
     }
 }
 
@@ -192,6 +253,10 @@ public enum ModelEvent: Hashable, Sendable {
     /// The turn ended. Always sent once per `send`, also after `interrupt()` or an error.
     case turnFinished(TokenUsage, StopReason)
     case error(ModelError)
+    /// The request failed before its stream opened (`error`, e.g. HTTP 429) and is sent
+    /// again after `afterSeconds`. No output; the turn is still open. The agent does not
+    /// count the backoff as waiting for a reply.
+    case retrying(ModelError, afterSeconds: Double)
 }
 
 /// Brain: one conversation with one model, implemented by every provider.
@@ -216,6 +281,28 @@ public protocol ModelSession: AnyObject, Sendable {
 
     /// Ends the session and finishes `events`.
     func close() async
+}
+
+/// A session that can take back its newest turn, so the agent may send a request before the
+/// user has finished speaking and withdraw it when the words change (docs/agent-loop.md,
+/// "Starting while the user talks"). Every HTTP session conforms; a session that does not gets
+/// no early request.
+public protocol TurnRetracting: ModelSession {
+    /// Takes back the turn of the newest `send`. If that turn is still open it ends as fast as
+    /// possible, as `interrupt()` does (`.turnFinished(_, .interrupted)` still comes once), and
+    /// every copy of its request is cancelled, so nothing of it arrives later. Open or finished,
+    /// the turn is forgotten: the next request carries the history exactly as it was before that
+    /// `send`. Nothing happens when no turn was sent since the last retraction (or ever), so a
+    /// second call does nothing. Tokens the provider already reported stay counted.
+    func retractTurn() async
+
+    /// False for a wrapper around a session that cannot take a turn back: its `retractTurn`
+    /// does nothing, so nothing may be sent early on it. True unless a session says otherwise.
+    var canRetract: Bool { get }
+}
+
+extension TurnRetracting {
+    public var canRetract: Bool { true }
 }
 
 /// A session that also takes continuous input (realtime providers, Phase 5).

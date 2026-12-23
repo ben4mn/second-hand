@@ -41,6 +41,37 @@ import Testing
     #expect(try CLIParser.parse(["run", "--setup", "x", "--", "--weird task"]) == .run(RunArguments(task: "--weird task", setup: "x")))
 }
 
+@Test func planFirstReachesTheLoop() throws {
+    guard case .run(let r) = try CLIParser.parse(["run", "x", "--setup", "s", "--plan-first"]) else { Issue.record("expected run"); return }
+    #expect(r.planFirst)
+    #expect(CLIRunner.agentSettings(r).planFirst)
+    #expect(!CLIRunner.agentSettings(RunArguments(task: "x", setup: "s")).planFirst, "the actor starts at once by default")
+    #expect(CLIParser.usage.contains("--plan-first"))
+}
+
+@Test func verifyDoneMapsOntoTheTwoSettings() throws {
+    func settings(_ v: String?) throws -> AgentSettings {
+        var args = ["run", "x", "--setup", "s"]
+        if let v { args += ["--verify-done", v] }
+        guard case .run(let r) = try CLIParser.parse(args) else { throw CLIUsageError("expected run") }
+        return CLIRunner.agentSettings(r)
+    }
+    let byDefault = try settings(nil)
+    #expect(!byDefault.verifyDone && !byDefault.verifyDoneOnlyWhenUnseen && !byDefault.doneUnseen,
+            "the loop's default: no watcher call, and a done waits for the picture after input")
+    let always = try settings("always")
+    #expect(always.verifyDone && !always.verifyDoneOnlyWhenUnseen)
+    let unseen = try settings("unseen")
+    #expect(unseen.verifyDone && unseen.verifyDoneOnlyWhenUnseen)
+    #expect(try !settings("never").verifyDone)
+    #expect(throws: CLIUsageError.self) { try CLIParser.parse(["run", "x", "--setup", "s", "--verify-done", "sometimes"]) }
+    #expect(CLIParser.usage.contains("--verify-done always|unseen|never"))
+    let flat = CLIParser.usage.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    #expect(flat.contains("By default no watcher checks done (--verify-done never), and a done written in the same reply as input waits for the next picture"),
+            "the help names the default, never")
+    #expect(!CLIParser.usage.contains("The watcher checks every done"), "not the old default")
+}
+
 @Test func autoDenyConfirmsOverridesATerminal() throws {
     guard case .run(let r) = try CLIParser.parse(["run", "x", "--setup", "s", "--auto-deny-confirms"]) else { Issue.record("expected run"); return }
     #expect(r.onConfirm == .deny)
@@ -104,26 +135,39 @@ final class Lines: @unchecked Sendable {
 }
 
 private func runner(_ log: Lines, _ out: Lines, env: [String: String] = [:]) -> CLIRunner {
-    CLIRunner(catalog: TestCatalog.catalog, environment: env, log: { log.add($0) }, print: { out.add($0) })
+    CLIRunner(catalog: TestCatalog.catalog, environment: env, store: MemorySecretStore(), log: { log.add($0) }, print: { out.add($0) })
 }
 
 @Test(.timeLimit(.minutes(3)))
 func cliRunDoneExitsZeroAndWritesLatency() async throws {
     let dir = FileManager.default.temporaryDirectory.appending(path: "sh-cli-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: dir) }
-    let env = FakeEnvironment(turns: [[.action("click 3,3\n"), .action("done \"typed hello\"\n")]])
+    // The `done` after the click waits for the next picture; the second turn says it again.
+    let env = FakeEnvironment(turns: [[.action("click 3,3\n"), .action("done \"typed hello\"\n")], [.action("done \"typed hello\"\n")]])
     var args = RunArguments(task: "type hello", setup: "fast")
     args.latencyJSON = dir.appending(path: "lat.json").path
     let log = Lines(), out = Lines()
     let code = await runner(log, out).run(args, environment: env)
     #expect(code == 0)
-    #expect(out.all == ["Done: typed hello (not verified)"], "the fake watcher gives no verdict")
+    #expect(out.all == ["Done: typed hello (not verified)"], "by default done is taken at once, with no watcher call")
     #expect(log.all.contains("  > click 3,3"))
     let json = try JSONSerialization.jsonObject(with: Data(contentsOf: dir.appending(path: "lat.json"))) as? [String: Any]
     let meta = json?["metadata"] as? [String: String]
     #expect(meta?["setup"] == "fast")
     #expect(meta?["exitCode"] == "0")
     #expect(meta?["mode"] == "streaming")
+    // The whole task, not only the turn.
+    let task = try #require(json?["task"] as? [String: Double])
+    for key in ["startupMs", "firstActionMs", "teardownMs", "totalMs"] { #expect(task[key] != nil, "missing \(key)") }
+    #expect(task["planMs"] == nil, "no planner, no plan stage")
+    let total = try #require(task["totalMs"]), first = try #require(task["firstActionMs"]), startup = try #require(task["startupMs"])
+    #expect(startup <= first && first <= total)
+    let summary = try #require(json?["summary"] as? [String: Any])
+    #expect(summary["frameToFirstCommand"] != nil && summary["taskTotal"] != nil, "old fields stay, new stages are added")
+    let samples = try #require(json?["samples"] as? [[String: Any]])
+    let turns = samples.filter { $0["stage"] as? String == "turnTotal" }
+    #expect(!turns.isEmpty && turns.allSatisfy { $0["requestsSent"] as? Int == 1 }, "each turn's record: copies of its request sent")
+    #expect(samples.filter { $0["stage"] as? String != "turnTotal" }.allSatisfy { $0["requestsSent"] == nil })
 }
 
 @Test(.timeLimit(.minutes(3)))
@@ -170,7 +214,11 @@ func cliAsksAtATerminalAndRecordsPromptsAndUsage() async throws {
     let asked = Lines()
     var r = runner(Lines(), Lines())
     r.interactive = true
-    r.readAnswer = { q in asked.add(q); return "y" }
+    r.readAnswer = { q in
+        asked.add(q)
+        try? await Task.sleep(for: .milliseconds(600)) // a person reads the prompt first
+        return "y"
+    }
     var args = RunArguments(task: "x", setup: "fast")
     args.latencyJSON = dir.appending(path: "lat.json").path
     #expect(await r.run(args, environment: env) == 0)
@@ -181,8 +229,9 @@ func cliAsksAtATerminalAndRecordsPromptsAndUsage() async throws {
     #expect(prompts?.first?["kind"] == "confirm" && prompts?.first?["answer"] == "approved")
     #expect(json?["turns"] as? Int == 2)
     let usage = json?["usage"] as? [String: [String: Any]]
-    // Two turns plus the done check, which falls back to the actor's session (no watcher here).
-    #expect(usage?["actor"]?["calls"] as? Int == 3, "every call on the actor's session is metered")
+    // Two turns; by default no done check goes to the watcher.
+    #expect(usage?["actor"]?["calls"] as? Int == 2, "every call on the actor's session is metered")
+    #expect((usage?["watcher"]?["calls"] as? Int ?? 0) == 0)
     #expect(usage?["safety"]?["calls"] as? Int == 1, "role calls are metered too")
     #expect((json?["summary"] as? [String: Any])?["frameToFirstCommand"] != nil)
 }
@@ -278,6 +327,11 @@ func cliClassicAndMaxTurnsReachTheLoop() {
     #expect(s[.actor]?.config.systemPrompt.isEmpty == false)
     let withPlanner = try LiveEnvironment.roleSessions(for: ModelSetup(actor: TestCatalog.fast, planner: TestCatalog.slow), factory: cfg.sessionFactory)
     #expect(withPlanner[.planner]?.config.modelID == "slow")
+    // A live task's sessions share one HTTP client per provider host.
+    let factory = cfg.sessionFactory
+    _ = try LiveEnvironment.roleSessions(for: ModelSetup(actor: TestCatalog.fast, planner: TestCatalog.slow), factory: factory)
+    #expect(factory.connections?.hosts == ["https://api.anthropic.com:443"])
+    #expect(cfg.sessionFactory.connections !== factory.connections, "each task gets its own")
 }
 
 @Test func jsonLinesAuditWritesPrivateFile() async throws {
@@ -327,4 +381,27 @@ func meteredSessionCountsUsageAndPassesEventsThrough() async throws {
     #expect(t.calls == 2 && t.inputTokens == 200 && t.outputTokens == 14 && t.cachedInputTokens == 100 && t.cacheWriteInputTokens == 6)
     await s.close()
     #expect(await it.next() == nil, "the wrapper's stream ends with the inner one")
+}
+
+
+/// Review 5, item 4: an answer typed ahead (before the prompt could be read) is asked again.
+@Test(.timeLimit(.minutes(3)))
+func cliAsksAgainWhenTheAnswerWasTypedAhead() async throws {
+    let safety = ScriptedModelSession(turns: [[.action("CONFIRM\nsend")]])
+    let env = FakeEnvironment(turns: [[.action("click 5,5\n")], [.action("done \"sent\"\n")]],
+                              policy: ConfirmClicksPolicy(), roles: [.safety: safety])
+    let asked = Lines()
+    var r = runner(Lines(), Lines())
+    r.interactive = true
+    r.readAnswer = { q in asked.add(q); return "y" } // at once: typed ahead
+    #expect(await r.run(RunArguments(task: "x", setup: "fast"), environment: env) == 0)
+    #expect(asked.all.count == 2, "asked again after the answer that came too soon")
+    #expect(await env.recording?.records.count == 1)
+}
+
+/// T4: a log shows a reply without a command, and an empty reply sent again, under `turn N`.
+@Test func theCLIPrintsRepliesWithoutACommand() {
+    #expect(CLIRunner.line(for: .noCommand(.empty(retry: 1, of: 2))) == "  The reply was empty; sending the same turn again (1 of 2).")
+    #expect(CLIRunner.line(for: .noCommand(.empty(retry: nil, of: 2))) == "  The reply was empty, so nothing ran.")
+    #expect(CLIRunner.line(for: .noCommand(.noCommand)) == "  The reply had no command, so nothing ran.")
 }

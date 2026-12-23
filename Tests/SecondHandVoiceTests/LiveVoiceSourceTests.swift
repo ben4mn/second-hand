@@ -19,6 +19,13 @@ final class FakeBackend: ListeningBackend, @unchecked Sendable {
         var rawAudio = false
         var results: AsyncThrowingStream<TranscriptResult, any Error>.Continuation?
         var sink: AudioSink?
+        var finalizes = 0
+        /// What the recognizer says when it is asked to finalize.
+        var finalText: TranscriptResult?
+        /// A finalize waits here until `releaseFinalize()` (nil: it answers at once).
+        var holdFinalize = false
+        var heldFinalize: CheckedContinuation<Void, Never>?
+        var finalizeStarted = false
     }
     private let state = Mutex(State())
 
@@ -45,6 +52,15 @@ final class FakeBackend: ListeningBackend, @unchecked Sendable {
     func hear(_ text: String, final: Bool = false, _ start: Double = 0, _ end: Double = 1) {
         _ = state.withLock { $0.results }?.yield(TranscriptResult(text: text, isFinal: final, start: start, end: end))
     }
+
+    /// The voice-activity detector's view of the audio.
+    func audio(_ through: Double, speechEnd: Double?) {
+        state.withLock { $0.sink }?.activity(VoiceActivity(through: through, speechEnd: speechEnd))
+    }
+
+    /// The recognizer's final result when it is asked to finalize.
+    func onFinalize(_ r: TranscriptResult) { state.withLock { $0.finalText = r } }
+    var finalizes: Int { state.withLock { $0.finalizes } }
 
     func level(_ v: Double) { state.withLock { $0.sink }?.level(v) }
     func chunk(_ c: AudioChunk) { state.withLock { $0.sink }?.chunk(c) }
@@ -74,6 +90,28 @@ final class FakeBackend: ListeningBackend, @unchecked Sendable {
     }
 
     func setRawAudio(_ on: Bool) { state.withLock { $0.rawAudio = on } }
+
+    func finalize() async {
+        let (cont, final, hold) = state.withLock { s -> (AsyncThrowingStream<TranscriptResult, any Error>.Continuation?, TranscriptResult?, Bool) in
+            s.finalizes += 1
+            s.finalizeStarted = true
+            return (s.results, s.finalText, s.holdFinalize)
+        }
+        if hold { await withCheckedContinuation { c in state.withLock { $0.heldFinalize = c } } }
+        if let final { cont?.yield(final) }
+    }
+
+    /// Makes the next finalize wait for `releaseFinalize()`.
+    func holdNextFinalize() { state.withLock { $0.holdFinalize = true } }
+    var finalizeStarted: Bool { state.withLock { $0.finalizeStarted } }
+    var finalizeHeld: Bool { state.withLock { $0.heldFinalize != nil } }
+    func releaseFinalize() {
+        let c = state.withLock { s -> CheckedContinuation<Void, Never>? in
+            defer { s.heldFinalize = nil; s.holdFinalize = false }
+            return s.heldFinalize
+        }
+        c?.resume()
+    }
 
     func stop() async {
         let cont = state.withLock { s -> AsyncThrowingStream<TranscriptResult, any Error>.Continuation? in
@@ -132,6 +170,30 @@ func heardWordsBecomeAnUtterance() async {
     #expect(all.contains(.stableDraft("open the notes")))
     #expect(all.last == .utteranceEnded(Utterance(text: "open the notes")))
     #expect(backend.lastStart?.rawAudio == false)
+    await source.close()
+}
+
+@Test(.timeLimit(.minutes(1)))
+func theAudioPauseAsksForTheFinalTextAndEndsTheUtterance() async throws {
+    var config = quick
+    config.tracker = .init(endSilenceMs: 300, resultGapMs: 60_000) // only the audio pause can end it
+    let backend = FakeBackend()
+    backend.onFinalize(TranscriptResult(text: "Open the notes.", isFinal: true, start: 0, end: 1.1))
+    let source = LiveVoiceSource(configuration: config, backend: backend)
+    let events = VoiceEvents(source)
+    await source.startListening(rawAudio: false)
+    await events.wait { $0 == .listening(true) }
+    backend.audio(1.0, speechEnd: 1.0)
+    backend.hear("open notes", 0, 0.9)
+    await events.wait { $0 == .speechStarted }
+    backend.audio(1.1, speechEnd: 1.0) // 100 ms of silence
+    backend.audio(1.3, speechEnd: 1.0) // 300 ms: the pause is over, the source asks for the final text
+    await events.wait(for: isEnded)
+    #expect(backend.finalizes == 1)
+    let u = await events.all.lazy.compactMap { if case .utteranceEnded(let u) = $0 { u } else { nil } }.first
+    #expect(u == Utterance(text: "Open the notes."))
+    #expect(u?.endedBy == .audioPause)
+    #expect(u?.silenceMs == 300)
     await source.close()
 }
 
@@ -241,4 +303,54 @@ func trackerSettingsApplyToTheNextUtterance() async {
     if #unavailable(macOS 26.0) {
         #expect(await SystemListeningBackend().availability(locale: Locale(identifier: "en-US")) == .needsNewerSystem)
     }
+}
+
+@Test(.timeLimit(.minutes(1)))
+func aFinalizeThatRacesStopListeningEndsTheUtteranceOnce() async throws {
+    var config = quick
+    config.tracker = .init(endSilenceMs: 300, resultGapMs: 60_000)
+    let backend = FakeBackend()
+    backend.onFinalize(TranscriptResult(text: "Open the notes.", isFinal: true, start: 0, end: 1.3))
+    backend.holdNextFinalize()
+    let source = LiveVoiceSource(configuration: config, backend: backend)
+    let events = VoiceEvents(source)
+    await source.startListening(rawAudio: false)
+    await events.wait { $0 == .listening(true) }
+    backend.audio(1.0, speechEnd: 1.0)
+    backend.hear("open notes", 0, 0.9)
+    await events.wait { $0 == .speechStarted }
+    backend.audio(1.3, speechEnd: 1.0) // the pause: the source asks for the final text, which hangs
+    while !backend.finalizeHeld { await Task.yield() }
+    await source.stopListening()
+    backend.releaseFinalize() // its final comes after the stream ended
+    await events.wait { $0 == .listening(false) }
+    for _ in 0..<20 { await Task.yield() } // a late event would arrive now
+    let all = await events.all
+    let ends = all.compactMap { if case .utteranceEnded(let u) = $0 { u } else { nil } }
+    #expect(ends.count == 1)
+    #expect(ends.first?.text == "open notes")
+    #expect(ends.first?.endedBy == .stopped)
+    #expect(all.last == .listening(false), "nothing after the microphone is off")
+    #expect(backend.finalizes == 1)
+    await source.close()
+}
+
+@Test(.timeLimit(.minutes(1)))
+func newTrackerSettingsMidUtteranceApplyToItsTimers() async throws {
+    var config = quick
+    config.tracker = .init(endSilenceMs: 60_000, resultGapMs: 60_000) // nothing would end it
+    let backend = FakeBackend()
+    let source = LiveVoiceSource(configuration: config, backend: backend)
+    let events = VoiceEvents(source)
+    await source.startListening(rawAudio: false)
+    await events.wait { $0 == .listening(true) }
+    backend.hear("open notes", 0, 0.5)
+    await events.wait { $0 == .speechStarted }
+    // A shorter backstop now: the utterance in progress ends on it, with no new result.
+    await source.setTrackerSettings(.init(endSilenceMs: 20, resultGapMs: 20))
+    await events.wait(for: isEnded)
+    let u = await events.all.lazy.compactMap { if case .utteranceEnded(let u) = $0 { u } else { nil } }.first
+    #expect(u?.text == "open notes")
+    #expect(u?.endedBy == .backstop)
+    await source.close()
 }

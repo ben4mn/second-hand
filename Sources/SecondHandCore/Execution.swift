@@ -40,13 +40,23 @@ public struct Receipt: Hashable, Sendable, CustomStringConvertible {
     public let finishedAt: MonotonicInstant
     /// The newest frame when the command finished, if the executor knows it.
     public let frameAfter: FrameID?
+    /// Words for the model after the outcome (`#4 ok: clicked "6" (e13, not e16)`): what the
+    /// agent loop did differently from the line as written. Nil: none.
+    public let note: String?
 
-    public init(seq: Int, outcome: ReceiptOutcome, startedAt: MonotonicInstant, finishedAt: MonotonicInstant, frameAfter: FrameID? = nil) {
+    public init(seq: Int, outcome: ReceiptOutcome, startedAt: MonotonicInstant, finishedAt: MonotonicInstant, frameAfter: FrameID? = nil,
+                note: String? = nil) {
         self.seq = seq
         self.outcome = outcome
         self.startedAt = startedAt
         self.finishedAt = finishedAt
         self.frameAfter = frameAfter
+        self.note = note
+    }
+
+    /// This receipt with `note`.
+    public func noting(_ note: String?) -> Receipt {
+        Receipt(seq: seq, outcome: outcome, startedAt: startedAt, finishedAt: finishedAt, frameAfter: frameAfter, note: note)
     }
 
     /// Model-facing one-liner, e.g. `#4 stale`.
@@ -138,6 +148,23 @@ public struct ActionContext: Hashable, Sendable {
     public var targetAXValue: String?
     /// True if the element is a secure (password) text field.
     public var targetIsSecureTextField: Bool
+    /// Who owns what a click, drag, scroll or held button would reach (additive): the bundle
+    /// ids of the apps whose on-screen windows hold the point and of the element there; with
+    /// no point, of the windows under the pointer now. Second Hand's own windows are left
+    /// out. Empty: not known.
+    public var pointerOwnerBundleIDs: [String]
+    /// Who owns what keys and typing would reach (additive): the bundle id of the app of the
+    /// element with keyboard focus; when that cannot be read, of every app with a window on
+    /// screen (any of them could have it). Empty: not looked up (a lookup at a point).
+    public var keyboardOwnerBundleIDs: [String]
+    /// What a click, drag, scroll or held button reaches first (additive): the app of the
+    /// element at the point, then the app of the topmost on-screen window holding it, each
+    /// once; with no point, of the topmost window under the pointer. Windows further down do
+    /// not count (the protected-app rule). Empty: not known.
+    public var pointerTargetBundleIDs: [String]
+    /// The app of the element with keyboard focus (additive). Nil: not known, or a lookup at
+    /// a point.
+    public var keyboardTargetBundleID: String?
 
     public init(
         frontmostBundleID: String? = nil,
@@ -145,7 +172,11 @@ public struct ActionContext: Hashable, Sendable {
         targetAXRole: String? = nil,
         targetAXDescription: String? = nil,
         targetAXValue: String? = nil,
-        targetIsSecureTextField: Bool = false
+        targetIsSecureTextField: Bool = false,
+        pointerOwnerBundleIDs: [String] = [],
+        keyboardOwnerBundleIDs: [String] = [],
+        pointerTargetBundleIDs: [String] = [],
+        keyboardTargetBundleID: String? = nil
     ) {
         self.frontmostBundleID = frontmostBundleID
         self.targetAXTitle = targetAXTitle
@@ -153,6 +184,10 @@ public struct ActionContext: Hashable, Sendable {
         self.targetAXDescription = targetAXDescription
         self.targetAXValue = targetAXValue
         self.targetIsSecureTextField = targetIsSecureTextField
+        self.pointerOwnerBundleIDs = pointerOwnerBundleIDs
+        self.keyboardOwnerBundleIDs = keyboardOwnerBundleIDs
+        self.pointerTargetBundleIDs = pointerTargetBundleIDs
+        self.keyboardTargetBundleID = keyboardTargetBundleID
     }
 }
 

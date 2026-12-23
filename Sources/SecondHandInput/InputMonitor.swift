@@ -120,7 +120,8 @@ public final class InputMonitor: @unchecked Sendable {
             if let hook { hook() } else if let port { CGEvent.tapEnable(tap: port, enable: true) }
             return
         }
-        let (cls, _) = arbiter.observe(TapEvent(event, type: type, at: clock.now()))
+        let now = clock.now()
+        let (cls, _) = arbiter.observe(TapEvent(event, type: type, at: EventStamp.monotonic(event.timestamp, now: now) ?? now))
         lock.withLock {
             switch cls {
             case .ours: counts.ours += 1
@@ -142,4 +143,42 @@ private func inputMonitorCallback(proxy: CGEventTapProxy, type: CGEventType, eve
         Unmanaged<InputMonitor>.fromOpaque(userInfo).takeUnretainedValue().handle(type: type, event: event)
     }
     return Unmanaged.passUnretained(event)
+}
+
+/// Reads a `CGEvent` timestamp on the agent's clock (`MonotonicInstant`, CLOCK_UPTIME_RAW
+/// nanoseconds), so an event is judged by when it happened, not by when the tap callback
+/// ran.
+///
+/// The stamp is documented as nanoseconds since startup, but on Apple Silicon it has been
+/// seen in mach_absolute_time ticks. Both readings are tried; a reading is plausible if it
+/// is no more than `maxAge` before `now` and not after it. Exactly one plausible reading is
+/// used. Where ticks are nanoseconds (timebase 1/1) there is nothing to guess. Nil (the
+/// caller uses the callback time) when neither reading is plausible (0 for an event built
+/// in code, which the system has not stamped) and when both are: on Apple Silicon both fit
+/// only in the first seconds after startup, where taking ticks for nanoseconds would make
+/// an event look earlier than it was (the unsafe direction: input during a prompt could
+/// look like input before it).
+public enum EventStamp {
+    public static let maxAge: UInt64 = 10_000_000_000
+
+    public static func monotonic(_ stamp: UInt64, now: MonotonicInstant, timebase: (numer: UInt32, denom: UInt32) = machTimebase) -> MonotonicInstant? {
+        guard stamp > 0 else { return nil }
+        func plausible(_ ns: UInt64) -> MonotonicInstant? {
+            let age = Int64(bitPattern: now.nanoseconds &- ns) // negative: after `now`
+            return age >= -1_000_000 && age <= Int64(maxAge) ? MonotonicInstant(nanoseconds: min(ns, now.nanoseconds)) : nil
+        }
+        guard timebase.denom != 0, timebase.numer != timebase.denom else { return plausible(stamp) }
+        let ticks = UInt64((Double(stamp) * Double(timebase.numer) / Double(timebase.denom)).rounded())
+        switch (plausible(stamp), plausible(ticks)) {
+        case (let ns?, nil): return ns
+        case (nil, let fromTicks?): return fromTicks
+        default: return nil
+        }
+    }
+
+    public static let machTimebase: (numer: UInt32, denom: UInt32) = {
+        var tb = mach_timebase_info_data_t()
+        mach_timebase_info(&tb)
+        return (tb.numer, tb.denom)
+    }()
 }

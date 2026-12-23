@@ -4,6 +4,7 @@ import SecondHandAgent
 import SecondHandCore
 import SecondHandProtocol
 import SecondHandSafety
+import Testing
 
 // Virtual-time fakes for the agent loop. Every wait (model streaming, executor work,
 // screen animation, settle detection, the loop's own sleeps) goes through one
@@ -20,6 +21,8 @@ final class VirtualClock: AgentClock, @unchecked Sendable {
     private var nextID: UInt64 = 0
     private var activity: UInt64 = 0
     private var driverRunning = false
+    /// While set, time does not move on its own (`freeze`).
+    private var frozen = false
 
     func now() -> MonotonicInstant {
         lock.lock(); defer { lock.unlock() }
@@ -82,8 +85,14 @@ final class VirtualClock: AgentClock, @unchecked Sendable {
 
     private var snapshot: (activity: UInt64, sleepers: Int) {
         lock.lock(); defer { lock.unlock() }
-        return (activity, sleepers.count)
+        return (activity, frozen ? 0 : sleepers.count)
     }
+
+    /// Time stands still until `thaw`, however long everyone sleeps: a test can act at one
+    /// virtual moment (give a request while the loop waits for one) without racing the driver.
+    func freeze() { lock.withLock { frozen = true } }
+
+    func thaw() { lock.withLock { frozen = false; activity &+= 1 } }
 
     /// Advances time whenever the system is quiet: the clock saw no activity for
     /// `stablePolls` real-time polls and someone is sleeping. The driver runs on its
@@ -130,8 +139,9 @@ final class VirtualClock: AgentClock, @unchecked Sendable {
 
 // MARK: - Model
 
-/// A scripted model on virtual time. Each step waits `afterMs` from the previous one.
-actor VirtualModel: ModelSession {
+/// A scripted model on virtual time. Each step waits `afterMs` from the previous one. It can take
+/// its newest turn back (`TurnRetracting`) unless made with `canRetract` false.
+actor VirtualModel: ModelSession, TurnRetracting {
     struct Step: Sendable {
         var event: ModelEvent
         var afterMs: Int
@@ -152,11 +162,19 @@ actor VirtualModel: ModelSession {
     private(set) var interrupts = 0
     /// What to reply once the script runs out (nil: an empty turn).
     var fallback: [Step]?
+    /// The inputs of the turns the model remembers: every `send` but those taken back.
+    private(set) var history: [TurnInput] = []
+    /// Turns taken back.
+    private(set) var retractions = 0
+    private var retractable = false
+    nonisolated let canRetract: Bool
 
-    init(clock: VirtualClock, turns: [[Step]], capabilities: ProviderCapabilities = ProviderCapabilities(maxImageLongSide: 1440)) {
+    init(clock: VirtualClock, turns: [[Step]], capabilities: ProviderCapabilities = ProviderCapabilities(maxImageLongSide: 1440),
+         canRetract: Bool = true) {
         self.clock = clock
         self.turns = turns
         self.capabilities = capabilities
+        self.canRetract = canRetract
         (events, continuation) = AsyncStream.makeStream()
     }
 
@@ -182,6 +200,8 @@ actor VirtualModel: ModelSession {
     func send(_ input: TurnInput) async throws {
         precondition(!active, "send during an open turn")
         sent.append(input)
+        history.append(input)
+        retractable = true
         sentAt.append(clock.now())
         let steps = turns.isEmpty ? (fallback ?? []) : turns.removeFirst()
         active = true
@@ -193,19 +213,20 @@ actor VirtualModel: ModelSession {
         for s in steps {
             if s.afterMs > 0 { do { try await clock.sleep(ms: s.afterMs) } catch { return } }
             guard active, !Task.isCancelled else { return }
-            if case .turnFinished(_, let r) = s.event { finish(r); return }
+            if case .turnFinished(let u, let r) = s.event { finish(r, requestsSent: u.requestsSent); return }
             if case .actionText(let t) = s.event { out += t.count }
             continuation.yield(s.event)
         }
         finish(.completed, outputTokens: out / 4)
     }
 
-    private func finish(_ reason: StopReason, outputTokens: Int = 0) {
+    /// `requestsSent`: the copies a scripted `.turnFinished` says went out (hedged requests).
+    private func finish(_ reason: StopReason, outputTokens: Int = 0, requestsSent: Int = 1) {
         guard active else { return }
         active = false
         finishedAt.append(clock.now())
         finishReasons.append(reason)
-        continuation.yield(.turnFinished(TokenUsage(inputTokens: 100, outputTokens: outputTokens), reason))
+        continuation.yield(.turnFinished(TokenUsage(inputTokens: 100, outputTokens: outputTokens, requestsSent: requestsSent), reason))
     }
 
     func interrupt() async {
@@ -218,6 +239,16 @@ actor VirtualModel: ModelSession {
     func close() async {
         playback?.cancel()
         continuation.finish()
+    }
+
+    func retractTurn() async {
+        guard canRetract, retractable else { return }
+        retractable = false
+        retractions += 1
+        history.removeLast()
+        guard active else { return }
+        playback?.cancel()
+        finish(.interrupted)
     }
 }
 
@@ -234,6 +265,9 @@ final class VirtualScreen: FrameSource, @unchecked Sendable {
     var encodeMs = 15
     /// Overrides the stale rule (default: any changed frame after `since`).
     var changeRule: (@Sendable (FrameID, CGPoint?, CGFloat, [FrameInfo]) -> Bool)?
+    /// Overrides `changeDelayMs` and `animationMs` per reaction (1-based count): a frame at
+    /// the delay, then one every 30 ms for the animation (0: the one frame only).
+    var reactionPlan: (@Sendable (Int) -> (delayMs: Int, animationMs: Int))?
 
     /// Runs at the start of every encode (the first thing a turn does), with the 1-based count.
     var onEncode: (@Sendable (Int) async -> Void)?
@@ -256,15 +290,16 @@ final class VirtualScreen: FrameSource, @unchecked Sendable {
         let now = clock.now().nanoseconds
         lock.withLock {
             reactions += 1
+            let plan: (delayMs: Int, animationMs: Int) = reactionPlan?(reactions) ?? (changeDelayMs, animationMs)
             // A frame when the change starts, then one every 30 ms until the animation ends.
-            let start = now + UInt64(changeDelayMs) * 1_000_000
-            let end = start + UInt64(animationMs) * 1_000_000
+            let start = now + UInt64(plan.delayMs) * 1_000_000
+            let end = start + UInt64(plan.animationMs) * 1_000_000
             var t = start
             while t < end {
                 scheduled.append((t, t == start ? 0.4 : 0.1))
                 t += 30_000_000
             }
-            scheduled.append((end, 0.1))
+            scheduled.append(plan.animationMs > 0 ? (end, 0.1) : (start, 0.4)) // no animation: the one frame
             scheduled.sort { $0.at < $1.at }
         }
     }
@@ -374,6 +409,9 @@ actor VirtualHands: ActionExecutor {
     var pointerMs = 20
     var keyMs = 20
     var msPerChar = 5
+
+    /// How long a pointer command takes to post (the glide and the click).
+    func setPointerMs(_ ms: Int) { pointerMs = ms }
     private(set) var records: [Record] = []
     private(set) var abortReasons: [String] = []
     private var interruptAt: (seq: Int, kind: UserInterrupt.Kind, typeDeltaOnly: Bool)?
@@ -384,11 +422,21 @@ actor VirtualHands: ActionExecutor {
 
     func setOnExecute(_ hook: (@Sendable (ParsedCommand) async -> Void)?) { onExecute = hook }
 
+    /// Runs at the start of every `abortAll`, with its reason.
+    private var onAbort: (@Sendable (String) async -> Void)?
+
+    func setOnAbort(_ hook: (@Sendable (String) async -> Void)?) { onAbort = hook }
+
     init(clock: VirtualClock, screen: VirtualScreen?) {
         self.clock = clock
         self.screen = screen
         (userInterrupts, interruptContinuation) = AsyncStream.makeStream()
     }
+
+    private var refused: [(command: Command, reason: String)] = []
+
+    /// `command` is refused (blocked, with `reason`) and posts nothing.
+    func refuse(_ command: Command, reason: String = "refused") { refused.append((command, reason)) }
 
     /// The user takes over when the command with `seq` starts.
     func interrupt(atSeq seq: Int, kind: UserInterrupt.Kind, onTypeFragment: Bool = false) {
@@ -415,6 +463,8 @@ actor VirtualHands: ActionExecutor {
         var outcome = ReceiptOutcome.ok
         if interrupted {
             outcome = .interrupted
+        } else if let r = refused.first(where: { $0.command == command.command }) {
+            outcome = .blocked(reason: r.reason)
         } else {
             let ms: Int
             switch command.command {
@@ -437,6 +487,7 @@ actor VirtualHands: ActionExecutor {
     }
 
     func abortAll(reason: String) async {
+        if let onAbort { await onAbort(reason) }
         abortReasons.append(reason)
         interrupted = false
         if let k = lateEvent {
@@ -478,18 +529,24 @@ struct Rig {
     init(turns: [[VirtualModel.Step]], roles: [ModelRole: [[VirtualModel.Step]]] = [:], settings: AgentSettings = .testing,
          safety: any SafetyPolicy = DefaultSafetyPolicy(), context: ActionContext = ActionContext(frontmostBundleID: "com.apple.TextEdit"),
          contextAt: @escaping @Sendable (CGPoint?) -> ActionContext? = { _ in nil },
-         actorCapabilities: ProviderCapabilities = ProviderCapabilities(maxImageLongSide: 1440),
-         configure: (VirtualClock, VirtualScreen) -> Void = { _, _ in }) {
+         actorCapabilities: ProviderCapabilities = ProviderCapabilities(maxImageLongSide: 1440), defaultWatcher: Bool = true,
+         targets: (any TargetIdentifying)? = nil, elements: (any ElementSource)? = nil, launcher: (any AppLauncher)? = nil,
+         actorCanRetract: Bool = true, configure: (VirtualClock, VirtualScreen) -> Void = { _, _ in }) {
         clock = VirtualClock()
         screen = VirtualScreen(clock: clock)
         configure(clock, screen)
         hands = VirtualHands(clock: clock, screen: screen)
-        actor = VirtualModel(clock: clock, turns: turns, capabilities: actorCapabilities)
+        actor = VirtualModel(clock: clock, turns: turns, capabilities: actorCapabilities, canRetract: actorCanRetract)
         var roleSessions: [ModelRole: any ModelSession] = [:]
         for (role, t) in roles { roleSessions[role] = VirtualModel(clock: clock, turns: t) }
+        // With `verifyDone`, a `done` after input in the same turn is always checked: by default the watcher agrees.
+        if defaultWatcher, roleSessions[.watcher] == nil {
+            roleSessions[.watcher] = VirtualModel(clock: clock, turns: Array(repeating: VirtualModel.reply("YES\nthe screen shows it"), count: 40))
+        }
         loop = AgentLoop(dependencies: AgentDependencies(frames: screen, executor: hands, overlay: overlay, model: actor, safety: safety,
                                                          context: FixedContext(byDefault: context, at: contextAt), clock: clock,
-                                                         roles: roleSessions, audit: audit),
+                                                         roles: roleSessions, audit: audit, targets: targets, launcher: launcher,
+                                                         elements: elements),
                          settings: settings)
         clock.startAutoAdvance()
         // Watchdog: a run that is still going after 50 s of real time is stopped, so a
@@ -523,11 +580,21 @@ actor TestOverlay: OverlayRenderer {
 }
 
 extension AgentSettings {
-    /// Defaults for tests: no done verification unless a test turns it on.
+    /// Defaults for tests: no done verification unless a test turns it on, and no quick
+    /// requests (these tests drive the model path; QuickRequestLoopTests turn them on).
     static var testing: AgentSettings {
         var s = AgentSettings()
         s.verifyDone = false
+        s.quickRequests = false
+        s.promptMinVisibleMs = 0 // tests answer prompts at once; the rule has its own tests
         s.sessionID = "test"
+        return s
+    }
+
+    /// `testing`, with the planner asked (and waited for) before the first turn.
+    static var testingPlanFirst: AgentSettings {
+        var s = testing
+        s.planFirst = true
         return s
     }
 }
@@ -540,4 +607,20 @@ func eventually(_ seconds: Double = 25, _ condition: @escaping () async -> Bool)
         try? await Task.sleep(nanoseconds: 2_000_000)
     }
     return await condition()
+}
+
+extension AgentLoop {
+    /// Approves or declines the confirmation pending now, by its id.
+    @discardableResult
+    func confirmPending(_ approved: Bool, source: AnswerSource = .programmatic) async -> AnswerResult {
+        guard let id = pendingPromptID else { Issue.record("no prompt is pending"); return .notPending }
+        return await confirm(id: id, approved: approved, source: source)
+    }
+
+    /// Answers the question pending now, by its id.
+    @discardableResult
+    func answerPending(_ text: String, source: AnswerSource = .programmatic) async -> AnswerResult {
+        guard let id = pendingPromptID else { Issue.record("no prompt is pending"); return .notPending }
+        return await answer(id: id, text: text, source: source)
+    }
 }

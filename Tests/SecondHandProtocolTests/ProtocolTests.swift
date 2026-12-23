@@ -92,6 +92,9 @@ let grammarCases: [GrammarCase] = [
     .init(line: "box 1,2,3,4", expected: .box(ActionRect(x: 1, y: 2, width: 3, height: 4))),
     .init(line: "label 5,6 \"Save\"", expected: .label(p(5, 6), text: "Save")),
     .init(line: "clear", expected: .clear),
+    .init(line: "open-app \"Calculator\"", expected: .openApp("Calculator")),
+    .init(line: "open-app \"Visual Studio Code\"", expected: .openApp("Visual Studio Code")),
+    .init(line: "open-app \"com.apple.calculator\"", expected: .openApp("com.apple.calculator")),
     // Tolerance
     .init(line: "  CLICK 1,2  ", expected: .click(at: p(1, 2), button: .left, count: 1)),
     .init(line: "- click 1,2", expected: .click(at: p(1, 2), button: .left, count: 1)),
@@ -120,6 +123,12 @@ func grammar(_ c: GrammarCase) {
     ("circle 1,2,-3", .invalidArguments),
     ("click 99999999999,1", .invalidArguments),
     ("clear now", .invalidArguments),
+    ("open-app Calculator", .invalidArguments),
+    ("open-app \"Calculator\" now", .invalidArguments),
+    ("open-app \"Calculator\" 10,10", .invalidArguments),
+    ("open-app", .invalidArguments),
+    ("open-app \"\"", .invalidArguments),
+    ("open-app \"  \"", .invalidArguments),
     ("I will now click the button.", .notACommand),
     ("Done.", .notACommand),
 ])
@@ -204,6 +213,17 @@ func invalidLines(_ line: String, _ kind: ParseIssue.Kind) {
     #expect(!end[1].textAlreadyStreamed)
 }
 
+/// `open-app` runs only once its line is complete.
+@Test func openAppWaitsForItsWholeLine() {
+    var parser = ActionStreamParser()
+    #expect(parser.feed("open-app \"Calcu").isEmpty)
+    #expect(parser.feed("lator\"").isEmpty, "the line is not complete yet")
+    #expect(parser.feed(" \n").map(\.command) == [.openApp("Calculator")])
+    var strict = ActionStreamParser()
+    #expect(strict.feed("open-app \"Calculator\" and then type\n").isEmpty)
+    #expect(strict.takeIssues().map(\.kind) == [.invalidArguments])
+}
+
 @Test func instantTypingOff() {
     var parser = ActionStreamParser(options: .init(instantTyping: false))
     #expect(parser.feed("type \"hel").isEmpty)
@@ -244,7 +264,7 @@ func randomKey(_ rng: inout SplitMix64) -> Key {
 }
 
 func randomCommand(_ rng: inout SplitMix64) -> Command {
-    switch Int.random(in: 0..<22, using: &rng) {
+    switch Int.random(in: 0..<24, using: &rng) {
     case 0: return .frame(FrameID(UInt64.random(in: 0...1_000_000, using: &rng)))
     case 1: return .move(to: randomPoint(&rng), speed: [nil, .instant, .fast, .smooth].randomElement(using: &rng)!)
     case 2: return .click(at: Bool.random(using: &rng) ? randomPoint(&rng) : nil, button: MouseButton.allCases.randomElement(using: &rng)!, count: Int.random(in: 1...3, using: &rng))
@@ -269,6 +289,11 @@ func randomCommand(_ rng: inout SplitMix64) -> Command {
     case 18: return .box(ActionRect(x: Int.random(in: 0...2000, using: &rng), y: Int.random(in: 0...2000, using: &rng), width: Int.random(in: 0...900, using: &rng), height: Int.random(in: 0...900, using: &rng)))
     case 19: return .label(randomPoint(&rng), text: randomString(&rng))
     case 20: return .clear
+    case 21: return .openApp("App " + randomString(&rng))
+    case 22:
+        let id = ElementID(Int.random(in: 1...500, using: &rng)), label = "L" + randomString(&rng)
+        let target: ElementTarget = [.id(id), .label(label), .idAndLabel(id, label)].randomElement(using: &rng)!
+        return .clickElement(target, button: MouseButton.allCases.randomElement(using: &rng)!, count: Int.random(in: 1...3, using: &rng))
     default: return .type(String(repeating: "long text ", count: Int.random(in: 1...30, using: &rng)))
     }
 }
@@ -408,4 +433,61 @@ func run(_ chunks: [String], instantTyping: Bool) -> Normalized {
     for kw in ["frame", "move", "click", "drag", "scroll", "type", "key", "hold", "release", "wait-change", "say", "ask", "confirm", "done", "point", "circle", "arrow", "box", "label", "clear"] {
         #expect(px.contains(kw), "prompt mentions \(kw)")
     }
+}
+
+/// The prompt asks for whole steps in one reply, as the loop now keeps a turn going after
+/// open-app, shortcuts, Return and Tab; the confirm rule is unchanged.
+@Test func promptAsksForTheWholeStepInOneReply() throws {
+    let flat = try ActionLanguagePrompt.render(coordinateSpace: .pixels).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    for rule in ["Do the whole step in one reply: write every command you are sure of",
+                 "You may keep going after `open-app`, a shortcut, Return or Tab when you know where the keyboard focus will be",
+                 "`open-app \"Safari\"`, `key cmd+l`, `type \"example.com\"`, `key return` in one reply",
+                 "Second Hand checks the focus before each keyboard command and holds the rest back when the focus is not where it should be; a new frame follows.",
+                 "A new frame comes after every turn, taken when the screen has settled. Do not spend a turn on `wait-change` alone.",
+                 "Write `done` only once a picture shows the task is complete.",
+                 "After any command that acts (keys, typing, clicks, scrolls, `open-app`), end your reply and look at the new frame: Second Hand does not take a `done` in the same reply as such a command.",
+                 "Do not narrate routine steps with `say`.",
+                 "Use `confirm` before anything destructive, irreversible, or involving money, messages to other people, or account settings."] {
+        #expect(flat.contains(rule), "\(rule)")
+    }
+    #expect(!flat.contains("end your turn"), "open-app, Return, Escape, Tab and shortcuts no longer end the turn")
+    #expect(!flat.contains("stop and look"))
+}
+
+/// The prompt tells the model about the element list: what it is, to click a listed element
+/// by its label, by id only where a line shows one, coordinates for the rest, and that the
+/// list belongs to the newest picture only.
+@Test func promptTellsTheModelToClickListedElementsByLabel() throws {
+    let flat = try ActionLanguagePrompt.render(coordinateSpace: .pixels).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    for rule in ["Each picture may come with a list of the elements you can click, one per line, such as `button \"Save\" 412,88`.",
+                 "Click a listed element by its label: `click \"Save\"`.",
+                 "Second Hand finds that element again right before it clicks, so the click cannot miss it.",
+                 "A line that starts with an id, such as `e7 button \"\" 300,40`, has no label of its own to click by: use `click e7`.",
+                 "Use coordinates only for things the list does not hold.",
+                 "The list belongs to the newest picture only.",
+                 "click \"Label\" [right] [x2] click the listed element with this label (preferred)",
+                 "click eN [right] [x2] click a listed element that shows an id",
+                 "and `click \"Label\"` when a button is in the list."] {
+        #expect(flat.contains(rule), "\(rule)")
+    }
+    #expect(!flat.contains("click by id"))
+    // The examples in the prompt parse as clicks on listed elements.
+    var parser = ActionStreamParser()
+    #expect(parser.feed("click \"Save\"\nclick e7\n").map(\.command) == [.clickElement(.label("Save"), button: .left, count: 1),
+                                                                         .clickElement(.id(ElementID(7)), button: .left, count: 1)])
+}
+
+/// `doneUnseen` gives the actor the earlier rule: `done` at once after keys and clicks on
+/// listed elements. Each prompt has one rule and no placeholder.
+@Test func promptSaysWhichDoneRuleHolds() throws {
+    let looking = try ActionLanguagePrompt.render(coordinateSpace: .pixels).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    let atOnce = try ActionLanguagePrompt.render(coordinateSpace: .pixels, doneUnseen: true).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    #expect(!looking.contains("{{") && !atOnce.contains("{{"))
+    #expect(looking.contains("Second Hand does not take a `done` in the same reply as such a command."))
+    #expect(!looking.contains("write `done` in the same reply"))
+    #expect(atOnce.contains("After keyboard commands, write `done` in the same reply when the last one plainly completes the task, "
+                            + "and after clicks on listed elements (`click \"Save\"`) too."))
+    #expect(atOnce.contains("After clicks by coordinates, drags or scrolls, look at the new frame first"))
+    #expect(!atOnce.contains("does not take a `done`"))
+    #expect(try ActionLanguagePrompt.render(coordinateSpace: .pixels, doneUnseen: false) == ActionLanguagePrompt.render(coordinateSpace: .pixels))
 }

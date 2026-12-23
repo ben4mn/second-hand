@@ -66,7 +66,7 @@ import Testing
     #expect(options.map(\.id) == ["fast", "blind", "slow", "live"])
     #expect(options.last?.runnable == false)
     #expect(options.first { $0.id == "blind" }?.grade == .F)
-    #expect(options.first { $0.id == "slow" }?.warning == "slow")
+    #expect(options.first { $0.id == "slow" }?.warning == "slow.", "a warning is a sentence")
 }
 
 @Test func roleModelMenus() {
@@ -162,7 +162,7 @@ import Testing
     #expect(s.providersNeedingKeys(catalog: TestCatalog.catalog) == [.anthropic])
     s.setOverride(ModelChoice(provider: .openAICompatible, modelID: "q"), for: .actor)
     #expect(s.providersNeedingKeys(catalog: TestCatalog.catalog) == [], "localhost Ollama needs no key; anthropic was only the actor")
-    s.compatibleBaseURL = "https://openrouter.ai/api/v1"
+    s.savedAddress = "https://openrouter.ai/api/v1"
     #expect(s.providersNeedingKeys(catalog: TestCatalog.catalog) == [.openAICompatible])
 }
 
@@ -227,7 +227,7 @@ private func cmd(_ line: String, _ c: Command, seq: Int = 1) -> ParsedCommand {
     h.apply(.state(.acting))
     h.apply(.command(cmd("click 10,10", .click(at: ActionPoint(10, 10), button: .left, count: 1))))
     #expect(h.title == "Working")
-    #expect(h.currentCommand == "click 10,10")
+    #expect(h.currentCommand == "Clicking", "plain words, never the raw command")
     h.apply(.command(cmd("type \"hello\"", .typeDelta("he"), seq: 2)))
     #expect(h.currentCommand == "Typing")
     #expect(h.commandCount == 2)
@@ -246,7 +246,8 @@ private func cmd(_ line: String, _ c: Command, seq: Int = 1) -> ParsedCommand {
 
     h.apply(.finished(.done(summary: "saved", verified: true)), now: t0.addingTimeInterval(75))
     #expect(!h.isActive && h.isVisible)
-    #expect(h.title == "Done: saved")
+    #expect(h.title == "Done")
+    #expect(h.result?.detail == "saved")
     #expect(h.symbol == "checkmark.circle")
     #expect(HUDState.formatElapsed(h.elapsed(now: t0.addingTimeInterval(500))) == "1:15", "elapsed freezes at the end")
 }
@@ -259,12 +260,13 @@ private func cmd(_ line: String, _ c: Command, seq: Int = 1) -> ParsedCommand {
     h.apply(.finished(.stopped))
     #expect(h.symbol == "stop.circle")
     h.apply(.finished(.failed("No key")))
-    #expect(h.title == "Failed: No key")
+    #expect(h.title == "Failed")
+    #expect(h.result?.fullText == "Failed: No key")
     #expect(SessionOutcome.done(summary: "", verified: false).summary == "Done (not verified)")
     #expect(SessionOutcome.done(summary: "", verified: nil).summary == "Done (not verified)", "no answer from the check is not a yes")
     #expect(SessionOutcome.done(summary: "", verified: true).summary == "Done")
     let long = String(repeating: "x", count: 80)
-    #expect(HUDState.describe(cmd("type \"\(long)\"", .type(long))).count == 48)
+    #expect(HUDState.describe(cmd("type \"\(long)\"", .type(long))) == "Typing")
 }
 
 // MARK: - Readiness check probes
@@ -302,7 +304,9 @@ func setupCheckerGradesFromMeasurements() async throws {
         turns.append([.action("click \(Int(b.rect.midX)),\(Int(b.rect.midY))\n")])
     }
     let model = ScriptedModelSession(turns: turns, capabilities: ProviderCapabilities(preferredCoordinates: .pixels, maxImageLongSide: 1280))
-    let checker = SetupChecker(catalog: TestCatalog.catalog, factory: LiveConfiguration(catalog: TestCatalog.catalog).sessionFactory)
+    // The default 1280 x 800 screen (no display), as the scripted model learned the targets.
+    let checker = SetupChecker(catalog: TestCatalog.catalog, factory: LiveConfiguration(catalog: TestCatalog.catalog).sessionFactory,
+                               display: { (.zero, 1) })
     let config = SessionConfig(systemPrompt: "actor", modelID: "fast-actor", apiKey: APIKeyReference(keychainAccount: "x"))
     let report = try await checker.run(TestCatalog.fastSetup, actor: model, config: config)
     #expect(report.result.groundingTargets == 10)
@@ -316,4 +320,72 @@ func setupCheckerGradesFromMeasurements() async throws {
     let mute = ScriptedModelSession(turns: Array(repeating: [.action("I am not sure.\n")], count: 10))
     let bad = try await checker.run(TestCatalog.fastSetup, actor: mute, config: config)
     #expect(bad.readiness.grade == .F)
+}
+
+// MARK: - Which preset shows as selected
+
+@Test func thePickerShowsTheSavedPresetAndNeverWritesOne() {
+    let cat = TestCatalog.catalog
+    #expect(SetupPicker.selectedPresetID(AppSettings(presetID: "slow"), catalog: cat) == "slow", "the saved preset")
+    // A saved preset the catalog lacks (say, a user preset whose file did not load): the
+    // row shown is the one the app really uses, and the saved id is left alone.
+    let missing = AppSettings(presetID: "gateway-fast")
+    #expect(SetupPicker.selectedPresetID(missing, catalog: cat) == "fast")
+    #expect(missing.presetID == "gateway-fast")
+    let withUserPreset = cat.merging(ModelCatalog(presets: [
+        CatalogPreset(id: "gateway-fast", name: "Mine", summary: "", setup: ModelSetup(actor: TestCatalog.fast)),
+    ]))
+    #expect(SetupPicker.selectedPresetID(missing, catalog: withUserPreset) == "gateway-fast")
+}
+
+@Test func thePresetListKeepsEveryEntry() {
+    var presets = TestCatalog.catalog.presets
+    for i in 0..<30 {
+        presets.append(CatalogPreset(id: "extra-\(i)", name: "Extra \(i)", summary: String(repeating: "word ", count: i),
+                                     setup: ModelSetup(actor: TestCatalog.fast)))
+    }
+    let options = SetupPicker.presets(ModelCatalog(models: TestCatalog.catalog.models, presets: presets))
+    #expect(options.count == 34)
+    #expect(options.filter(\.runnable).count == 33)
+}
+
+@Test func presetPopUpItemsCarryTheGrade() {
+    let options = SetupPicker.presets(TestCatalog.catalog)
+    #expect(options.first { $0.id == "fast" }?.menuTitle == "Fast One (A)")
+    #expect(options.first { $0.id == "slow" }?.menuTitle == "Slow (C)")
+    let untested = PresetOption(id: "x", name: "New", summary: "", warning: nil, grade: .C, untested: true, runnable: true)
+    #expect(untested.menuTitle == "New (not tested yet)", "no letter for a grade nothing stands behind")
+}
+
+@Test func thePresetCardSaysWhatEachRoleUses() throws {
+    let cat = TestCatalog.catalog.merging(ModelCatalog(presets: [
+        CatalogPreset(id: "split", name: "Split", summary: "A long summary that is shown in full on the card.",
+                      setup: ModelSetup(actor: TestCatalog.fast, planner: TestCatalog.slow, watcher: TestCatalog.blind),
+                      warning: "Mind the planner."),
+    ]))
+    let card = try #require(PresetDetail(presetID: "split", catalog: cat))
+    #expect(card.name == "Split" && card.summary == "A long summary that is shown in full on the card.")
+    #expect(card.warning == "Mind the planner.")
+    #expect(card.roles.map(\.role) == ["Actor", "Planner", "Watcher", "Safety"])
+    #expect(card.roles.map(\.model) == ["Fast", "Slow", "Blind", "Same as actor (Fast)"])
+    let plain = try #require(PresetDetail(presetID: "fast", catalog: cat))
+    #expect(plain.roles.map(\.model) == ["Fast", "No planner", "Same as actor (Fast)", "Same as actor (Fast)"])
+    #expect(PresetDetail(presetID: "gone", catalog: cat) == nil)
+}
+
+@Test func roleLabelsFollowTheChosenPreset() {
+    let cat = TestCatalog.catalog
+    for (preset, actor) in [("fast", "Fast"), ("slow", "Slow"), ("blind", "Blind")] {
+        let setup = AppSettings(presetID: preset).setup(catalog: cat)
+        #expect(SetupPicker.fallbackLabel(for: .actor, setup: setup, catalog: cat) == actor)
+        #expect(SetupPicker.fallbackLabel(for: .watcher, setup: setup, catalog: cat) == "Same as actor (\(actor))")
+    }
+}
+
+@Test func anUnsetPlannerReadsAsNoPlanner() {
+    // A setup without a planner runs no planner (LiveEnvironment.roleSessions skips it);
+    // the planner never falls back to the actor.
+    #expect(SetupPicker.fallbackLabel(for: .planner, setup: TestCatalog.fastSetup, catalog: TestCatalog.catalog) == "No planner")
+    let planned = ModelSetup(actor: TestCatalog.fast, planner: TestCatalog.slow)
+    #expect(SetupPicker.fallbackLabel(for: .planner, setup: planned, catalog: TestCatalog.catalog) == "Slow")
 }

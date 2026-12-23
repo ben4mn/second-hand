@@ -9,6 +9,9 @@ public struct CaptureConfiguration: Hashable, Sendable {
     public var displayID: CGDirectDisplayID?
     /// Picks the stream's output size from the display's pixel size.
     public var tileBudget: TileBudget
+    /// The stream's long side is at most the display's long side in points
+    /// (`TileBudgetSizer.outputSize(points:scale:budget:atMostOnePixelPerPoint:)`).
+    public var atMostOnePixelPerPoint = false
     /// Target frame rate. The stream's `minimumFrameInterval` is 1/(2 x targetFps)
     /// so a frame is never held back waiting for the next slot.
     public var targetFps: Int

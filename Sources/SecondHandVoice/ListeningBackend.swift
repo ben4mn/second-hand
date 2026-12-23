@@ -4,10 +4,12 @@ import Foundation
 import SecondHandProtocol
 import Synchronization
 
-/// Where microphone side products go: the meter level and raw PCM chunks.
+/// Where microphone side products go: the meter level, raw PCM chunks and the
+/// voice-activity detector's updates.
 struct AudioSink: Sendable {
     var level: @Sendable (Double) -> Void
     var chunk: @Sendable (AudioChunk) -> Void
+    var activity: @Sendable (VoiceActivity) -> Void = { _ in }
 }
 
 /// What `LiveVoiceSource` listens through: the microphone plus the on-device
@@ -22,8 +24,15 @@ protocol ListeningBackend: Sendable {
     /// Turns the microphone on and starts recognizing. Results end after `stop`.
     func start(locale: Locale, rawAudio: Bool, rawSampleRate: Double, sink: AudioSink) async throws -> AsyncThrowingStream<TranscriptResult, any Error>
     func setRawAudio(_ on: Bool)
+    /// Asks the recognizer for the final text of what it has heard so far, at once, and
+    /// keeps listening.
+    func finalize() async
     /// Turns the microphone off and finalizes what was heard; the results stream ends.
     func stop() async
+}
+
+extension ListeningBackend {
+    func finalize() async {}
 }
 
 /// The real backend. On macOS 15 it reports `.needsNewerSystem` and never starts.
@@ -64,7 +73,8 @@ final class SystemListeningBackend: ListeningBackend, @unchecked Sendable {
         let mic = MicrophoneCapture(rawSampleRate: rawSampleRate)
         mic.rawAudio = rawAudio
         do {
-            try mic.start(analyzerFormat: live.format, handlers: .init(buffer: { live.feed($0) }, level: sink.level, chunk: sink.chunk))
+            try mic.start(analyzerFormat: live.format,
+                          handlers: .init(buffer: { live.feed($0) }, level: sink.level, chunk: sink.chunk, activity: sink.activity))
         } catch {
             await live.cancel()
             throw error
@@ -78,6 +88,12 @@ final class SystemListeningBackend: ListeningBackend, @unchecked Sendable {
 
     func setRawAudio(_ on: Bool) {
         lock.withLock { microphone }?.rawAudio = on
+    }
+
+    func finalize() async {
+        if #available(macOS 26.0, *), let live = lock.withLock({ transcription }) as? LiveTranscription {
+            await live.finalize()
+        }
     }
 
     func stop() async {

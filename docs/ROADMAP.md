@@ -24,12 +24,14 @@ Landed (Ears, docs/ears.md):
 - `SecondHandVoice`: the microphone (AVAudioEngine), on-device speech with SpeechAnalyzer
   and SpeechTranscriber on macOS 26 (volatile and final results, the speech model through
   AssetInventory), and an utterance tracker: speech start, a stable draft, the end of an
-  utterance after a pause measured on the recognizer's audio clock, "stop" and "cancel".
+  utterance after a pause measured in the raw audio (a voice-activity detector) and on the
+  recognizer's audio clock, shorter for a finished quick request, "stop" and "cancel".
 - Barge-in: talking over the agent stops its input at once; the same task continues with
   what the user said, "stop" ends it, noise resumes it.
-- Speculative planning: a pause starts the planner while the user is still talking, in
-  a session built ahead; the run reuses the plan when the task matches. "Plan while I
-  talk" turns it off.
+- Starting while the user talks: the app a request begins with opens before the sentence
+  ends, and a pause sends the request's first model turn (with a planner, the planner call),
+  in a session built ahead; the request takes it when its words match, else it is taken back.
+  "Start while I'm still talking" turns it off.
 - The live-session seam: raw 16-bit PCM goes to `LiveModelSession.pushAudio` when the
   actor takes audio, and the transcript is then for captions only.
 - The app: a mic button and Command-L in the command bar, the live transcript and a

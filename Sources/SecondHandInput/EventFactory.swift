@@ -51,6 +51,18 @@ final class EventFactory {
         return mouse(.mouseMoved, at: p, button: .left, clickState: 0, flags: flags)
     }
 
+    /// A tap-sync marker: a pointer move to where the pointer already is, carrying `userData`
+    /// (`EventTag.marker`) instead of the tag.
+    /// Built here, not through `mouse`: a `CGEvent`'s user data can be set only once (a
+    /// later set is ignored), so it must never carry the tag first.
+    func marker(_ userData: Int64, at p: CGPoint, flags: CGEventFlags) -> CGEvent? {
+        guard let e = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left) else { return nil }
+        e.setIntegerValueField(.mouseEventClickState, value: 0)
+        e.flags = flags
+        e.setIntegerValueField(.eventSourceUserData, value: userData)
+        return e.getIntegerValueField(.eventSourceUserData) == userData ? e : nil
+    }
+
     func mouse(_ type: CGEventType, at p: CGPoint, button: MouseButton, clickState: Int, flags: CGEventFlags) -> CGEvent? {
         guard let e = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: p,
                               mouseButton: Self.cgButton(button)) else { return nil }
@@ -70,6 +82,18 @@ final class EventFactory {
         guard let e = CGEvent(keyboardEventSource: source, virtualKey: KeyCodes.code(for: key), keyDown: true) else { return nil }
         e.type = .flagsChanged
         e.flags = CGEventFlags(rawValue: flags.rawValue | CGEventFlags.maskNonCoalesced.rawValue)
+        return stamped(e)
+    }
+
+    /// A typed character's key (`TypingPlanner`): its real key code and modifier flags, and
+    /// its character as the event's text, so apps that read key codes and apps that read text
+    /// both see it. Keypad keys carry the numeric-pad flag, as real hardware sets it.
+    func typed(_ code: CGKeyCode, text: String, down: Bool, flags: CGEventFlags) -> CGEvent? {
+        guard let e = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down) else { return nil }
+        let units = Array(text.utf16)
+        e.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+        let pad: CGEventFlags = SystemKeyboardLayout.isKeypad(code) ? .maskNumericPad : []
+        e.flags = CGEventFlags(rawValue: flags.rawValue | pad.rawValue | CGEventFlags.maskNonCoalesced.rawValue)
         return stamped(e)
     }
 

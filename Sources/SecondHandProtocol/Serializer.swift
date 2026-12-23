@@ -5,7 +5,8 @@ extension Command {
     ///
     /// Round trip: for every case except `typeDelta`, parsing `line` yields this
     /// command again, provided it is in canonical form (character keys lowercase,
-    /// click count 1...10, non-negative waits, radii and box sizes).
+    /// click count 1...10, element ids 1 or more, element labels not blank, non-negative
+    /// waits, radii and box sizes).
     /// `typeDelta(s)` serializes as `type "s"`, which types the same text.
     public var line: String {
         switch self {
@@ -16,6 +17,13 @@ extension Command {
         case .click(let p, let button, let count):
             var s = "click"
             if let p { s += " \(p)" }
+            if button != .left { s += " \(button.rawValue)" }
+            if count != 1 { s += " x\(count)" }
+            return s
+        case .clickElement(let target, let button, let count):
+            var s = "click"
+            if let id = target.id { s += " \(id)" }
+            if let label = target.label { s += " \(JSONString.encode(label))" }
             if button != .left { s += " \(button.rawValue)" }
             if count != 1 { s += " x\(count)" }
             return s
@@ -65,6 +73,8 @@ extension Command {
             return "label \(p) \(JSONString.encode(t))"
         case .clear:
             return "clear"
+        case .openApp(let name):
+            return "open-app \(JSONString.encode(name))"
         }
     }
 }

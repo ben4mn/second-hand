@@ -18,19 +18,33 @@ public struct RiskyWordMatcher: Hashable, Sendable {
 
     /// The first risky word found in `title`, with its category.
     public func match(_ title: String) -> (word: String, category: RiskCategory)? {
+        matches(title, all: false).first
+    }
+
+    /// Every risky word found in `title`, with its category, in the order `match` tries them
+    /// ("Send money" holds both "send" and the transfer phrase "send money").
+    public func matches(_ title: String) -> [(word: String, category: RiskCategory)] {
+        matches(title, all: true)
+    }
+
+    private func matches(_ title: String, all: Bool) -> [(word: String, category: RiskCategory)] {
         let folded = Self.fold(title)
-        guard !folded.isEmpty else { return nil }
+        guard !folded.isEmpty else { return [] }
         let tokens = Self.tokens(folded)
         let joined = " " + tokens.joined(separator: " ") + " "
+        var out: [(word: String, category: RiskCategory)] = []
         for (word, category) in words.sorted(by: { $0.key < $1.key }) {
             let w = Self.fold(word)
-            if w.unicodeScalars.contains(where: Self.isCJK) {
-                if folded.contains(w) { return (word, category) }
-            } else if joined.contains(" " + Self.tokens(w).joined(separator: " ") + " ") {
-                return (word, category)
+            let found = if w.unicodeScalars.contains(where: Self.isCJK) {
+                folded.contains(w)
+            } else {
+                joined.contains(" " + Self.tokens(w).joined(separator: " ") + " ")
             }
+            guard found else { continue }
+            out.append((word, category))
+            if !all { break }
         }
-        return nil
+        return out
     }
 
     static func fold(_ s: String) -> String {

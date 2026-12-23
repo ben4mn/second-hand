@@ -108,7 +108,12 @@ func harmlessTitlesPass(_ title: String) {
 @Test func customPolicyLists() {
     let p = DefaultSafetyPolicy(blockedBundleIDs: ["com.example.vault"], protectedSettingsWords: [])
     #expect(isBlock(p.review(click, context: ActionContext(frontmostBundleID: "com.example.vault"))))
-    #expect(p.review(click, context: ActionContext(frontmostBundleID: "com.apple.Terminal")) == .allow)
+    #expect(p.review(click, context: ActionContext(frontmostBundleID: "com.apple.keychainaccess")) == .allow, "the custom list replaces the defaults")
+    // Terminals come from `terminalApps` (one list), so they stay protected with a custom blocked list.
+    #expect(isBlock(p.review(click, context: ActionContext(frontmostBundleID: "com.apple.Terminal"))))
+    var noTerminals = p
+    noTerminals.terminalApps = [:]
+    #expect(noTerminals.review(click, context: ActionContext(frontmostBundleID: "com.apple.Terminal")) == .allow)
 }
 
 // MARK: - Credentials
@@ -203,4 +208,217 @@ func ordinaryTextIsNotACredential(_ text: String) {
     let log = AuditLog(directory: file) // a file, not a directory
     await log.record(AuditRecord(session: "a", seq: 1, frame: nil, command: "click 1,1", category: "pointer"))
     #expect(await log.failures == 1)
+}
+
+// MARK: - Sending needs a yes
+
+private func key(_ chords: [KeyChord]) -> ParsedCommand { ParsedCommand(seq: 1, frame: nil, sourceLine: "", command: .key(chords)) }
+private func typing(_ t: String) -> ParsedCommand { ParsedCommand(seq: 1, frame: nil, sourceLine: "", command: .type(t)) }
+
+@Test func returnInAMessagingAppsTextFieldIsASend() {
+    let policy = DefaultSafetyPolicy()
+    let slack = ActionContext(frontmostBundleID: "com.tinyspeck.slackmacgap", targetAXTitle: "Message #general", targetAXRole: "AXTextArea")
+    #expect(policy.review(key([KeyChord([], .named(.return))]), context: slack) == .confirm(reason: "This would send what is typed in Slack."))
+    #expect(policy.review(key([KeyChord(.cmd, .named(.return))]), context: slack) == .confirm(reason: "This would send what is typed in Slack."))
+    #expect(policy.review(key([KeyChord(.shift, .named(.return))]), context: slack) == .allow, "shift+return starts a new line")
+    #expect(policy.review(typing("hi\nthere"), context: slack) == .confirm(reason: "This would send what is typed in Slack."), "a line break is a return")
+    #expect(policy.review(typing("hi there"), context: slack) == .allow)
+    let claude = ActionContext(frontmostBundleID: "com.anthropic.claudefordesktop", targetAXTitle: "Prompt", targetAXRole: "AXTextArea")
+    #expect(policy.review(key([KeyChord([], .named(.return))]), context: claude) == .confirm(reason: "This would send what is typed in Claude."))
+    let button = ActionContext(frontmostBundleID: "com.apple.mail", targetAXTitle: "Inbox", targetAXRole: "AXRow")
+    #expect(policy.review(key([KeyChord([], .named(.return))]), context: button) == .allow, "not in a text field")
+}
+
+@Test func inABrowserOnlyAMessageBoxIsASend() {
+    let policy = DefaultSafetyPolicy()
+    let compose = ActionContext(frontmostBundleID: "com.google.Chrome", targetAXTitle: "Write a message", targetAXRole: "AXTextArea")
+    #expect(policy.review(key([KeyChord([], .named(.return))]), context: compose) == .confirm(reason: "This would send what is typed in Chrome."))
+    let search = ActionContext(frontmostBundleID: "com.google.Chrome", targetAXTitle: "Search", targetAXRole: "AXTextField")
+    #expect(policy.review(key([KeyChord([], .named(.return))]), context: search) == .allow)
+    let other = ActionContext(frontmostBundleID: "com.apple.TextEdit", targetAXRole: "AXTextArea")
+    #expect(policy.review(key([KeyChord([], .named(.return))]), context: other) == .allow)
+}
+
+@Test func theMessagingListIsData() {
+    var policy = DefaultSafetyPolicy()
+    policy.messagingApps["com.example.chat"] = "Example Chat"
+    let ctx = ActionContext(frontmostBundleID: "com.example.chat", targetAXRole: "AXTextField")
+    #expect(policy.review(key([KeyChord([], .named(.return))]), context: ctx) == .confirm(reason: "This would send what is typed in Example Chat."))
+}
+
+// MARK: - Review 4, item F: the send rule's breadth
+
+@Test func appFamiliesCoverOtherBuildsAndWebApps() {
+    let table: [(listed: String, bundle: String, covered: Bool)] = [
+        ("com.google.Chrome", "com.google.Chrome", true),
+        ("com.google.Chrome", "com.google.Chrome.canary", true),
+        ("com.google.Chrome", "com.google.Chrome.beta", true),
+        ("com.google.Chrome", "com.google.Chrome.dev", true),
+        ("com.google.Chrome", "com.google.Chrome.app.kjgfgldnnfoeklkmfkjfagphfepbbdan", true),
+        ("com.hnc.Discord", "com.hnc.DiscordPTB", true),
+        ("com.hnc.Discord", "com.hnc.DiscordCanary", true),
+        ("org.mozilla.firefox", "org.mozilla.firefoxdeveloperedition", true),
+        ("com.apple.Safari", "com.apple.SafariTechnologyPreview", true),
+        ("com.microsoft.teams", "com.microsoft.teams2", false), // listed on its own
+        ("com.google.Chrome", "com.google.Chromex", false),
+        ("com.apple.mail", "com.apple.mailbox", false),
+        ("com.tinyspeck.slackmacgap", "com.tinyspeck.slackmacgap", true),
+    ]
+    for row in table {
+        #expect(AppFamily.covers(row.listed, row.bundle) == row.covered, "\(row.listed) covers \(row.bundle)")
+    }
+    #expect(AppFamily.lookup("com.microsoft.teams2", in: DefaultSafetyPolicy.defaultMessagingApps) == "Microsoft Teams", "both generations")
+    #expect(AppFamily.lookup("com.microsoft.teams", in: DefaultSafetyPolicy.defaultMessagingApps) == "Microsoft Teams")
+}
+
+@Test func theSendRuleCoversBoxesOfAnyRoleAndBrowserBoxesByTheirWords() {
+    let policy = DefaultSafetyPolicy()
+    let ret = key([KeyChord([], .named(.return))]), cmdRet = key([KeyChord(.cmd, .named(.return))])
+    let send = { (app: String) in SafetyVerdict.confirm(reason: "This would send what is typed in \(app).") }
+    // A listed app's box that reports role AXGroup, and an unknown role.
+    let discordPTB = ActionContext(frontmostBundleID: "com.hnc.DiscordPTB", targetAXRole: "AXGroup")
+    #expect(policy.review(ret, context: discordPTB) == send("Discord"))
+    #expect(policy.review(ret, context: ActionContext(frontmostBundleID: "com.tinyspeck.slackmacgap")) == send("Slack"))
+    // Browsers: Command+Return in anything that takes text.
+    let canaryBox = ActionContext(frontmostBundleID: "com.google.Chrome.canary", targetAXRole: "AXGroup")
+    #expect(policy.review(cmdRet, context: canaryBox) == send("Chrome"))
+    let pwa = ActionContext(frontmostBundleID: "com.google.Chrome.app.abcdef", targetAXRole: "AXTextField")
+    #expect(policy.review(cmdRet, context: pwa) == send("Chrome"), "a web app of the browser")
+    // Plain Return: a multi-line box that says what it is, by description, placeholder or window title.
+    let post = ActionContext(frontmostBundleID: "com.google.Chrome", targetAXRole: "AXTextArea", targetAXDescription: "Post text")
+    #expect(policy.review(ret, context: post) == send("Chrome"))
+    let placeholder = FocusFacts(bundleID: "com.google.Chrome", role: "AXGroup", placeholder: "Write a reply")
+    #expect(policy.review(ret, context: ActionContext(frontmostBundleID: "com.google.Chrome"), focus: placeholder) == send("Chrome"))
+    let window = FocusFacts(bundleID: "com.google.Chrome", role: "AXTextArea", windowTitle: "general (Channel) - Slack")
+    #expect(policy.review(ret, context: ActionContext(frontmostBundleID: "com.google.Chrome"), focus: window) == send("Chrome"), "a messaging product in the window title")
+    let search = FocusFacts(bundleID: "com.google.Chrome", role: "AXTextField", placeholder: "Search or type a message")
+    #expect(policy.review(ret, context: ActionContext(frontmostBundleID: "com.google.Chrome"), focus: search) == .allow, "a single-line field")
+    let doc = FocusFacts(bundleID: "com.google.Chrome", role: "AXTextArea", windowTitle: "Untitled document")
+    #expect(policy.review(ret, context: ActionContext(frontmostBundleID: "com.google.Chrome"), focus: doc) == .allow)
+    // The focused element's own app counts, not only the one in front.
+    let panel = FocusFacts(bundleID: "com.tinyspeck.slackmacgap", role: "AXTextArea")
+    #expect(policy.review(ret, context: ActionContext(frontmostBundleID: "com.apple.finder"), focus: panel) == send("Slack"))
+    // A line terminator other than \n, and keypad Enter's U+0003, in typed text.
+    let slack = ActionContext(frontmostBundleID: "com.tinyspeck.slackmacgap", targetAXRole: "AXTextArea")
+    #expect(policy.review(typing("hi\u{2028}"), context: slack) == send("Slack"))
+    #expect(policy.review(typing("hi\u{03}"), context: slack) == send("Slack"))
+}
+
+@Test func messagingMailAndTerminalAppsAreKnown() {
+    let policy = DefaultSafetyPolicy()
+    #expect(policy.isMessagingOrTerminal("com.apple.mail") && policy.isMessagingOrTerminal("com.googlecode.iterm2"))
+    #expect(policy.isMessagingOrTerminal("com.hnc.DiscordCanary"))
+    #expect(!policy.isMessagingOrTerminal("com.apple.TextEdit"))
+}
+
+
+// MARK: - Review 5
+
+@Test func onlyKnownDocumentEditorsKeepTypingAfterReturn() {
+    let policy = DefaultSafetyPolicy()
+    let table: [(String, Bool)] = [
+        ("com.apple.TextEdit", true), ("com.apple.Notes", true), ("com.apple.Stickies", true), ("com.apple.iWork.Pages", true),
+        ("com.microsoft.Word", true), ("com.barebones.bbedit", true), ("com.sublimetext.4", true), ("com.coteditor.CotEditor", true),
+        ("md.obsidian", true), ("net.shinyfrog.bear", true), ("pro.writer.mac", true), ("com.ulyssesapp.mac", true),
+        ("com.google.Chrome", false), ("com.apple.Safari", false), ("com.tinyspeck.slackmacgap", false), ("com.apple.Terminal", false),
+        ("com.microsoft.VSCode", false), ("com.apple.dt.Xcode", false), ("com.example.chirp", false),
+    ]
+    for (bundle, editor) in table { #expect(policy.isDocumentEditor(bundle) == editor, "\(bundle)") }
+}
+
+@Test func moreChatAndMailAppsAreListed() {
+    let policy = DefaultSafetyPolicy()
+    let ret = key([KeyChord([], .named(.return))])
+    for (bundle, name) in [("im.riot.app", "Element"), ("org.mozilla.thunderbird", "Thunderbird"), ("Mattermost.Desktop", "Mattermost"),
+                           ("com.tencent.xinWeChat", "WeChat"), ("Cisco-Systems.Spark", "Webex")] {
+        #expect(policy.review(ret, context: ActionContext(frontmostBundleID: bundle, targetAXRole: "AXTextArea"))
+                == .confirm(reason: "This would send what is typed in \(name)."), "\(bundle)")
+    }
+}
+
+@Test func sendWordsMatchWholeWords() {
+    let policy = DefaultSafetyPolicy()
+    let ret = key([KeyChord([], .named(.return))])
+    let essay = FocusFacts(bundleID: "com.google.Chrome", role: "AXTextArea", windowTitle: "My Essay - Docs")
+    #expect(policy.review(ret, context: ActionContext(frontmostBundleID: "com.google.Chrome"), focus: essay) == .allow, "\"say\" is not in \"Essay\"")
+    let messages = FocusFacts(bundleID: "com.google.Chrome", role: "AXTextArea", placeholder: "Messages")
+    #expect(policy.review(ret, context: ActionContext(frontmostBundleID: "com.google.Chrome"), focus: messages) == .confirm(reason: "This would send what is typed in Chrome."))
+    #expect(DefaultSafetyPolicy.hasWord("say", in: "What do you say?") && !DefaultSafetyPolicy.hasWord("say", in: "essay"))
+}
+
+
+// MARK: - Review 6: protected apps
+
+@Test func protectedAppsMatchAsFamiliesIgnoringCase() {
+    let policy = DefaultSafetyPolicy()
+    let table: [(String, Bool)] = [
+        ("com.apple.Terminal", true), ("COM.APPLE.TERMINAL", true), ("com.googlecode.iterm2.nightly", true), ("org.alacritty", true),
+        ("co.zeit.hyper", true), ("org.tabby", true), ("com.apple.ScriptEditor2", true), ("com.apple.Automator", true),
+        ("com.apple.installer", true), ("com.apple.loginwindow", true), ("com.1password.1password.beta", true),
+        ("com.apple.calculator", false), ("com.apple.TerminalHelperX", false), ("com.example.automator", false),
+    ]
+    for (bundle, protected) in table { #expect(policy.isProtected(bundle) == protected, "\(bundle)") }
+    let open = ParsedCommand(seq: 1, frame: nil, sourceLine: "", command: .openApp("x"))
+    #expect(policy.review(open, context: ActionContext(frontmostBundleID: "com.googlecode.iterm2.nightly"))
+            == .block(reason: "com.googlecode.iterm2.nightly is protected; Second Hand does not operate it"))
+    let click = ParsedCommand(seq: 1, frame: nil, sourceLine: "", command: .click(at: nil, button: .left, count: 1))
+    #expect(policy.review(click, context: ActionContext(frontmostBundleID: "org.alacritty")) == .block(reason: "org.alacritty is protected; Second Hand does not operate it"),
+            "for every input, not only open-app")
+}
+
+@Test func everyTerminalIsProtectedFromOneList() {
+    for bundle in DefaultSafetyPolicy.defaultTerminalApps.keys {
+        #expect(DefaultSafetyPolicy.defaultBlockedBundleIDs.contains(bundle), "\(bundle)")
+    }
+    var policy = DefaultSafetyPolicy(blockedBundleIDs: [])
+    policy.terminalApps["com.example.term"] = "Term"
+    #expect(policy.isProtected("com.example.term"), "a terminal added to the list is protected at once")
+}
+
+// MARK: - The owner of the target, whatever the app in front says
+
+/// Review 22 Dec: System Settings in front, a Second Hand panel holds key focus, so the app in
+/// front reads as Second Hand; a click on the "Privacy & Security" row must still be refused,
+/// because System Settings owns what the click reaches.
+@Test func theSettingsPaneRuleGoesByTheOwnerOfTheTarget() {
+    let policy = DefaultSafetyPolicy()
+    let click = cmd(.click(at: ActionPoint(300, 200), button: .left, count: 1))
+    let ownPanelInFront = ActionContext(frontmostBundleID: "com.secondhand.app", targetAXTitle: "Privacy & Security", targetAXRole: "AXRow",
+                                        pointerOwnerBundleIDs: ["com.apple.systempreferences"], pointerTargetBundleIDs: ["com.apple.systempreferences"])
+    #expect(policy.review(click, context: ownPanelInFront) == .block(reason: "System Settings privacy and security panes are protected"))
+    // A pane hosted by its extension process counts too.
+    var extensionOwned = ownPanelInFront
+    extensionOwned.pointerTargetBundleIDs = ["com.apple.settings.PrivacySecurity.extension"]
+    #expect(policy.review(click, context: extensionOwned) == .block(reason: "System Settings privacy and security panes are protected"))
+    // Keys and typing go by the owner of the keyboard focus.
+    let keys = ParsedCommand(seq: 1, frame: nil, sourceLine: "", command: .key([KeyChord([], .named(.space))]))
+    let focusInSettings = ActionContext(frontmostBundleID: "com.secondhand.app", targetAXTitle: "Screen & System Audio Recording",
+                                        keyboardOwnerBundleIDs: ["com.apple.systempreferences"], keyboardTargetBundleID: "com.apple.systempreferences")
+    #expect(policy.review(keys, context: focusInSettings) == .block(reason: "System Settings privacy and security panes are protected"))
+}
+
+/// The same while our own panel holds key: a click on an ordinary app still runs.
+@Test func aClickOnAnOrdinaryAppWhileOurPanelHoldsKeyStillRuns() {
+    let policy = DefaultSafetyPolicy()
+    let click = cmd(.click(at: ActionPoint(300, 200), button: .left, count: 1))
+    let ordinary = ActionContext(frontmostBundleID: "com.secondhand.app", targetAXTitle: "Bold", targetAXRole: "AXButton",
+                                 pointerOwnerBundleIDs: ["com.apple.TextEdit"], pointerTargetBundleIDs: ["com.apple.TextEdit"])
+    #expect(policy.review(click, context: ordinary) == .allow)
+    let wallpaper = ActionContext(frontmostBundleID: "com.secondhand.app", targetAXTitle: "Wallpaper",
+                                  pointerOwnerBundleIDs: ["com.apple.systempreferences"], pointerTargetBundleIDs: ["com.apple.systempreferences"])
+    #expect(policy.review(click, context: wallpaper) == .allow, "other Settings panes are not protected")
+}
+
+/// Protected apps already went by the target's owner (`protectedTarget`): kept, whatever the
+/// app in front says.
+@Test func aProtectedAppIsRefusedByTheOwnerOfTheTarget() {
+    let policy = DefaultSafetyPolicy()
+    let click = cmd(.click(at: ActionPoint(300, 200), button: .left, count: 1))
+    let terminalUnderPointer = ActionContext(frontmostBundleID: "com.secondhand.app", pointerOwnerBundleIDs: ["com.apple.Terminal"],
+                                             pointerTargetBundleIDs: ["com.apple.Terminal"])
+    #expect(policy.review(click, context: terminalUnderPointer) == .block(reason: "com.apple.Terminal is protected; Second Hand does not operate it"))
+    let typingIntoTerminal = ActionContext(frontmostBundleID: "com.secondhand.app", keyboardOwnerBundleIDs: ["com.apple.Terminal"],
+                                           keyboardTargetBundleID: "com.apple.Terminal")
+    #expect(policy.review(ParsedCommand(seq: 1, frame: nil, sourceLine: "", command: .type("ls")), context: typingIntoTerminal)
+        == .block(reason: "com.apple.Terminal is protected; Second Hand does not operate it"))
 }

@@ -33,16 +33,22 @@ targets:
     info:
       path: App/SecondHand/Info.plist
       properties:
-        CFBundleDisplayName: Second Hand
-        CFBundleName: Second Hand
-        CFBundleShortVersionString: "0.2.0"
+        # A QA copy sets SH_DISPLAY_NAME and SH_BUNDLE_ID (scripts/build-qa.sh).
+        CFBundleDisplayName: $(SH_DISPLAY_NAME)
+        CFBundleName: $(SH_DISPLAY_NAME)
+        CFBundleShortVersionString: "0.3.0"
         CFBundleVersion: "1"
+        # Shown in the menu after the version ("0.3.0 (test build 1)"). Empty for a release.
+        SHBuildMarker: ""
         LSApplicationCategoryType: public.app-category.productivity
         LSUIElement: true
         NSMicrophoneUsageDescription: Second Hand listens to your voice so you can talk to the agent while it works.
         NSScreenCaptureUsageDescription: Second Hand watches the screen so the agent can see what it is doing.
         NSSpeechRecognitionUsageDescription: Second Hand turns your speech into text on this Mac so you can talk to the agent.
         NSHumanReadableCopyright: Copyright 2026 Ben Foreman. Apache-2.0.
+        # Plain http to this Mac and the local network (local models); nothing wider.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
     entitlements:
       path: App/SecondHand/SecondHand.entitlements
       properties:
@@ -51,7 +57,9 @@ targets:
     settings:
       base:
         PRODUCT_NAME: Second Hand
-        PRODUCT_BUNDLE_IDENTIFIER: com.ben4mn.secondhand
+        SH_BUNDLE_ID: com.ben4mn.secondhand
+        SH_DISPLAY_NAME: Second Hand
+        PRODUCT_BUNDLE_IDENTIFIER: $(SH_BUNDLE_ID)
         PRODUCT_MODULE_NAME: SecondHandApp
         ENABLE_HARDENED_RUNTIME: YES
         CODE_SIGN_STYLE: Manual

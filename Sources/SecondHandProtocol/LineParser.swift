@@ -36,23 +36,69 @@ enum LinePrefix {
         return .start(i)
     }
 
-    enum TypeOpen: Equatable { case body(Int), maybe, no }
+    /// `frame <id>` at the start of a line that goes on with a command: the frame, and the
+    /// byte offset right after its id.
+    struct FramePrefix: Equatable {
+        let id: FrameID
+        let end: Int
+    }
 
-    /// For streaming: does this partial line open a `type "` command, and where does
-    /// the string body start? Must agree exactly with `LineParser`.
+    enum TypeOpen: Equatable { case body(Int, frame: FramePrefix?), maybe, no }
+
+    /// For streaming: does this partial line open a `type "` command (alone or after a
+    /// `frame <id>` prefix), and where does the string body start? Must agree exactly with
+    /// `LineParser`.
     static func typeOpen(_ b: [UInt8], end: Int) -> TypeOpen {
         guard case .start(let s) = skip(b, end: end, final: false) else { return .maybe }
-        let kw: [UInt8] = Array("type".utf8)
-        for k in 0..<4 {
-            guard s + k < end else { return .maybe }
-            if lower(b[s + k]) != kw[k] { return .no }
+        var t = s
+        var prefix: FramePrefix?
+        switch framePrefix(b, from: s, end: end) {
+        case .maybe: return .maybe
+        case .no: break
+        case .found(let p, let next):
+            prefix = p
+            t = next
         }
-        var j = s + 4
+        switch keyword("type", b, from: t, end: end) {
+        case .maybe: return .maybe
+        case .no: return .no
+        case .found(let j): return b[j] == 0x22 ? .body(j + 1, frame: prefix) : .no
+        }
+    }
+
+    private enum PrefixMatch: Equatable { case found(FramePrefix, next: Int), maybe, no }
+    private enum KeywordMatch: Equatable { case found(Int), maybe, no }
+
+    /// `frame <id>` and the spaces after it, followed by more text.
+    private static func framePrefix(_ b: [UInt8], from s: Int, end: Int) -> PrefixMatch {
+        switch keyword("frame", b, from: s, end: end) {
+        case .maybe: return .maybe
+        case .no: return .no
+        case .found(let w):
+            var j = w
+            while j < end, !isSpace(b[j]) { j += 1 }
+            guard j < end else { return .maybe } // the id may go on
+            guard let id = LineParser.frameID(String(decoding: b[w..<j].map(lower), as: UTF8.self)) else { return .no }
+            var k = j
+            while k < end, isSpace(b[k]) { k += 1 }
+            guard k < end else { return .maybe }
+            return .found(FramePrefix(id: id, end: j), next: k)
+        }
+    }
+
+    /// `kw` (any case), at least one space, and the spaces after it: where the next word starts.
+    private static func keyword(_ kw: String, _ b: [UInt8], from s: Int, end: Int) -> KeywordMatch {
+        let k = Array(kw.utf8)
+        for n in 0..<k.count {
+            guard s + n < end else { return .maybe }
+            if lower(b[s + n]) != k[n] { return .no }
+        }
+        var j = s + k.count
         guard j < end else { return .maybe }
         guard isSpace(b[j]) else { return .no }
         while j < end, isSpace(b[j]) { j += 1 }
         guard j < end else { return .maybe }
-        return b[j] == 0x22 ? .body(j + 1) : .no
+        return .found(j)
     }
 }
 
@@ -150,6 +196,33 @@ struct ArgScanner {
         return try point()
     }
 
+    /// An element id `eN` (any case, N 1 or more) at the cursor; nil when the next word
+    /// does not start with `e`. `e0`, `e-3`, `ex` and `e` are errors.
+    mutating func optionalElement() throws -> ElementID? {
+        skipSpaces()
+        guard let c = peek(), lower(c) == 0x65 else { return nil } // e
+        let w = word() ?? ""
+        let digits = w.dropFirst()
+        guard !digits.isEmpty, digits.utf8.allSatisfy(isDigit) else { throw ArgError(message: "bad element id '\(w)'") }
+        guard digits.count <= 7, let n = Int(digits), n >= 1 else { throw ArgError(message: "element id out of range '\(w)'") }
+        return ElementID(n)
+    }
+
+    /// A label in quotes (`"Save"`, a JSON string like `type`'s) at the cursor; nil when the
+    /// next character is not `"`. Unterminated or blank labels are errors: a click must name
+    /// exactly what it means.
+    mutating func optionalLabel() throws -> String? {
+        skipSpaces()
+        guard peek() == 0x22 else { return nil }
+        i += 1
+        let d = JSONString.decode(b, from: i, end: end, final: true)
+        i = d.next
+        guard d.closed else { throw ArgError(message: "unterminated label") }
+        let label = String(decoding: d.bytes, as: UTF8.self)
+        guard !label.allSatisfy(\.isWhitespace) else { throw ArgError(message: "empty label") }
+        return label
+    }
+
     /// Optional `,` separator between numbers (spaces also separate).
     mutating func comma() { skipSpaces(); _ = eat(0x2C) }
 
@@ -193,10 +266,31 @@ struct ArgScanner {
     }
 }
 
-enum LineOutcome {
+indirect enum LineOutcome {
     case ignorable
     case command(Command, notes: [String])
     case issue(ParseIssue.Kind, String)
+    /// `frame <id> <command>` on one line: the binding, then what the rest of the line gave
+    /// (a `.command` or an `.invalidArguments` issue), as if they were two lines.
+    case framed(FrameID, split: FrameSplit, rest: LineOutcome)
+}
+
+extension LineOutcome {
+    /// A command line that did not parse: an `invalidArguments` issue, also after a frame prefix.
+    var failedToParse: Bool {
+        switch self {
+        case .issue(.invalidArguments, _): true
+        case .framed(_, _, let rest): rest.failedToParse
+        default: false
+        }
+    }
+}
+
+/// Where a `frame <id> <command>` line splits: the frame part ends at `prefixEnd` (right
+/// after the id), the command starts at `restStart`. Byte offsets into the line.
+struct FrameSplit: Equatable {
+    let prefixEnd: Int
+    let restStart: Int
 }
 
 enum LineParser {
@@ -210,32 +304,67 @@ enum LineParser {
         if b[i] == 0x23 { return .ignorable } // # comment
         if i + 2 < end, b[i] == b[i + 1], b[i] == b[i + 2], b[i] == 0x60 || b[i] == 0x7E { return .ignorable } // ``` or ~~~
         guard case .start(let s) = LinePrefix.skip(b, end: end, final: true) else { return .ignorable }
+        return command(b, at: s, end: end, framePrefixAllowed: true)
+    }
+
+    /// The frame id in a `frame` line's id word (lowercased): `12`, `f12`, `#12`.
+    static func frameID(_ word: String) -> FrameID? {
+        var w = word
+        if w.hasPrefix("f") || w.hasPrefix("#") { w.removeFirst() }
+        return UInt64(w).map(FrameID.init)
+    }
+
+    /// The command whose keyword starts at `s`. A `frame` line may carry one more command
+    /// (never another `frame`) after its id.
+    ///
+    /// Commands are written in lower case. A line whose keyword is not all lower case
+    /// (`Click`, `Wait`, `FRAME`) and does not parse is prose (`notACommand`), not a command
+    /// that failed: `Click "=" to see the total.` must not stop the turn. One that parses in
+    /// full is a command, as before (`Click e12`).
+    private static func command(_ b: [UInt8], at s: Int, end: Int, framePrefixAllowed: Bool) -> LineOutcome {
         var j = s
         while j < end, !isSpace(b[j]) { j += 1 }
         let keyword = String(decoding: b[s..<j].map(lower), as: UTF8.self)
+        let lowerCase = !b[s..<j].contains { (0x41...0x5A).contains($0) }
         var sc = ArgScanner(b: b, i: j, end: end)
+        if keyword == "frame" {
+            guard framePrefixAllowed else { return .issue(.notACommand, "not a command") }
+            let outcome = frame(&sc)
+            return !lowerCase && outcome.failedToParse ? .issue(.notACommand, "not a command") : outcome
+        }
         do {
             guard let cmd = try parseArgs(keyword, &sc) else {
                 return .issue(.notACommand, "not a command")
             }
             return .command(cmd, notes: sc.notes)
         } catch let e as ArgError {
-            return .issue(.invalidArguments, "\(keyword): \(e.message)")
+            return lowerCase ? .issue(.invalidArguments, "\(keyword): \(e.message)") : .issue(.notACommand, "not a command")
         } catch {
-            return .issue(.invalidArguments, "\(keyword): \(error)")
+            return lowerCase ? .issue(.invalidArguments, "\(keyword): \(error)") : .issue(.notACommand, "not a command")
+        }
+    }
+
+    /// `frame <id>`, alone or followed by a command on the same line (`frame 3 click 5,5`,
+    /// the same as the two lines `frame 3` and `click 5,5`). Text after the id that is not a
+    /// command is an error, as before.
+    private static func frame(_ s: inout ArgScanner) -> LineOutcome {
+        guard let w = s.word() else { return .issue(.invalidArguments, "frame: expected frame id") }
+        guard let id = frameID(w) else { return .issue(.invalidArguments, "frame: bad frame id") }
+        let prefixEnd = s.i
+        if s.isDone() { return .command(.frame(id), notes: []) }
+        let restStart = s.i
+        let rest = command(s.b, at: restStart, end: s.end, framePrefixAllowed: false)
+        switch rest {
+        case .command, .issue(.invalidArguments, _):
+            return .framed(id, split: FrameSplit(prefixEnd: prefixEnd, restStart: restStart), rest: rest)
+        default:
+            return .issue(.invalidArguments, "frame: unexpected text: \(String(decoding: s.b[restStart..<s.end], as: UTF8.self))")
         }
     }
 
     // swiftlint:disable:next cyclomatic_complexity function_body_length
     private static func parseArgs(_ kw: String, _ s: inout ArgScanner) throws -> Command? {
         switch kw {
-        case "frame":
-            guard var w = s.word() else { throw ArgError(message: "expected frame id") }
-            if w.hasPrefix("f") || w.hasPrefix("#") { w.removeFirst() }
-            guard let id = UInt64(w) else { throw ArgError(message: "bad frame id") }
-            try s.requireEnd()
-            return .frame(FrameID(id))
-
         case "move":
             let p = try s.point()
             var speed: MoveSpeed?
@@ -398,13 +527,28 @@ enum LineParser {
             try s.requireEnd()
             return .clear
 
+        case "open-app":
+            let name = try s.string("app name")
+            guard !name.trimmingCharacters(in: .whitespaces).isEmpty else { throw ArgError(message: "empty app name") }
+            try s.requireEnd()
+            return .openApp(name)
+
         default:
             return nil
         }
     }
 
+    /// `click [x,y | eN | "Label" | eN "Label"] [left|right|middle] [xN]` and its aliases.
     private static func click(_ s: inout ArgScanner, _ button: MouseButton, _ count: Int) throws -> Command {
-        var at = try s.optionalPoint()
+        let element = try s.optionalElement()
+        let label = try s.optionalLabel()
+        let target: ElementTarget? = switch (element, label) {
+        case let (id?, l?): .idAndLabel(id, l)
+        case let (id?, nil): .id(id)
+        case let (nil, l?): .label(l)
+        case (nil, nil): nil
+        }
+        var at = target == nil ? try s.optionalPoint() : nil
         var button = button, count = count
         while !s.isDone() {
             let w = s.word()!
@@ -412,12 +556,13 @@ enum LineParser {
                 button = b
             } else if w.hasPrefix("x"), let n = Int(w.dropFirst()), (1...10).contains(n) {
                 count = n
-            } else if w == "at", at == nil {
+            } else if w == "at", at == nil, target == nil {
                 at = try s.point()
             } else {
                 throw ArgError(message: "unexpected '\(w)'")
             }
         }
+        if let target { return .clickElement(target, button: button, count: count) }
         return .click(at: at, button: button, count: count)
     }
 

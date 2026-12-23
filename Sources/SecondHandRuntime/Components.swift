@@ -53,11 +53,22 @@ public struct SessionComponents: Sendable {
     /// `.actor` is required. Other roles are optional; a missing role falls back to the actor.
     public var sessions: [ModelRole: RoleSession]
     public var lifecycle: ComponentLifecycle
+    /// The real screen and input (`LiveEnvironment`): such a run must have a source of
+    /// element identities (`TargetIdentifying`) to compare keyboard focus with, or it does
+    /// not start. Scripted and test runs leave it false.
+    public var live = false
+    /// The name of the running app with a bundle id, nil when none runs (or for Second
+    /// Hand itself). A pause because another app came to the front names the app the agent
+    /// was working in with it. Nil: the pause says "the app the agent was working in".
+    public var appName: (@Sendable (String) -> String?)?
+    /// The element list of the front window, for the actor's turns and `click eN`
+    /// (`AXElementSource` in a live run). Nil: no list, and a click by id is not run.
+    public var elements: (any ElementSource)?
 
     public init(frames: any FrameSource, executor: any ActionExecutor, overlay: any OverlayRenderer,
                 context: (any ActionContextProvider)? = nil, safety: any SafetyPolicy, audit: (any AuditSink)? = nil,
                 clock: any TimeSource = SystemTimeSource(), sessions: [ModelRole: RoleSession],
-                lifecycle: ComponentLifecycle = ComponentLifecycle()) {
+                lifecycle: ComponentLifecycle = ComponentLifecycle(), elements: (any ElementSource)? = nil) {
         self.frames = frames
         self.executor = executor
         self.overlay = overlay
@@ -67,6 +78,7 @@ public struct SessionComponents: Sendable {
         self.clock = clock
         self.sessions = sessions
         self.lifecycle = lifecycle
+        self.elements = elements
     }
 }
 

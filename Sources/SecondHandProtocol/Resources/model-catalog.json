@@ -426,6 +426,25 @@
       }
     },
     {
+      "id": "anthropic-instant",
+      "name": "Anthropic Instant",
+      "summary": "Haiku acts, watches and checks safety. No planner.",
+      "setup": {
+        "actor": {
+          "provider": "anthropic",
+          "modelID": "claude-haiku-5-5"
+        },
+        "watcher": {
+          "provider": "anthropic",
+          "modelID": "claude-haiku-5-5"
+        },
+        "safety": {
+          "provider": "anthropic",
+          "modelID": "claude-haiku-5-5"
+        }
+      }
+    },
+    {
       "id": "gemini-live",
       "name": "Gemini Live",
       "summary": "A live Gemini session acts on streamed video and voice; Flash-Lite watches. Needs the live session (not built yet).",

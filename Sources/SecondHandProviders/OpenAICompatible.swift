@@ -42,16 +42,16 @@ public struct OpenAICompatibleOptions: Hashable, Sendable {
 
 /// Any OpenAI-compatible `/chat/completions` server with `stream: true` and images as
 /// `image_url` data URIs. Caching is whatever the server does with a byte-stable prefix.
-public final class OpenAICompatibleSession: ModelSession {
+public final class OpenAICompatibleSession: TurnRetracting {
     public let capabilities: ProviderCapabilities
     let core: SessionCore
 
     public init(options: OpenAICompatibleOptions, capabilities: ProviderCapabilities = OpenAICompatibleSession.defaultCapabilities,
                 keys: any APIKeyResolver = KeychainKeyResolver(), environment: ProviderEnvironment = ProviderEnvironment(),
-                sessionOptions: SessionOptions = SessionOptions()) {
+                sessionOptions: SessionOptions = SessionOptions(), connections: ProviderConnections? = nil) {
         self.capabilities = capabilities
         core = SessionCore(wire: OpenAICompatibleWire(options: options, sessionOptions: sessionOptions), keys: keys,
-                           environment: environment, options: sessionOptions)
+                           environment: environment, options: sessionOptions, connections: connections)
     }
 
     public static let defaultCapabilities = ProviderCapabilities(preferredCoordinates: .pixels, maxImageLongSide: 1280, supportsPromptCaching: false)
@@ -60,6 +60,7 @@ public final class OpenAICompatibleSession: ModelSession {
     public func start(_ config: SessionConfig) async throws { try await core.start(config) }
     public func send(_ input: TurnInput) async throws { try await core.send(input) }
     public func interrupt() async { await core.interrupt() }
+    public func retractTurn() async { await core.retractTurn() }
     public func close() async { await core.close() }
 }
 
@@ -85,7 +86,8 @@ struct OpenAICompatibleWire: WireAdapter {
         let space = ctx.config.coordinateSpace
         var messages: [[String: Any]] = [["role": "system", "content": ctx.config.systemPrompt]]
         for h in ctx.history {
-            messages.append(["role": "user", "content": content(TurnRenderer.parts(h.input, includeImages: h.includeImages, space: space, resize: ctx.imageResize))])
+            messages.append(["role": "user", "content": content(TurnRenderer.parts(h.input, includeImages: h.includeImages, current: false, space: space,
+                                                                                   resize: ctx.imageResize))])
             messages.append(["role": "assistant", "content": h.output])
         }
         var current = TurnRenderer.parts(ctx.input, includeImages: true, space: space, resize: ctx.imageResize)
@@ -105,7 +107,7 @@ struct OpenAICompatibleWire: WireAdapter {
     private func content(_ parts: [TurnPart]) -> [[String: Any]] {
         parts.map { p in
             switch p {
-            case .text(let t): return ["type": "text", "text": t]
+            case .text(let t), .elements(let t): return ["type": "text", "text": t]
             case .image(let f):
                 var url: [String: Any] = ["url": TurnRenderer.dataURI(f)]
                 if let d = options.imageDetail { url["detail"] = d }

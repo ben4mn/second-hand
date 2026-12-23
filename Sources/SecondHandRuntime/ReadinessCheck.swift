@@ -11,27 +11,43 @@ import UniformTypeIdentifiers
 /// Readiness probes drawn offscreen: a plain window with labeled buttons, one target
 /// per probe. Nothing touches the real screen, so the check is safe to run any time.
 public struct SyntheticProbeSource: ReadinessProbeSource {
-    /// Logical screen size in points (and picture size before downscaling).
+    /// The default logical screen size in points (and picture size before downscaling).
     public static let screen = CGSize(width: 1280, height: 800)
     public static let labels = ["Save", "Cancel", "Open", "Share", "Delete", "Print", "Export", "Help", "Settings", "Next", "Back", "Done"]
 
     public var count: Int
     public var maxLongSide: Int
     public var seed: UInt64
+    /// The screen the probes are drawn on, in points; the window sits in its middle.
+    public var screen: CGSize
+    /// The picture size, as the loop would send it for that screen (nil: `screen` shrunk to
+    /// fit `maxLongSide`).
+    public var picture: CGSize?
 
     public init(count: Int = 10, maxLongSide: Int = 1280, seed: UInt64 = 7) {
         self.count = count
         self.maxLongSide = maxLongSide
         self.seed = seed
+        screen = Self.screen
+    }
+
+    /// Probes drawn on a screen of `screen` points and sent at `picture` pixels: the size
+    /// the loop really sends on that display (`LivePicture.size`).
+    public init(count: Int = 10, screen: CGSize, picture: CGSize, seed: UInt64 = 7) {
+        self.init(count: count, maxLongSide: Int(max(picture.width, picture.height)), seed: seed)
+        self.screen = screen
+        self.picture = picture
     }
 
     public func probes() async throws -> [ReadinessProbe] {
         var rng = SplitMix(seed: seed)
         var out: [ReadinessProbe] = []
+        // The layout is made for the default screen; on another one it is centred.
+        let dx = max(0, (screen.width - Self.screen.width) / 2), dy = max(0, (screen.height - Self.screen.height) / 2)
         for i in 0..<count {
-            let layout = Self.layout(rng: &rng)
+            let layout = Self.layout(rng: &rng).map { Button(label: $0.label, rect: $0.rect.offsetBy(dx: dx, dy: dy)) }
             let target = layout[Int(rng.next() % UInt64(layout.count))]
-            let frame = try Self.render(layout, id: FrameID(UInt64(i + 1)), maxLongSide: maxLongSide)
+            let frame = try Self.render(layout, id: FrameID(UInt64(i + 1)), maxLongSide: maxLongSide, screen: screen, picture: picture)
             out.append(.rect(frame, instruction: "Click the \"\(target.label)\" button. Write only the click command.", target: target.rect))
         }
         return out
@@ -62,14 +78,18 @@ public struct SyntheticProbeSource: ReadinessProbeSource {
         return out
     }
 
-    static func render(_ buttons: [Button], id: FrameID, maxLongSide: Int) throws -> SentFrame {
+    static func render(_ buttons: [Button], id: FrameID, maxLongSide: Int, screen: CGSize = Self.screen, picture: CGSize? = nil) throws -> SentFrame {
         let size = screen
-        let scale = min(1, Double(maxLongSide) / max(size.width, size.height))
-        let pw = Int((size.width * scale).rounded()), ph = Int((size.height * scale).rounded())
+        // Every type spelled out: Swift 6.2 reads the mixed CGFloat and Double of `map` and `??`
+        // as an optional Double.
+        let scale: Double = picture.map { Double($0.width) / max(1, Double(size.width)) }
+            ?? min(1, Double(maxLongSide) / Double(max(size.width, size.height)))
+        let pw: Int = picture.map { Int($0.width) } ?? Int((Double(size.width) * scale).rounded())
+        let ph: Int = picture.map { Int($0.height) } ?? Int((Double(size.height) * scale).rounded())
         guard let ctx = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: 0,
                                   space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
         else { throw RuntimeError("Could not draw the check picture") }
-        ctx.scaleBy(x: scale, y: scale)
+        ctx.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
         // Flip to top-left origin so rects match screen points.
         ctx.translateBy(x: 0, y: size.height)
         ctx.scaleBy(x: 1, y: -1)
@@ -144,11 +164,16 @@ public struct SetupChecker: Sendable {
     public var catalog: ModelCatalog
     public var factory: ProviderSessionFactory
     public var probeCount: Int
+    /// The display the probes are drawn for (points, pixels per point): the main display,
+    /// read when the check runs. Tests set a fixed one; a zero size draws the default screen.
+    public var display: (@Sendable () -> (points: CGSize, scale: CGFloat))
 
-    public init(catalog: ModelCatalog, factory: ProviderSessionFactory, probeCount: Int = 10) {
+    public init(catalog: ModelCatalog, factory: ProviderSessionFactory, probeCount: Int = 10,
+                display: @escaping @Sendable () -> (points: CGSize, scale: CGFloat) = { LivePicture.mainDisplay() }) {
         self.catalog = catalog
         self.factory = factory
         self.probeCount = probeCount
+        self.display = display
     }
 
     public struct Report: Hashable, Sendable {
@@ -161,7 +186,21 @@ public struct SetupChecker: Sendable {
         let session = try factory.makeSession(for: setup.actor)
         let prompt = try AgentPrompts.system(for: .actor, coordinateSpace: factory.capabilities(for: setup.actor).preferredCoordinates)
         let config = factory.config(for: setup.actor, role: .actor, systemPrompt: prompt)
-        return try await run(setup, actor: session, config: config)
+        var report = try await run(setup, actor: session, config: config)
+        // The measurement belongs to the server it ran on (the app and the CLI alike).
+        if setup.actor.provider == .openAICompatible {
+            report.result.server = factory.endpoints.openAICompatible.flatMap { ServerBinding($0.baseURL) }?.description
+        }
+        return report
+    }
+
+    /// The probes at the size the loop really sends this actor on `display` (the main display
+    /// by default): the capture sized for it, then its cap. Without a display, the default
+    /// 1280 x 800 screen at its cap.
+    static func probeSource(count: Int, for caps: ProviderCapabilities, display: (points: CGSize, scale: CGFloat)) -> SyntheticProbeSource {
+        guard display.points.width > 0, display.points.height > 0 else { return SyntheticProbeSource(count: count, maxLongSide: caps.maxImageLongSide) }
+        let picture = LivePicture.size(points: display.points, scale: display.scale, capture: LiveConfiguration.defaultCapture.sized(for: [caps]), role: caps)
+        return SyntheticProbeSource(count: count, screen: display.points, picture: picture.cgSize)
     }
 
     /// Runs against a given (unstarted) actor session. Closes it afterwards.
@@ -172,7 +211,7 @@ public struct SetupChecker: Sendable {
             await session.close()
             throw RuntimeError("Could not start \(setup.actor): \(Session.message(error))")
         }
-        let probes = try await SyntheticProbeSource(count: probeCount, maxLongSide: session.capabilities.maxImageLongSide).probes()
+        let probes = try await Self.probeSource(count: probeCount, for: session.capabilities, display: display()).probes()
         let result = await ReadinessCheckRunner().run(setup: setup, actor: session, probes: probes)
         await session.close()
         return Report(result: result, readiness: AgentReadiness.evaluate(setup, catalog: catalog, measured: result))

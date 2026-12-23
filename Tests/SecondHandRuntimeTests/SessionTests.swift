@@ -16,7 +16,8 @@ private let teardownOrder = ["releaseInput", "hideOverlay", "stopCapture", "clos
 
 @Test(.timeLimit(.minutes(3)))
 func fullLifecycleRunsTheTaskAndTearsDown() async throws {
-    let env = FakeEnvironment(turns: [[.action("click 100,100\n"), .action("key cmd+s\n"), .action("done \"saved\"\n")]])
+    // The `done` after the click waits for the next picture: the second turn says it.
+    let env = FakeEnvironment(turns: [[.action("click 100,100\n"), .action("key cmd+s\n"), .action("done \"saved\"\n")], [.action("done \"saved\"\n")]])
     let session = makeSession(env)
     let rec = EventRecorder(session)
 
@@ -45,7 +46,7 @@ func fullLifecycleRunsTheTaskAndTearsDown() async throws {
 
 @Test(.timeLimit(.minutes(3)))
 func eventsArriveInOrder() async throws {
-    let env = FakeEnvironment(turns: [[.action("click 10,10\n", after: .milliseconds(5)), .action("say \"hi\"\n"), .action("done\n")]])
+    let env = FakeEnvironment(turns: [[.action("click 10,10\n", after: .milliseconds(5)), .action("say \"hi\"\n"), .action("done\n")], [.action("done\n")]])
     let session = makeSession(env)
     let rec = EventRecorder(session)
     _ = await session.run(task: "x")
@@ -70,6 +71,22 @@ func eventsArriveInOrder() async throws {
     #expect(states.first == .thinking)
     #expect(states.contains(.acting))
     #expect(states.last == .idle)
+}
+
+@Test(.timeLimit(.minutes(3)))
+func theDoneCheckIsReportedAsActivity() async throws {
+    let watcher = ScriptedModelSession(turns: [[.action("YES\nsaved")]])
+    let env = FakeEnvironment(turns: [[.action("done \"saved\"\n")]], roles: [.watcher: watcher])
+    var agent = testAgentSettings()
+    agent.verifyDone = true
+    let session = makeSession(env, agent: agent)
+    let rec = EventRecorder(session)
+    #expect(await session.run(task: "x") == .done(summary: "saved", verified: true))
+    #expect(await rec.waitUntilFinished())
+    let activity = await rec.events.compactMap { e -> SessionActivity?? in if case .activity(let a) = e { a } else { nil } }
+    #expect(activity == [.checkingResult, nil], "the wait is named while it lasts, then cleared")
+    #expect(SessionEvent.activity(.planning).tag == "activity")
+    #expect([SessionActivity.planning, .checkingResult, .recovering].map(\.rawValue) == ["planning", "checkingResult", "recovering"])
 }
 
 @Test(.timeLimit(.minutes(3)))
@@ -252,12 +269,100 @@ func endPolicyTurnsTakeoverIntoStoppedAndErrorsIntoFailed() async {
     #expect(outcome.exitCode == 1)
 }
 
+// MARK: - Prompt ids
+
+/// The calls an app made before prompts had ids. They still answer whatever is pending.
+/// (Called through a protocol so the tests of the deprecated calls build without warnings.)
+private protocol LegacyAnswers {
+    func confirm(_ approved: Bool) async
+    func answer(_ text: String) async
+}
+extension Session: LegacyAnswers {}
+
+@Test(.timeLimit(.minutes(3)))
+func aStaleConfirmationIDIsIgnoredAndTheNewPromptStaysPending() async throws {
+    let safety = ScriptedModelSession(turns: [[.action("CONFIRM\nsends")], [.action("CONFIRM\nsends again")]])
+    let env = FakeEnvironment(turns: [[.action("click 5,5\n"), .action("click 6,6\n"), .action("done \"sent\"\n")], [.action("done \"sent\"\n")]],
+                              policy: ConfirmClicksPolicy(), roles: [.safety: safety])
+    let session = makeSession(env)
+    let rec = EventRecorder(session)
+    async let outcome = session.run(task: "email Pat twice")
+    let first = try #require(await rec.waitFor { $0.promptRequest != nil }?.promptRequest)
+    await session.confirm(id: first.id, approved: true)
+    let second = try #require(await rec.waitFor { ($0.promptRequest?.id).map { $0 != first.id } ?? false }?.promptRequest)
+    #expect(await eventually { await session.agentState == .waitingForUser(.confirmation(second.prompt.text)) })
+    await session.confirm(id: first.id, approved: true) // the double click on Allow, late
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(await session.agentState == .waitingForUser(.confirmation(second.prompt.text)), "still waiting for an answer to the second prompt")
+    #expect(await env.recording?.records.count == 1, "the second click waits for its own answer")
+    await session.confirm(id: second.id, approved: true)
+    #expect(await outcome == .done(summary: "sent", verified: nil))
+    #expect(await env.recording?.records.count == 2)
+}
+
+@Test(.timeLimit(.minutes(3)))
+func voiceCanNeverApproveAConfirmation() async throws {
+    let safety = ScriptedModelSession(turns: [[.action("CONFIRM\nsends")]])
+    let env = FakeEnvironment(turns: [[.action("click 5,5\n")], [.action("done \"left it\"\n")]],
+                              policy: ConfirmClicksPolicy(), roles: [.safety: safety])
+    let session = makeSession(env)
+    let rec = EventRecorder(session)
+    async let outcome = session.run(task: "email Pat")
+    let request = try #require(await rec.waitFor { $0.promptRequest != nil }?.promptRequest)
+    let voice: any VoiceTarget = session
+    await voice.userStartedSpeaking()
+    await voice.userFinishedSpeaking(Utterance(text: "yes, allow it"))
+    await voice.answer("yes")
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(await session.agentState == .waitingForUser(.confirmation(request.prompt.text)))
+    #expect(await env.recording?.records.isEmpty == true)
+    await session.confirm(id: request.id, approved: false)
+    #expect(await outcome == .done(summary: "left it", verified: nil))
+    #expect(await env.recording?.records.isEmpty == true)
+}
+
+/// The app still answers typed questions with `answer(_:)`, which voice uses too. An answer
+/// that is the utterance voice just reported is spoken; any other came from the HUD.
+@Test(.timeLimit(.minutes(3)))
+func anIdlessAnswerIsSpokenOnlyIfItIsTheUtteranceJustReported() async throws {
+    let env = FakeEnvironment(turns: [[.action("ask \"Which file?\"\n")], [.action("done \"opened\"\n")]])
+    let session = makeSession(env)
+    let rec = EventRecorder(session)
+    async let outcome = session.run(task: "open it")
+    #expect(await rec.waitFor { $0.promptRequest != nil } != nil)
+    #expect(await session.idlessAnswerSource("notes.txt") == .userInterface, "typed in the HUD")
+    await session.noteVoice(.utteranceEnded(Utterance(text: "notes.txt")))
+    #expect(await session.idlessAnswerSource("other.txt") == .userInterface, "not what was said")
+    await session.noteVoice(.utteranceEnded(Utterance(text: "notes.txt")))
+    #expect(await session.idlessAnswerSource(" notes.txt ") == .voice)
+    let legacy: any LegacyAnswers = session
+    await legacy.answer("notes.txt")
+    #expect(await outcome == .done(summary: "opened", verified: nil))
+}
+
+@Test(.timeLimit(.minutes(3)))
+func theCallsWithoutAnIDStillAnswerWhateverIsPending() async throws {
+    let safety = ScriptedModelSession(turns: [[.action("CONFIRM\nsends")]])
+    let env = FakeEnvironment(turns: [[.action("click 5,5\n"), .action("ask \"Which file?\"\n")], [.action("done \"ok\"\n")]],
+                              policy: ConfirmClicksPolicy(), roles: [.safety: safety])
+    let session = makeSession(env)
+    let rec = EventRecorder(session)
+    let legacy: any LegacyAnswers = session
+    async let outcome = session.run(task: "x")
+    #expect(await rec.waitFor { if case .prompt(.confirm) = $0 { true } else { false } } != nil)
+    await legacy.confirm(true)
+    #expect(await rec.waitFor { $0 == .prompt(.question("Which file?")) } != nil)
+    await legacy.answer("notes.txt")
+    #expect(await outcome == .done(summary: "ok", verified: nil))
+    #expect(await env.recording?.records.count == 1)
+}
+
 // MARK: - Confirm gates and questions
 
 @Test(.timeLimit(.minutes(3)))
-func confirmGateApproveRunsTheCommand() async {
+func confirmGateApproveRunsTheCommand() async throws {
     let safety = ScriptedModelSession(turns: [[.action("CONFIRM\nsends an email")]])
-    let env = FakeEnvironment(turns: [[.action("click 5,5\n"), .action("done \"sent\"\n")]],
+    let env = FakeEnvironment(turns: [[.action("click 5,5\n"), .action("done \"sent\"\n")], [.action("done \"sent\"\n")]],
                               policy: ConfirmClicksPolicy(), roles: [.safety: safety])
     let session = makeSession(env)
     let rec = EventRecorder(session)
@@ -267,7 +372,9 @@ func confirmGateApproveRunsTheCommand() async {
     #expect(reason.contains("Send"))
     #expect(await session.agentState == .waitingForUser(.confirmation(reason)))
     #expect(await env.recording?.records.isEmpty == true, "nothing runs before the user answers")
-    await session.confirm(true)
+    let request = try #require(await rec.waitFor { $0.promptRequest != nil }?.promptRequest)
+    #expect(request.prompt == .confirm(reason), "the id travels with the prompt")
+    await session.confirm(id: request.id, approved: true)
     #expect(await outcome == .done(summary: "sent", verified: nil))
     #expect(await env.recording?.commands.map(\.command) == [.click(at: ActionPoint(5, 5), button: .left, count: 1)])
     #expect(await safety.isClosed)
@@ -281,8 +388,8 @@ func confirmGateDenySkipsTheCommandAndTellsTheModel() async throws {
     let session = makeSession(env)
     let rec = EventRecorder(session)
     async let outcome = session.run(task: "email Pat")
-    #expect(await rec.waitFor { $0.isPrompt } != nil)
-    await session.confirm(false)
+    let request = try #require(await rec.waitFor { $0.promptRequest != nil }?.promptRequest)
+    await session.confirm(id: request.id, approved: false)
     #expect(await outcome == .done(summary: "left it", verified: nil))
     #expect(await env.recording?.records.isEmpty == true, "the click and the rest of the turn were dropped")
     let second = try #require(await env.actor.sentInputs.dropFirst().first)
@@ -296,7 +403,9 @@ func askWaitsForAnAnswer() async throws {
     let rec = EventRecorder(session)
     async let outcome = session.run(task: "open it")
     #expect(await rec.waitFor { $0.isPrompt } == .prompt(.question("Which file?")))
-    await session.answer("notes.txt")
+    let request = try #require(await rec.waitFor { $0.promptRequest != nil }?.promptRequest)
+    #expect(request.prompt == .question("Which file?"))
+    await session.answer(id: request.id, text: "notes.txt")
     #expect(await outcome == .done(summary: "opened", verified: nil))
     let second = try #require(await env.actor.sentInputs.dropFirst().first)
     #expect(second.notes.contains(.userAnswered("notes.txt")))
@@ -347,7 +456,7 @@ func aMeasuredCheckChangesTheGrade() {
 
 @Test(.timeLimit(.minutes(3)))
 func teardownRunsEveryStepEvenWhenComponentsThrow() async throws {
-    let env = FakeEnvironment(turns: [[.action("click 1,1\n"), .action("done \"ok\"\n")]])
+    let env = FakeEnvironment(turns: [[.action("click 1,1\n"), .action("done \"ok\"\n")], [.action("done \"ok\"\n")]])
     env.failing = ["releaseInput", "hideOverlay", "stopCapture"]
     let session = makeSession(env)
     let rec = EventRecorder(session)
@@ -381,7 +490,40 @@ func modelStartFailureIsReportedAndTornDown() async {
     let outcome = await session.run(task: "x")
     #expect(outcome == .failed("Could not start the actor model (fast-actor): HTTP 401: invalid key [redacted]"))
     #expect(outcome.exitCode == 1)
-    #expect(await env.log.calls == teardownOrder)
+    // Capture starts alongside the model sessions; the teardown stops it again.
+    #expect(await env.log.calls == ["startCapture"] + teardownOrder)
+}
+
+@Test(.timeLimit(.minutes(3)))
+func aModelStartFailureIsReportedBeforeACaptureFailure() async {
+    let env = FakeEnvironment(turns: [])
+    env.actorStartError = ModelError(kind: .auth, message: "HTTP 401: invalid key [redacted]")
+    env.failing = ["startCapture"]
+    let session = makeSession(env)
+    _ = EventRecorder(session)
+    #expect(await session.run(task: "x") == .failed("Could not start the actor model (fast-actor): HTTP 401: invalid key [redacted]"))
+}
+
+/// Every model session's start and the capture start wait until all five have begun: that
+/// only finishes at once if they run together (one after another, each would wait for
+/// the others in vain). No clock involved.
+@Test(.timeLimit(.minutes(3)))
+func modelSessionsAndCaptureStartTogether() async throws {
+    let env = FakeEnvironment(turns: [[.action("done \"ok\"\n")]])
+    let barrier = StartBarrier(expected: 5)
+    env.beforeCaptureStart = { await barrier.arrive() }
+    env.overrides[.actor] = GatedStartSession(env.actor) { await barrier.arrive() }
+    for role in [ModelRole.planner, .watcher, .safety] {
+        env.overrides[role] = GatedStartSession(ScriptedModelSession(turns: [])) { await barrier.arrive() }
+    }
+    let session = makeSession(env)
+    let rec = EventRecorder(session)
+    #expect(await session.warmUp())
+    #expect(await barrier.together, "the four model sessions and capture were starting at the same time")
+    #expect(await session.run(task: "x") == .done(summary: "ok", verified: nil))
+    #expect(await rec.waitUntilFinished())
+    let tags = await rec.tags
+    #expect(Array(tags.prefix(3)) == ["readiness", "preparing", "started"], "the events keep their order")
 }
 
 @Test(.timeLimit(.minutes(3)))

@@ -59,6 +59,35 @@ public enum MoveSpeed: String, Hashable, Sendable, Codable, CaseIterable {
     case smooth
 }
 
+/// What a click on a listed element names (`click e7`, `click "Save"`, `click e7 "Save"`).
+/// The agent loop picks the element from the list sent with the command's frame
+/// (`ElementListText.pick`), then finds it again at click time.
+public enum ElementTarget: Hashable, Sendable {
+    /// `e7`: the element listed under id 7.
+    case id(ElementID)
+    /// `"Save"`: the one listed element with this label.
+    case label(String)
+    /// `e7 "Save"`: element 7 when its label is "Save"; otherwise the one element labelled
+    /// "Save", if there is exactly one.
+    case idAndLabel(ElementID, String)
+
+    /// The id written, if any.
+    public var id: ElementID? {
+        switch self {
+        case .id(let id), .idAndLabel(let id, _): id
+        case .label: nil
+        }
+    }
+
+    /// The label written, if any.
+    public var label: String? {
+        switch self {
+        case .label(let l), .idAndLabel(_, let l): l
+        case .id: nil
+        }
+    }
+}
+
 /// What the agent loop does with a command. Used for routing.
 public enum CommandCategory: String, Hashable, Sendable, CaseIterable {
     /// `frame`: changes parser state only, nothing executes.
@@ -71,6 +100,9 @@ public enum CommandCategory: String, Hashable, Sendable, CaseIterable {
     case timing
     /// `say`, `ask`, `confirm`, `done`: handled by the agent loop and the UI.
     case user
+    /// `open-app`: run by the agent loop (it starts an app or brings it to the front; no
+    /// pointer, no keyboard).
+    case app
     /// Drawing commands, run by an `OverlayRenderer`. They never click.
     case overlay
 }
@@ -88,6 +120,11 @@ public enum Command: Hashable, Sendable {
     case move(to: ActionPoint, speed: MoveSpeed?)
     /// `click [x,y] [left|right|middle] [xN]`. `at == nil` clicks where the pointer is.
     case click(at: ActionPoint?, button: MouseButton, count: Int)
+    /// `click eN|"Label"|eN "Label" [left|right|middle] [xN]`: clicks the center of a listed
+    /// element of the element list sent with the turn. The agent loop picks the element by
+    /// its id or label, finds it again at click time (`ElementSource.locate`) and runs it as
+    /// a `click` at that point (`resolved(at:)`).
+    case clickElement(ElementTarget, button: MouseButton, count: Int)
     /// `drag x,y -> x,y` with the left button.
     case drag(from: ActionPoint, to: ActionPoint)
     /// `scroll dy[,dx] [at x,y]`, in wheel notches. Positive `dy` reveals content
@@ -136,12 +173,15 @@ public enum Command: Hashable, Sendable {
     /// `clear`: removes every overlay drawing.
     case clear
 
+    /// `open-app "Name"`: starts the named app, or brings it to the front if it runs.
+    case openApp(String)
+
     /// The canonical keyword of this command (`typeDelta` reports `type`).
     public var keyword: String {
         switch self {
         case .frame: "frame"
         case .move: "move"
-        case .click: "click"
+        case .click, .clickElement: "click"
         case .drag: "drag"
         case .scroll: "scroll"
         case .type, .typeDelta: "type"
@@ -160,6 +200,7 @@ public enum Command: Hashable, Sendable {
         case .box: "box"
         case .label: "label"
         case .clear: "clear"
+        case .openApp: "open-app"
         }
     }
 
@@ -167,21 +208,37 @@ public enum Command: Hashable, Sendable {
     public var category: CommandCategory {
         switch self {
         case .frame: .binding
-        case .move, .click, .drag, .scroll: .pointer
+        case .move, .click, .clickElement, .drag, .scroll: .pointer
         case .type, .typeDelta, .key: .keyboard
         case .hold(let t): if case .mouse = t { .pointer } else { .keyboard }
         case .release(let t): if case .key = t { .keyboard } else { .pointer }
         case .wait, .waitChange: .timing
         case .say, .ask, .confirm, .done: .user
         case .point, .circle, .arrow, .box, .label, .clear: .overlay
+        case .openApp: .app
         }
     }
 
     /// True for commands that send synthetic input to the Mac.
     public var isInput: Bool { category == .pointer || category == .keyboard }
 
+    /// The listed element this command targets (`click e7`, `click "Save"`), if any. Resolve
+    /// it to a point with `resolved(at:)` before review and execution.
+    public var elementTarget: ElementTarget? {
+        if case .clickElement(let target, _, _) = self { return target }
+        return nil
+    }
+
+    /// This command with its element target replaced by `point`: `click "Save" right` becomes
+    /// `click 412,88 right`. Any other command comes back unchanged.
+    public func resolved(at point: ActionPoint) -> Command {
+        if case .clickElement(_, let button, let count) = self { return .click(at: point, button: button, count: count) }
+        return self
+    }
+
     /// The point where this command acts, if any. Used for the stale-frame check,
-    /// accessibility lookups (safety context) and intent previews.
+    /// accessibility lookups (safety context) and intent previews. Nil for `clickElement`:
+    /// its point is known only once the element is found again (`resolved(at:)`).
     public var anchor: ActionPoint? {
         switch self {
         case .move(let p, _): p

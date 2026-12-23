@@ -170,3 +170,159 @@ func turnReminderGoesOnlyToTheNewestActorTurn() async throws {
     #expect(try userTexts(2) == [["User: Done?"]], "classifier roles have their own format")
     #expect(stub.requests[1].json["temperature"] as? Double == 0)
 }
+
+// MARK: - One connection per host
+
+private let anthropicModels = ModelCatalog(models: [
+    CatalogModel(provider: .anthropic, modelID: "claude-sonnet-5-5", displayName: "Sonnet", vision: true),
+    CatalogModel(provider: .anthropic, modelID: "claude-haiku-5-5", displayName: "Haiku", vision: true),
+])
+
+private func http(_ s: any ModelSession) -> URLSession? {
+    switch s {
+    case let a as AnthropicSession: a.core.http.session
+    case let o as OpenAIResponsesSession: o.core.http.session
+    case let c as OpenAICompatibleSession: c.core.http.session
+    default: nil
+    }
+}
+
+@Test(.timeLimit(.minutes(1)))
+func aTasksRoleSessionsShareOneClientPerHostAndPrewarmItOnce() async throws {
+    let stub = StubHost()
+    var env = stub.environment()
+    env.prewarm = true
+    let factory = ProviderSessionFactory(catalog: anthropicModels, keys: keys, environment: env,
+                                         endpoints: ProviderEndpoints(anthropic: AnthropicOptions(baseURL: stub.baseURL)))
+        .sharingConnections()
+    let sonnet = ModelChoice(provider: .anthropic, modelID: "claude-sonnet-5-5"), haiku = ModelChoice(provider: .anthropic, modelID: "claude-haiku-5-5")
+    let sessions = try [sonnet, sonnet, haiku, haiku].map { try factory.makeSession(for: $0) }
+    let first = try #require(http(sessions[0]))
+    #expect(sessions.allSatisfy { http($0) === first }, "actor, planner, watcher and safety use one URLSession, so one connection")
+    for (s, role) in zip(sessions, [ModelRole.actor, .planner, .watcher, .safety]) { try await s.start(config(role: role)) }
+    for _ in 0..<200 where stub.headCount == 0 { try await Task.sleep(nanoseconds: 10_000_000) }
+    try await Task.sleep(nanoseconds: 100_000_000)
+    #expect(stub.headCount == 1, "the shared connection is opened once")
+    #expect(factory.connections?.hosts == ["https://\(stub.host):443"])
+}
+
+@Test func differentHostsGetTheirOwnClient() throws {
+    let a = StubHost(), b = StubHost()
+    let factory = ProviderSessionFactory(catalog: anthropicModels, keys: keys, environment: a.environment(),
+                                         endpoints: ProviderEndpoints(anthropic: AnthropicOptions(baseURL: a.baseURL),
+                                                                      openAI: OpenAIResponsesOptions(baseURL: b.url("v1"))))
+        .sharingConnections()
+    let claude = try factory.makeSession(for: ModelChoice(provider: .anthropic, modelID: "claude-sonnet-5-5"))
+    let gpt = try factory.makeSession(for: ModelChoice(provider: .openAI, modelID: "gpt-6.1-terra"))
+    #expect(http(claude) !== http(gpt))
+    #expect(factory.connections?.hosts.count == 2)
+}
+
+@Test func withoutSharingEverySessionHasItsOwnClient() throws {
+    let factory = ProviderSessionFactory(catalog: anthropicModels, keys: keys)
+    #expect(factory.connections == nil)
+    let one = try factory.makeSession(for: ModelChoice(provider: .anthropic, modelID: "claude-sonnet-5-5"))
+    let two = try factory.makeSession(for: ModelChoice(provider: .anthropic, modelID: "claude-sonnet-5-5"))
+    #expect(http(one) !== http(two))
+}
+
+@Test func aTasksKeysAreReadOncePerAccount() throws {
+    final class Counting: APIKeyResolver, @unchecked Sendable {
+        let lock = NSLock()
+        var reads = 0
+        func apiKey(for reference: APIKeyReference) throws -> String? {
+            lock.withLock { reads += 1 }
+            return reference.keychainAccount == "apikey.anthropic" ? "sk-ant-x" : nil
+        }
+    }
+    let base = Counting()
+    let once = OnceKeyResolver(base)
+    let anthropic = APIKeyReference(keychainAccount: "apikey.anthropic"), openAI = APIKeyReference(keychainAccount: "apikey.openAI")
+    for _ in 0..<4 { #expect(try once.apiKey(for: anthropic) == "sk-ant-x") }
+    #expect(base.reads == 1, "the key check and every role session's start share one Keychain read")
+    #expect(try once.apiKey(for: openAI) == nil)
+    #expect(try once.apiKey(for: openAI) == nil)
+    #expect(base.reads == 3, "a missing key is looked up again (it may have been added)")
+}
+
+@Test func localNetworkServersAreMarkedLocal() {
+    func caps(_ url: String) -> ProviderCapabilities {
+        let f = ProviderSessionFactory(catalog: anthropicModels, keys: keys,
+                                       endpoints: ProviderEndpoints(openAICompatible: OpenAICompatibleOptions(baseURL: URL(string: url)!)))
+        return f.capabilities(for: ModelChoice(provider: .openAICompatible, modelID: "m"))
+    }
+    #expect(caps("http://localhost:11434/v1").isLocal, "a cold model load on this machine may take long")
+    #expect(caps("http://127.0.0.1:1234/v1").isLocal)
+    #expect(caps("http://[::1]:8080/v1").isLocal)
+    for lan in ["http://gpu-box.local:11434/v1", "http://192.168.1.20:11434/v1", "http://10.0.0.5/v1", "http://172.20.1.1/v1",
+                "http://169.254.3.4/v1", "http://[fd12:3456::1]:11434/v1", "http://[fe80::1]/v1"] {
+        #expect(caps(lan).isLocal, "a model server on the local network loads cold too: \(lan)")
+    }
+    for remote in ["https://172.32.0.1/v1", "https://8.8.8.8/v1", "https://openrouter.ai/api/v1", "https://[2001:db8::1]/v1"] {
+        #expect(!caps(remote).isLocal, "\(remote)")
+    }
+    #expect(!ProviderSessionFactory(catalog: anthropicModels, keys: keys).capabilities(for: ModelChoice(provider: .anthropic, modelID: "claude-sonnet-5-5")).isLocal)
+}
+
+// MARK: - A stalled connection is replaced
+
+private func sharedPair(_ stub: StubHost, staleAfter: Double) throws -> (actor: AnthropicSession, watcher: AnthropicSession, factory: ProviderSessionFactory) {
+    var options = SessionOptions()
+    options.staleConnectionSeconds = staleAfter
+    let factory = ProviderSessionFactory(catalog: anthropicModels, keys: keys, environment: stub.environment(),
+                                         endpoints: ProviderEndpoints(anthropic: AnthropicOptions(baseURL: stub.baseURL)),
+                                         sessionOptions: options).sharingConnections()
+    let actor = try #require(try factory.makeSession(for: ModelChoice(provider: .anthropic, modelID: "claude-sonnet-5-5")) as? AnthropicSession)
+    let watcher = try #require(try factory.makeSession(for: ModelChoice(provider: .anthropic, modelID: "claude-haiku-5-5")) as? AnthropicSession)
+    return (actor, watcher, factory)
+}
+
+/// Review finding: one shared connection can be a shared failure. After a stall, the
+/// actor's resend and the other roles get a fresh connection for the host.
+@Test func aTimedOutRoleCallCountsAsAStall() {
+    #expect(SessionOptions().staleConnectionSeconds < 5, "below the agent's role-call timeout (5 s), so its interrupt replaces the connection")
+}
+
+@Test(.timeLimit(.minutes(1)))
+func aStalledRequestGetsTheHostAFreshConnection() async throws {
+    let stub = StubHost([StubResponse(chunks: [Data("event: ping\ndata: {\"type\":\"ping\"}\n\n".utf8)], holdAfterFirst: 60)])
+    let (actor, watcher, _) = try sharedPair(stub, staleAfter: 0.05)
+    let before = try #require(http(actor))
+    #expect(http(watcher) === before)
+    var reader = EventReader(actor)
+    try await actor.start(config())
+    try await watcher.start(config(role: .watcher))
+    try await actor.send(TurnInput(userText: "go"))
+    try await Task.sleep(nanoseconds: 200_000_000) // the stream has gone quiet
+    await actor.interrupt()
+    #expect(await reader.turn().finish?.1 == .interrupted)
+    let after = try #require(http(actor))
+    #expect(after !== before, "the stalled connection is dropped")
+    #expect(http(watcher) === after, "the other roles on the host use the fresh one too")
+}
+
+@Test(.timeLimit(.minutes(1)))
+func aQuickInterruptKeepsTheConnection() async throws {
+    let stub = StubHost([StubResponse(chunks: [Data("event: ping\ndata: {\"type\":\"ping\"}\n\n".utf8)], holdAfterFirst: 60)])
+    let (actor, _, _) = try sharedPair(stub, staleAfter: 30)
+    let before = try #require(http(actor))
+    var reader = EventReader(actor)
+    try await actor.start(config())
+    try await actor.send(TurnInput(userText: "go"))
+    await actor.interrupt() // the user talked over it: nothing wrong with the connection
+    _ = await reader.turn()
+    #expect(http(actor) === before)
+}
+
+@Test(.timeLimit(.minutes(1)))
+func aTimeoutBeforeTheStreamRetriesOnAFreshConnection() async throws {
+    let stub = StubHost([StubResponse(error: URLError(.timedOut)), .sse(try fixture("anthropic-stream"))])
+    let (actor, watcher, _) = try sharedPair(stub, staleAfter: 30)
+    let before = try #require(http(actor))
+    var reader = EventReader(actor)
+    try await actor.start(config())
+    try await actor.send(TurnInput(userText: "go"))
+    #expect(await reader.turn().finish?.1 == .completed)
+    #expect(stub.requests.count == 2)
+    #expect(http(actor) !== before && http(watcher) === http(actor), "the retry went out on a fresh connection")
+}

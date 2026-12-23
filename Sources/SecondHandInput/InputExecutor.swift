@@ -29,11 +29,18 @@ public actor InputExecutor: ActionExecutor {
         /// Notches beyond this are dropped (garbage protection).
         public var maxScrollNotches = 200
         /// Between typed chunks.
-        public var typingInterval: Double = 0.004
+        public var typingInterval: Double = 0.002
+        /// Between one typed key's up and the next key's down (each held `pressDuration`). With
+        /// 12 ms down and 8 ms between, a key every 20 ms (50 a second): every press is a
+        /// separate down and up, and each key goes down more than one 60 Hz frame after the
+        /// last, so an app that reads keys once per frame or per run-loop pass still sees each one.
+        public var typingKeyInterval: Double = 0.008
         /// Between chords of one `key` command.
         public var chordInterval: Double = 0.02
         /// Longest wait for the user's quiet period before giving up with `.interrupted`.
         public var maxQuietWait: Double = 3
+        /// Longest wait for the tap to report a sync marker (`syncWithTap`).
+        public var tapSyncTimeout: Double = 0.2
 
         public init() {}
     }
@@ -50,12 +57,18 @@ public actor InputExecutor: ActionExecutor {
     private let locator: any PointerLocator
     private let gate: InputGate?
     private let contextProvider: (any ActionContextProvider)?
+    private let contextHandoff: ContextHandoff?
     private var monitor: InputMonitor?
 
     /// What Hands holds down right now.
     public private(set) var held = HeldState()
     private var pointer: CGPoint?
+    /// When Hands last posted an event (its own input), on `clock`.
+    public private(set) var lastPostedAt: MonotonicInstant?
     private var abortEpoch: UInt64 = 0
+    private var markers: UInt64 = 0
+    /// Checks the next keyboard command's focus (`armFocusGuard`).
+    private var focusGuard: (@Sendable () async -> Bool)?
     private var isShutOff = false
     private var busy = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -68,6 +81,7 @@ public actor InputExecutor: ActionExecutor {
         pointer: any PointerLocator = SystemPointerLocator(),
         gate: InputGate? = nil,
         contextProvider: (any ActionContextProvider)? = nil,
+        contextHandoff: ContextHandoff? = nil,
         configuration: Configuration = Configuration()
     ) {
         self.sink = sink
@@ -77,6 +91,7 @@ public actor InputExecutor: ActionExecutor {
         self.locator = pointer
         self.gate = gate
         self.contextProvider = contextProvider
+        self.contextHandoff = contextHandoff
         self.configuration = configuration
         (userInterrupts, interruptContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(64))
         let cont = interruptContinuation
@@ -90,9 +105,11 @@ public actor InputExecutor: ActionExecutor {
     /// The real thing: posts to the HID stream, watches the user with an event tap,
     /// reads the system keyboard layout. Throws (never silently degrades) if
     /// Accessibility or Input Monitoring is missing or the tap cannot be created.
+    /// With `contextHandoff` the gate may reuse the agent's lookup for a command.
     public static func live(
         gate: InputGate? = nil,
         contextProvider: (any ActionContextProvider)? = nil,
+        contextHandoff: ContextHandoff? = nil,
         configuration: Configuration = Configuration(),
         arbiterConfiguration: ArbiterConfiguration = ArbiterConfiguration(),
         permissions: any HandsPermissionChecking = SystemHandsPermissions()
@@ -107,7 +124,8 @@ public actor InputExecutor: ActionExecutor {
         let monitor = InputMonitor(arbiter: arbiter)
         try monitor.start(permissions: permissions)
         let executor = InputExecutor(sink: SystemEventSink(), arbiter: arbiter, layouts: SystemKeyboardLayoutProvider(),
-                                     gate: gate, contextProvider: contextProvider, configuration: configuration)
+                                     gate: gate, contextProvider: contextProvider, contextHandoff: contextHandoff,
+                                     configuration: configuration)
         await executor.attach(monitor)
         return executor
     }
@@ -130,7 +148,23 @@ public actor InputExecutor: ActionExecutor {
     // MARK: ActionExecutor
 
     public func execute(_ command: ParsedCommand, mapper: CoordinateMapper) async -> Receipt {
+        await execute(command, mapper: mapper, restoring: false)
+    }
+
+    /// Presses a held key again after a wait for the user (`hold` replayed). Unlike
+    /// `execute` it does not count as the next command: the pre-command window stays open,
+    /// so if the person then acts, this is released with everything else.
+    public func restoreHold(_ command: ParsedCommand, mapper: CoordinateMapper) async -> Receipt {
+        await execute(command, mapper: mapper, restoring: true)
+    }
+
+    private func execute(_ command: ParsedCommand, mapper: CoordinateMapper, restoring: Bool) async -> Receipt {
         let start = clock.now()
+        let focusCheck: (@Sendable () async -> Bool)? = switch command.command {
+        case .type, .typeDelta, .key: focusGuard
+        default: nil
+        }
+        focusGuard = nil
         let epoch = abortEpoch
         let generation = arbiter.generation
         await acquire()
@@ -140,7 +174,7 @@ public actor InputExecutor: ActionExecutor {
         } else if arbiter.generation != generation {
             outcome = .interrupted
         } else {
-            outcome = await run(command, mapper: mapper, epoch: epoch)
+            outcome = await run(command, mapper: mapper, epoch: epoch, restoring: restoring, focusCheck: focusCheck)
         }
         releaseLock()
         if case .failed(let r) = outcome { Log.input.error("#\(command.seq) failed: \(r, privacy: .public)") }
@@ -165,23 +199,123 @@ public actor InputExecutor: ActionExecutor {
         arbiter.resume()
     }
 
+    /// The agent is in control and waits for the user: real input from now on counts
+    /// (it latches and is reported), even before the next command. Nothing is released.
+    public func watchForUserInput() {
+        arbiter.engage()
+    }
+
+    /// A prompt is shown (`InputArbiter.beginPrompt`). False: refused, because the last
+    /// answer's window is open and the person acted in it.
+    public func promptShown(at: MonotonicInstant) -> Bool {
+        arbiter.beginPrompt(at: at)
+    }
+
+    /// The answer was received at `at` (`InputArbiter.answered`). An answer in the app is
+    /// judged only after the tap has caught up (`syncWithTap`); if it does not in time, the
+    /// person counts as having acted.
+    public func answered(at: MonotonicInstant, inApp: Bool, countsBefore: Bool) async -> PromptAnswer {
+        let synced = inApp ? await syncWithTap() : true
+        return arbiter.answered(at: at, inApp: inApp, countsBefore: countsBefore, synced: synced)
+    }
+
+    /// An answer at `at` was refused as too soon: after syncing with the tap, the press that
+    /// gave it is excused (`InputArbiter.refuseAnswer`).
+    public func refuseAnswer(at: MonotonicInstant) async {
+        _ = await syncWithTap()
+        arbiter.refuseAnswer(at: at)
+    }
+
+    /// The receipt reason when the focus guard stops a keyboard command.
+    public static let focusMovedReason = "Focus moved, so I looked again."
+
+    /// The receipt reason for a `click eN` that reaches Hands as it was written: the agent loop
+    /// resolves it to `click x,y` at the element's center first, so this only happens to a
+    /// caller that skips the loop. Nothing is posted.
+    public static let unresolvedElementClick = "unsupported: the agent loop clicks a listed element at the point it finds"
+
+    /// The next command is checked with `guard` (if it is a keyboard command): after the
+    /// gate's lookup and the quiet wait, right before its first post, and before each chunk of
+    /// typed text. False stops it with `failed: Focus moved, so I looked again.`, so at most
+    /// the chunk in flight goes out after the focus changed.
+    public func armFocusGuard(_ guard: (@Sendable () async -> Bool)?) {
+        focusGuard = `guard`
+    }
+
+    /// Waits until the tap has classified every event that came before now. Posts a marker
+    /// (a pointer move to where the pointer already is, `EventTag.marker`) and waits until
+    /// the tap reports it: the tap delivers in order, so everything earlier has then been
+    /// classified. False if it did not within `tapSyncTimeout`, or if the marker could not
+    /// be posted. The marker is not Hands' input (`lastPostedAt` stays).
+    public func syncWithTap() async -> Bool {
+        markers &+= 1
+        let value = EventTag.marker(markers)
+        guard let e = factory.marker(value, at: locator.current(), flags: held.flags), sink.post(e) else { return false }
+        let start = clock.now()
+        while arbiter.lastMarkerSeen != value {
+            if isShutOff || Task.isCancelled || clock.now().seconds(since: start) >= configuration.tapSyncTimeout { return false }
+            await clock.sleep(seconds: 0.002)
+        }
+        return true
+    }
+
+    /// A pre-command window with nothing excused (`InputArbiter.openWindow`).
+    public func openWindow(at: MonotonicInstant) {
+        arbiter.openWindow(at: at)
+    }
+
+    /// Ends any prompt and window (`InputArbiter.closePrompt`).
+    public func closePrompt() {
+        arbiter.closePrompt()
+    }
+
+    /// In the window: whether the person acted. Nil when no window is open.
+    public var windowActed: Bool? { arbiter.windowActed }
+
+    /// True while Hands holds any key or button.
+    public var isHolding: Bool { !held.isEmpty }
+
+    /// Waits until the user has been quiet for the quiet periods. False if they were not
+    /// within `maxQuietWait`, or if Hands is aborted, shut off or the task cancelled (a
+    /// stop ends the wait within one 50 ms step).
+    public func waitForUserQuiet() async -> Bool {
+        let start = clock.now()
+        let epoch = abortEpoch
+        while true {
+            if isShutOff || abortEpoch != epoch || Task.isCancelled { return false }
+            switch arbiter.gate(at: clock.now()) {
+            case .ok: return true
+            case .latched: return false
+            case .quiet(let until):
+                if clock.now().seconds(since: start) >= configuration.maxQuietWait { return false }
+                await clock.sleep(seconds: min(max(until.seconds(since: clock.now()), 0.001), 0.05))
+            case .userHolding:
+                if clock.now().seconds(since: start) >= configuration.maxQuietWait { return false }
+                await clock.sleep(seconds: 0.05)
+            }
+        }
+    }
+
+    /// The receipt reason of a command refused because the person used the Mac.
+    public static let usedTheMacReason = "not run: the user clicked, typed or scrolled while the prompt was open or after answering"
+
     /// Releases every key and button Hands holds. Always leaves `held` empty, even if
     /// posting fails, and never waits on arbitration (it must run during an interrupt).
     public func releaseAll() async {
         let p = currentPointer()
         for b in held.buttons.reversed() {
             if let e = factory.mouse(EventFactory.type(b, .up), at: p, button: b, clickState: 1, flags: held.flags) {
-                _ = sink.post(e)
+                _ = send(e)
             }
             held.release(button: b)
         }
         for code in held.keys.reversed() {
-            if let e = factory.key(code, down: false, flags: held.flags) { _ = sink.post(e) }
+            if let e = factory.key(code, down: false, flags: held.flags) { _ = send(e) }
             held.release(key: code)
         }
         for m in held.modifiers.reversed() {
             held.release(modifier: m)
-            if let e = factory.modifier(m, flags: held.flags) { _ = sink.post(e) }
+            if let e = factory.modifier(m, flags: held.flags) { _ = send(e) }
         }
         held = HeldState()
     }
@@ -218,10 +352,12 @@ public actor InputExecutor: ActionExecutor {
     // MARK: Running one command
 
     private struct Interrupted: Error {}
+    private struct FocusMoved: Error {}
 
     /// `epoch` is from when the command arrived: an abort during any wait in here (the
     /// context lookup, the quiet period) must drop it.
-    private func run(_ parsed: ParsedCommand, mapper: CoordinateMapper, epoch: UInt64) async -> ReceiptOutcome {
+    private func run(_ parsed: ParsedCommand, mapper: CoordinateMapper, epoch: UInt64, restoring: Bool,
+                     focusCheck: (@Sendable () async -> Bool)? = nil) async -> ReceiptOutcome {
         let command = parsed.command
         switch command {
         case .ask, .confirm:
@@ -232,6 +368,10 @@ public actor InputExecutor: ActionExecutor {
             return .failed(reason: "unsupported: handled by the agent loop")
         case .point, .circle, .arrow, .box, .label, .clear:
             return .failed(reason: "unsupported: overlay commands go to the OverlayRenderer")
+        case .clickElement:
+            // The agent loop finds the element and sends a `click` at its center instead. Hands
+            // has no element list: one that reaches it is never posted (it has no point).
+            return .failed(reason: Self.unresolvedElementClick)
         case .type where parsed.textAlreadyStreamed:
             return .ok
         default:
@@ -240,7 +380,12 @@ public actor InputExecutor: ActionExecutor {
 
         if let gate {
             let anchor = command.anchor.map { mapper.screenPoint($0) }
-            let context = await contextProvider?.context(at: anchor) ?? ActionContext()
+            let context: ActionContext
+            if let reused = contextHandoff?.take(at: anchor, userInputAt: arbiter.lastUserInputAt, agentInputAt: lastPostedAt) {
+                context = reused // the agent looked this up for this command just now
+            } else {
+                context = await (contextProvider ?? contextHandoff?.provider)?.context(at: anchor) ?? ActionContext()
+            }
             switch gate(parsed, context) {
             case .allow: break
             case .block(let reason): return .blocked(reason: reason)
@@ -249,7 +394,12 @@ public actor InputExecutor: ActionExecutor {
         }
 
         guard abortEpoch == epoch else { return .failed(reason: "aborted") }
-        arbiter.engage()
+        // In the pre-command window the person's input only delays the command: wait for
+        // quiet without watching, then begin the command in one locked step that refuses if
+        // they acted (`InputArbiter.beginCommand`). Otherwise watch first, so any input
+        // during the quiet period is a takeover.
+        let inWindow = arbiter.isInWindow
+        if !inWindow { arbiter.engage() }
         let waitStart = clock.now()
         while true {
             guard abortEpoch == epoch else { return .failed(reason: "aborted") }
@@ -269,11 +419,24 @@ public actor InputExecutor: ActionExecutor {
             }
             break
         }
+        if inWindow {
+            if restoring {
+                // A held key pressed again is not the next command: the window stays open.
+                if arbiter.windowActed == true { return .failed(reason: Self.usedTheMacReason) }
+            } else if !arbiter.beginCommand() {
+                return .failed(reason: Self.usedTheMacReason)
+            }
+        }
 
+        // After the slow steps (the lookup, the quiet wait): the focus is still the expected one.
+        if let focusCheck, await !focusCheck() { return .failed(reason: Self.focusMovedReason) }
         let generation = arbiter.generation
         do {
-            try await perform(command, mapper: mapper, token: (generation, epoch))
+            try await perform(command, mapper: mapper, token: (generation, epoch), focusCheck: focusCheck)
             return .ok
+        } catch is FocusMoved {
+            await releaseAll()
+            return .failed(reason: Self.focusMovedReason)
         } catch is Interrupted {
             await releaseAll()
             return abortEpoch != epoch ? .failed(reason: "aborted") : .interrupted
@@ -295,7 +458,7 @@ public actor InputExecutor: ActionExecutor {
     private func post(_ event: CGEvent?, _ t: Token) throws {
         try checkpoint(t)
         guard let event else { throw HandsError.eventCreationFailed }
-        guard sink.post(event) else { throw HandsError.postFailed }
+        guard send(event) else { throw HandsError.postFailed }
     }
 
     private func pause(_ seconds: Double, _ t: Token) async throws {
@@ -306,7 +469,14 @@ public actor InputExecutor: ActionExecutor {
 
     private func currentPointer() -> CGPoint { pointer ?? locator.current() }
 
-    private func perform(_ command: Command, mapper: CoordinateMapper, token t: Token) async throws {
+    /// Posts one synthetic event and notes when (`lastPostedAt`).
+    private func send(_ event: CGEvent) -> Bool {
+        guard sink.post(event) else { return false }
+        lastPostedAt = clock.now()
+        return true
+    }
+
+    private func perform(_ command: Command, mapper: CoordinateMapper, token t: Token, focusCheck: (@Sendable () async -> Bool)? = nil) async throws {
         switch command {
         case let .move(to, speed):
             try await glide(to: mapper.screenPoint(to), speed: speed ?? configuration.defaultSpeed, t)
@@ -342,7 +512,7 @@ public actor InputExecutor: ActionExecutor {
             try await scroll(dy: dy, dx: dx, t)
 
         case .type(let text), .typeDelta(let text):
-            try await typeText(text, t)
+            try await typeText(text, t, focusCheck: focusCheck)
 
         case .key(let chords):
             let layout = await layouts.layout()
@@ -435,10 +605,22 @@ public actor InputExecutor: ActionExecutor {
 
     // MARK: Keyboard
 
-    private func typeText(_ text: String, _ t: Token) async throws {
+    /// Types as a person does (`TypingPlanner`): the characters the current layout makes with
+    /// one key press as those keys, the rest as Unicode-only events. While Hands itself holds a
+    /// modifier (`hold shift`), everything goes as Unicode, as before: keys would come out
+    /// shifted or as shortcuts.
+    private func typeText(_ text: String, _ t: Token, focusCheck: (@Sendable () async -> Bool)? = nil) async throws {
+        let asKeys = held.modifierSet.isEmpty
+        let layout: (any KeyboardLayout)? = asKeys ? await layouts.typingLayout() : nil
+        let capsLock = asKeys ? await layouts.capsLockIsOn() : false
         for (i, piece) in TextChunker.pieces(text).enumerated() {
-            if i > 0 { try await pause(configuration.typingInterval, t) }
+            if i > 0 {
+                try await pause(configuration.typingInterval, t)
+                if let focusCheck, await !focusCheck() { throw FocusMoved() } // right before each chunk
+            }
             switch piece {
+            case .text(let s) where layout != nil:
+                try await typeKeys(TypingPlanner.steps(s, layout: layout!, capsLock: capsLock), t, focusCheck: focusCheck)
             case .text(let s):
                 // The pair is posted back to back with no checkpoint between, so an
                 // interrupt can never leave a Unicode key down.
@@ -446,14 +628,69 @@ public actor InputExecutor: ActionExecutor {
                 guard let down = factory.unicode(s, down: true), let up = factory.unicode(s, down: false) else {
                     throw HandsError.eventCreationFailed
                 }
-                guard sink.post(down) else { throw HandsError.postFailed }
-                guard sink.post(up) else { throw HandsError.postFailed }
+                guard send(down) else { throw HandsError.postFailed }
+                guard send(up) else { throw HandsError.postFailed }
             case .key(let k):
                 let code = KeyCodes.code(for: k)
                 try keyDown(code, flags: held.flags, t)
                 try post(factory.key(code, down: false, flags: held.flags), t)
                 held.release(key: code)
             }
+        }
+    }
+
+    /// One chunk's keys. Shift and Option go down (`flagsChanged`) before the first key that
+    /// needs them and up before the first that does not, and all are up at the end. Every key
+    /// and modifier is in `held`, so an interrupt (`releaseAll`) leaves nothing down. A chunk
+    /// of keys takes about half a second, so the focus is checked before every key, not only
+    /// before the chunk: at most the key in flight goes to a new place.
+    private func typeKeys(_ steps: [TypingPlanner.Step], _ t: Token, focusCheck: (@Sendable () async -> Bool)?) async throws {
+        var mods: KeyModifiers = []
+        for (i, step) in steps.enumerated() {
+            if i > 0 {
+                try await pause(configuration.typingKeyInterval, t)
+                if let focusCheck, await !focusCheck() {
+                    try setTypingModifiers([], &mods, t)
+                    throw FocusMoved()
+                }
+            }
+            switch step {
+            case .unicode(let s):
+                try setTypingModifiers([], &mods, t)
+                try checkpoint(t)
+                guard let down = factory.unicode(s, down: true), let up = factory.unicode(s, down: false) else {
+                    throw HandsError.eventCreationFailed
+                }
+                guard send(down) else { throw HandsError.postFailed }
+                guard send(up) else { throw HandsError.postFailed }
+            case .stroke(let c, let stroke):
+                try setTypingModifiers(stroke.modifiers, &mods, t)
+                let flags = KeyCodes.flags(for: mods), text = String(c)
+                if held.isHolding(key: stroke.keyCode) {
+                    try post(factory.typed(stroke.keyCode, text: text, down: false, flags: flags), t)
+                    held.release(key: stroke.keyCode)
+                }
+                try post(factory.typed(stroke.keyCode, text: text, down: true, flags: flags), t)
+                held.press(key: stroke.keyCode)
+                try await pause(configuration.pressDuration, t)
+                try post(factory.typed(stroke.keyCode, text: text, down: false, flags: flags), t)
+                held.release(key: stroke.keyCode)
+            }
+        }
+        try setTypingModifiers([], &mods, t)
+    }
+
+    /// Moves the modifiers typing holds from `have` to `want`: ups first, then downs.
+    private func setTypingModifiers(_ want: KeyModifiers, _ have: inout KeyModifiers, _ t: Token) throws {
+        for (flag, name) in KeyCodes.modifierKeys.reversed() where have.contains(flag) && !want.contains(flag) {
+            have.remove(flag)
+            try post(factory.modifier(name, flags: KeyCodes.flags(for: have)), t)
+            held.release(modifier: name)
+        }
+        for (flag, name) in KeyCodes.modifierKeys where want.contains(flag) && !have.contains(flag) {
+            have.insert(flag)
+            try post(factory.modifier(name, flags: KeyCodes.flags(for: have)), t)
+            held.press(modifier: name)
         }
     }
 

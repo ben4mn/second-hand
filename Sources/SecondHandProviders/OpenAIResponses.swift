@@ -29,16 +29,16 @@ public struct OpenAIResponsesOptions: Hashable, Sendable {
 
 /// OpenAI models over the Responses API with streaming, image input and prompt caching.
 /// Requests are sent with `store: false`; history travels with every request.
-public final class OpenAIResponsesSession: ModelSession {
+public final class OpenAIResponsesSession: TurnRetracting {
     public let capabilities: ProviderCapabilities
     let core: SessionCore
 
     public init(options: OpenAIResponsesOptions = OpenAIResponsesOptions(), capabilities: ProviderCapabilities = OpenAIResponsesSession.defaultCapabilities,
                 keys: any APIKeyResolver = KeychainKeyResolver(), environment: ProviderEnvironment = ProviderEnvironment(),
-                sessionOptions: SessionOptions = SessionOptions()) {
+                sessionOptions: SessionOptions = SessionOptions(), connections: ProviderConnections? = nil) {
         self.capabilities = capabilities
         core = SessionCore(wire: OpenAIResponsesWire(options: options, sessionOptions: sessionOptions), keys: keys,
-                           environment: environment, options: sessionOptions)
+                           environment: environment, options: sessionOptions, connections: connections)
     }
 
     public static let defaultCapabilities = ProviderCapabilities(preferredCoordinates: .pixels, maxImageLongSide: 1280, supportsPromptCaching: true)
@@ -47,6 +47,7 @@ public final class OpenAIResponsesSession: ModelSession {
     public func start(_ config: SessionConfig) async throws { try await core.start(config) }
     public func send(_ input: TurnInput) async throws { try await core.send(input) }
     public func interrupt() async { await core.interrupt() }
+    public func retractTurn() async { await core.retractTurn() }
     public func close() async { await core.close() }
 }
 
@@ -75,12 +76,19 @@ struct OpenAIResponsesWire: WireAdapter {
         var system: [String: Any] = ["type": "input_text", "text": ctx.config.systemPrompt]
         if explicit { system["prompt_cache_breakpoint"] = breakpoint }
         var input: [[String: Any]] = [["role": "developer", "content": [system]]]
-        for h in ctx.history {
-            input.append(["role": "user", "content": content(TurnRenderer.parts(h.input, includeImages: h.includeImages, space: space, resize: ctx.imageResize))])
+        // A text history marks its newest earlier user turn (replies are plain strings here);
+        // with earlier pictures kept, the newest turn is marked.
+        let markHistoryEnd = explicit && ctx.stateful && ctx.cacheHistoryEnd
+        for (i, h) in ctx.history.enumerated() {
+            var user = content(TurnRenderer.parts(h.input, includeImages: h.includeImages, current: false, space: space, resize: ctx.imageResize))
+            if markHistoryEnd, i == ctx.history.count - 1, !user.isEmpty { user[user.count - 1]["prompt_cache_breakpoint"] = breakpoint }
+            input.append(["role": "user", "content": user])
             input.append(["role": "assistant", "content": h.output])
         }
-        var current = content(TurnRenderer.parts(ctx.input, includeImages: true, space: space, resize: ctx.imageResize))
-        if explicit, ctx.stateful, !current.isEmpty { current[current.count - 1]["prompt_cache_breakpoint"] = breakpoint }
+        let parts = TurnRenderer.parts(ctx.input, includeImages: true, space: space, resize: ctx.imageResize)
+        var current = content(parts)
+        // Never on or after the element list: the next request shows a short line instead.
+        if explicit, ctx.stateful, !ctx.cacheHistoryEnd, let i = TurnRenderer.lastRepeatedPart(parts) { current[i]["prompt_cache_breakpoint"] = breakpoint }
         input.append(["role": "user", "content": current])
 
         var body: [String: Any] = [
@@ -101,7 +109,7 @@ struct OpenAIResponsesWire: WireAdapter {
     private func content(_ parts: [TurnPart]) -> [[String: Any]] {
         parts.map { p in
             switch p {
-            case .text(let t): return ["type": "input_text", "text": t]
+            case .text(let t), .elements(let t): return ["type": "input_text", "text": t]
             case .image(let f):
                 var item: [String: Any] = ["type": "input_image", "image_url": TurnRenderer.dataURI(f)]
                 if let d = options.imageDetail { item["detail"] = d }

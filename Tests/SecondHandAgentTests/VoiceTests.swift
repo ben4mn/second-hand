@@ -56,12 +56,15 @@ private let noiseNote = TurnNote.text(AgentLoop.noiseNote)
 struct BargeInTests {
     @Test(.timeLimit(.minutes(1)))
     func speechWhileActingDropsQueuedInputAndContinuesWithTheTranscript() async throws {
-        let rig = Rig(turns: [VM.turn(["click 10,10", "click 20,20", "key return", "done \"first\""]), VM.turn(["done \"blue\""])])
+        // Lines 400 ms apart, so the model is surely still streaming when the user starts to talk
+        // (at 100 ms apart a busy machine could let the turn finish first).
+        let rig = Rig(turns: [VM.turn(msPerLine: 400, ["click 10,10", "click 20,20", "key return", "done \"first\""]), VM.turn(["done \"blue\""])])
         await rig.hands.setOnExecute { [loop = rig.loop] c in if c.seq == 1 { await loop.userStartedSpeaking() } }
         let loop = rig.loop
         async let outcome = loop.run(task: "click the button")
         #expect(await waitForListening(loop))
-        #expect(await rig.actor.interrupts >= 1, "the model's turn was cut")
+        // The state says "listening" a moment before the loop has cut the model's turn.
+        #expect(await eventually { await rig.actor.interrupts >= 1 }, "the model's turn was cut")
         #expect(await rig.hands.abortReasons.contains("user input"), "input released, as for a real takeover")
         #expect(await rig.actor.sent.count == 1, "no new turn while the user talks")
         await loop.userFinishedSpeaking(Utterance(text: "click the blue one instead"))
@@ -216,7 +219,7 @@ struct BargeInTests {
         _ = await waitForState(loop) { if case .waitingForUser(.question) = $0 { true } else { nil } }
         await loop.userStartedSpeaking()
         #expect(await loop.state == .waitingForUser(.question("Which folder?")))
-        await loop.answer("Desktop")
+        await loop.answerPending("Desktop")
         #expect(await outcome == .done(summary: "ok", verified: nil))
     }
 }
@@ -231,6 +234,9 @@ struct SpeculativePlanningTests {
         let planner = try #require(rig.role(.planner))
         await rig.loop.prepare(draft: "open TextEdit and type hello")
         #expect(await eventually { await planner.finishedAt.count == 1 }, "the plan is made while the user is still talking")
+        // The reply reaches the loop a moment after the planner ends its turn; a run started in
+        // between would rightly not wait for it (it was the source of a rare failure here).
+        #expect(await eventually { await rig.loop.isPlanReady })
         #expect(await planner.sent.first?.userText == "Task: open TextEdit and type hello\nWrite the plan.")
         #expect(await planner.sent.first?.frames.count == 1)
         // Nothing touches the screen before the utterance is committed.
@@ -248,8 +254,8 @@ struct SpeculativePlanningTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
-    func aRunThatStartsWhileThePlanIsInFlightWaitsForIt() async throws {
-        let rig = Rig(turns: [VM.turn(["done"])], roles: [.planner: [VM.reply("1. Open Notes", ttftMs: 1500)]])
+    func withPlanFirstARunThatStartsWhileThePlanIsInFlightWaitsForIt() async throws {
+        let rig = Rig(turns: [VM.turn(["done"])], roles: [.planner: [VM.reply("1. Open Notes", ttftMs: 1500)]], settings: .testingPlanFirst)
         let planner = try #require(rig.role(.planner))
         await rig.loop.prepare(draft: "open notes")
         #expect(await eventually { await planner.sent.count == 1 })
@@ -259,8 +265,24 @@ struct SpeculativePlanningTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
+    func byDefaultAPlanStillInFlightIsNotWaitedFor() async throws {
+        let rig = Rig(turns: [VM.turn(["done"])], roles: [.planner: [VM.reply("1. Open Notes", ttftMs: 1500)]])
+        let planner = try #require(rig.role(.planner))
+        await rig.loop.prepare(draft: "open notes")
+        #expect(await eventually { await planner.sent.count == 1 })
+        let start = rig.clock.now()
+        _ = await rig.loop.run(task: "Open notes")
+        let sentAt = try #require(await rig.actor.sentAt.first)
+        #expect(sentAt.seconds(since: start) * 1000 < 100, "the first turn does not wait for the plan")
+        #expect(await rig.actor.sent.first?.notes.isEmpty == true)
+        #expect(await planner.interrupts >= 1, "the unfinished planner call is dropped")
+        #expect(await planner.sent.count == 1, "and not asked again")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
     func aNewerDraftCancelsTheOlderPlan() async throws {
-        let rig = Rig(turns: [VM.turn(["done"])], roles: [.planner: [VM.reply("PLAN A", ttftMs: 5000), VM.reply("PLAN B", ttftMs: 300)]])
+        let rig = Rig(turns: [VM.turn(["done"])], roles: [.planner: [VM.reply("PLAN A", ttftMs: 5000), VM.reply("PLAN B", ttftMs: 300)]],
+                      settings: .testingPlanFirst)
         let planner = try #require(rig.role(.planner))
         await rig.loop.prepare(draft: "open notes")
         #expect(await eventually { await planner.sent.count == 1 })
@@ -274,8 +296,8 @@ struct SpeculativePlanningTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
-    func aDifferentTaskIsPlannedAfresh() async throws {
-        let rig = Rig(turns: [VM.turn(["done"])], roles: [.planner: [VM.reply("PLAN A"), VM.reply("PLAN B")]])
+    func withPlanFirstADifferentTaskIsPlannedAfresh() async throws {
+        let rig = Rig(turns: [VM.turn(["done"])], roles: [.planner: [VM.reply("PLAN A"), VM.reply("PLAN B")]], settings: .testingPlanFirst)
         let planner = try #require(rig.role(.planner))
         await rig.loop.prepare(draft: "open notes")
         #expect(await eventually { await planner.finishedAt.count == 1 })
@@ -284,6 +306,17 @@ struct SpeculativePlanningTests {
         #expect(await planner.sent.last?.userText?.hasPrefix("Task: open mail") == true)
         let notes = try #require(await rig.actor.sent.first?.notes)
         #expect(notes.contains(.text("Plan:\nPLAN B")) && !notes.contains(.text("Plan:\nPLAN A")))
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func byDefaultADifferentTaskIsNotPlanned() async throws {
+        let rig = Rig(turns: [VM.turn(["done"])], roles: [.planner: [VM.reply("PLAN A"), VM.reply("PLAN B")]])
+        let planner = try #require(rig.role(.planner))
+        await rig.loop.prepare(draft: "open notes")
+        #expect(await eventually { await planner.finishedAt.count == 1 })
+        _ = await rig.loop.run(task: "open mail")
+        #expect(await planner.sent.count == 1, "only the speculative call")
+        #expect(await rig.actor.sent.first?.notes.isEmpty == true, "a plan for another task is never used")
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -317,7 +350,7 @@ struct SpeculativePlanningTests {
 
     @Test(.timeLimit(.minutes(1)))
     func noSpeculationWhileATaskRuns() async throws {
-        let rig = Rig(turns: [VM.turn(ttftMs: 5000, ["done"])], roles: [.planner: [VM.reply("1. a"), VM.reply("1. b")]])
+        let rig = Rig(turns: [VM.turn(ttftMs: 5000, ["done"])], roles: [.planner: [VM.reply("1. a"), VM.reply("1. b")]], settings: .testingPlanFirst)
         let loop = rig.loop
         async let outcome = loop.run(task: "x")
         _ = await waitForState(loop) { $0 == .thinking ? true : nil }

@@ -208,3 +208,17 @@ import Testing
     await session.close()
     await #expect(throws: ScriptedModelSession.ScriptError.closed) { try await session.send(TurnInput()) }
 }
+
+/// Review 4, rule B: an unknown focus reading equals nothing, not even another unknown one.
+@Test func anUnknownFocusEqualsNothing() {
+    let field = TargetIdentity(pid: 1, frontmostPID: 1, element: TargetToken("f"), window: TargetToken("w"))
+    let noWindow = TargetIdentity(pid: 1, frontmostPID: 1, element: TargetToken("f"))
+    let nothing = TargetIdentity()
+    #expect(field.isSameFocus(as: field))
+    #expect(!field.isSameFocus(as: nil) && !field.isSameFocus(as: noWindow))
+    #expect(!noWindow.isSameFocus(as: noWindow), "no window: unknown")
+    #expect(!nothing.isSameFocus(as: nothing) && !nothing.isSameFocus(as: nil))
+    var ours = field
+    ours.isOwnProcess = true
+    #expect(!ours.isSameFocus(as: ours), "Second Hand's own UI is never the expected focus")
+}

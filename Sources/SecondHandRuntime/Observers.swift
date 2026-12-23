@@ -1,4 +1,6 @@
 import SecondHandCore
+import SecondHandSafety
+import Synchronization
 
 /// Wraps the real executor: reports each command before it runs, and lets the session
 /// pause the loop by injecting an interrupt into the same stream the user's real input
@@ -75,6 +77,25 @@ final class ObservingOverlay: OverlayRenderer {
     }
 
     func clear() async { await inner.clear() }
+}
+
+/// Passes each audit record on (to nothing when the run has no audit log) and keeps the app
+/// the newest one reached (`AuditRecord.bundleID`, the owner of what the input reached, else
+/// the app in front). A pause because another app came to the front names that app: the
+/// command the last-moment check refused is audited before the loop pauses.
+final class ObservingAudit: AuditSink {
+    let inner: (any AuditSink)?
+    private let last = Mutex<String?>(nil)
+
+    init(inner: (any AuditSink)?) { self.inner = inner }
+
+    func record(_ record: AuditRecord) async {
+        if let id = record.bundleID, !id.isEmpty { last.withLock { $0 = id } }
+        await inner?.record(record)
+    }
+
+    /// The bundle id of the app the newest command with an owner reached, nil before any.
+    var lastBundleID: String? { last.withLock { $0 } }
 }
 
 /// An overlay that draws nothing (CLI `--no-overlay`, headless runs).

@@ -59,15 +59,15 @@ func anthropicRequestIsExact() async throws {
     Receipts: #3 stale
     Note: The user moved or clicked the mouse, so your remaining commands were dropped. Look at the new frame before acting.
     """)
-    #expect((content[2]["cache_control"] as? [String: Any])?["type"] as? String == "ephemeral", "breakpoint on the newest block")
-    #expect(content[0]["cache_control"] == nil && content[1]["cache_control"] == nil)
+    #expect(content.allSatisfy { $0["cache_control"] == nil }, "the current picture leaves the history next turn, so it is not cached")
     #expect(!String(decoding: req.body, as: UTF8.self).contains("\\/"), "no escaped slashes")
 }
 
+/// A model that keeps earlier pictures (catalog `historyImages`): the newest turn is cached.
 @Test(.timeLimit(.minutes(1)))
 func anthropicHistoryIsByteStableAndCached() async throws {
     let stub = StubHost([.sse(try fixture("anthropic-stream")), .sse(try fixture("anthropic-stream"))])
-    let s = anthropic(stub)
+    let s = anthropic(stub, options: SessionOptions(maxHistoryImages: 2))
     var reader = EventReader(s)
     try await s.start(config())
     let first = TurnInput(userText: "Save", frames: [sentFrame(1)])
@@ -200,6 +200,23 @@ func rateLimitIsRetriedHonoringRetryAfter() async throws {
     #expect(events.finish?.1 == .completed)
     #expect(stub.requests.count == 3)
     #expect(sleeps.all == [2, 1], "retry-after first, then exponential backoff (0.5 × 2)")
+    // Each backoff is announced, so the agent does not count it as waiting for a reply.
+    let retries = events.compactMap { e -> (ModelError.Kind, Double)? in if case .retrying(let err, let s) = e { (err.kind, s) } else { nil } }
+    #expect(retries.map(\.0) == [.rateLimited, .provider] && retries.map(\.1) == [2, 1])
+    let firstText = events.firstIndex { if case .actionText = $0 { true } else { false } } ?? -1
+    let lastRetry = events.lastIndex { if case .retrying = $0 { true } else { false } } ?? Int.max
+    #expect(lastRetry < firstText)
+}
+
+@Test(.timeLimit(.minutes(1)))
+func aRateLimitThatRunsOutOfRetriesKeepsItsRetryAfter() async throws {
+    let stub = StubHost([.status(429, body: #"{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}"#, headers: ["retry-after": "3"])])
+    let s = AnthropicSession(options: AnthropicOptions(baseURL: stub.baseURL), keys: keys, environment: stub.environment(retry: .none))
+    var reader = EventReader(s)
+    try await s.start(config())
+    try await s.send(TurnInput(userText: "go"))
+    let e = try #require(await reader.turn().errors.first)
+    #expect(e.kind == .rateLimited && e.retryAfter == 3, "the agent waits as long before it sends the turn again")
 }
 
 @Test(.timeLimit(.minutes(1)))
@@ -413,7 +430,7 @@ func openAIExplicitCacheBreakpoints() async throws {
     let stub = StubHost([.sse(try fixture("openai-responses-incomplete"))])
     let s = OpenAIResponsesSession(options: OpenAIResponsesOptions(baseURL: stub.url("v1"), imageDetail: nil, explicitCacheBreakpoints: true,
                                                                    promptCacheKey: "fixed"),
-                                   keys: keys, environment: stub.environment())
+                                   keys: keys, environment: stub.environment(), sessionOptions: SessionOptions(maxHistoryImages: 2))
     var reader = EventReader(s)
     try await s.start(config(account: "apikey.openAI"))
     try await s.send(TurnInput(userText: "x", frames: [sentFrame()]))
@@ -527,4 +544,26 @@ func localServerWithoutKeyAndEndOfStreamWithoutDone() async throws {
     #expect(text.hasPrefix("User: use the blue folder"))
     #expect(text.contains("Note: The user started speaking while you worked, so your remaining commands were dropped."))
     #expect(!text.contains("mouse") && !text.contains("pressed a key"))
+}
+
+/// L2: a held-back command reads as "not run", never as "failed"; real failures still do.
+@Test func heldBackReceiptsAreNotFailures() {
+    let t = MonotonicInstant(nanoseconds: 1)
+    let receipts = [Receipt(seq: 1, outcome: .ok, startedAt: t, finishedAt: t),
+                    Receipt(seq: 2, outcome: .failed(reason: "not run: open-app ended this turn; you now see the screen after it. Send this again if it still applies."),
+                            startedAt: t, finishedAt: t),
+                    Receipt(seq: 3, outcome: .failed(reason: "no change within 3000 ms"), startedAt: t, finishedAt: t)]
+    #expect(TurnRenderer.text(for: TurnInput(receipts: receipts)) == """
+        Receipts: #1 ok
+        #2 not run: open-app ended this turn; you now see the screen after it. Send this again if it still applies.
+        #3 failed: no change within 3000 ms
+        """)
+    #expect(receipts.map(\.isHeldBack) == [false, true, false])
+}
+
+/// Review 3, item 9: every turn tells the model where keyboard input goes.
+@Test func focusLineIsRendered() {
+    let text = TurnRenderer.text(for: TurnInput(receipts: [], notes: [.text("n")], focus: "Claude, text area \"Prompt\""))
+    #expect(text == "Keyboard focus: Claude, text area \"Prompt\"\nNote: n")
+    #expect(!TurnRenderer.text(for: TurnInput(notes: [.text("n")])).contains("Keyboard focus"), "no line when it is not known")
 }

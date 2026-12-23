@@ -90,6 +90,7 @@ import Testing
         #expect(Command.waitChange(timeoutMs: nil).category == .timing)
         #expect(Command.circle(center: ActionPoint(1, 1), radius: 2).category == .overlay)
         #expect(Command.frame(FrameID(1)).category == .binding)
+        #expect(Command.openApp("Calculator").category == .app && !Command.openApp("Calculator").isInput && Command.openApp("x").keyword == "open-app")
         #expect(Command.drag(from: ActionPoint(3, 4), to: ActionPoint(5, 6)).anchor == ActionPoint(3, 4))
         #expect(Command.type("x").anchor == nil)
         #expect(Command.typeDelta("x").keyword == "type")

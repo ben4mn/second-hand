@@ -30,28 +30,36 @@ public struct AnthropicOptions: Hashable, Sendable {
 
 /// Claude over the Messages API with streaming SSE, base64 images and prompt caching.
 ///
-/// Caching: one breakpoint on the system prompt (the action-language spec) and one on
-/// the last block of the newest user message, so each turn reads every earlier turn
-/// from the cache. Requests are serialized with sorted keys so the prefix stays
-/// byte-stable.
-public final class AnthropicSession: ModelSession {
+/// Caching: one breakpoint on the system prompt (the action-language spec) and one more.
+/// With a text history (the default: the current picture only) it goes on the last earlier
+/// reply, the end of what the next request repeats; when earlier pictures stay
+/// (`maxHistoryImages` above 0) it goes on the last block of the newest user message (the
+/// block before its element list, if it has one: the list is gone next turn). Either way
+/// each turn reads the earlier turns from the cache. Requests are serialized with sorted
+/// keys so the prefix stays byte-stable.
+public final class AnthropicSession: TurnRetracting {
     public let capabilities: ProviderCapabilities
     let core: SessionCore
 
     public init(options: AnthropicOptions = AnthropicOptions(), capabilities: ProviderCapabilities = AnthropicSession.defaultCapabilities,
                 keys: any APIKeyResolver = KeychainKeyResolver(), environment: ProviderEnvironment = ProviderEnvironment(),
-                sessionOptions: SessionOptions = SessionOptions()) {
+                sessionOptions: SessionOptions = SessionOptions(), connections: ProviderConnections? = nil) {
         self.capabilities = capabilities
         core = SessionCore(wire: AnthropicWire(options: options, sessionOptions: sessionOptions), keys: keys,
-                           environment: environment, options: sessionOptions)
+                           environment: environment, options: sessionOptions, connections: connections)
     }
 
-    public static let defaultCapabilities = ProviderCapabilities(preferredCoordinates: .pixels, maxImageLongSide: 1568, supportsPromptCaching: true)
+    /// The API shrinks a picture above 1568 pixels on the long side or about 1.15 megapixels
+    /// (about 1,600 tokens): pictures stay within both, so the model's coordinates refer to
+    /// the picture that was sent.
+    public static let defaultCapabilities = ProviderCapabilities(preferredCoordinates: .pixels, maxImageLongSide: 1568, supportsPromptCaching: true,
+                                                                 maxImagePixels: 1_150_000)
 
     public var events: AsyncStream<ModelEvent> { core.events }
     public func start(_ config: SessionConfig) async throws { try await core.start(config) }
     public func send(_ input: TurnInput) async throws { try await core.send(input) }
     public func interrupt() async { await core.interrupt() }
+    public func retractTurn() async { await core.retractTurn() }
     public func close() async { await core.close() }
 }
 
@@ -83,12 +91,18 @@ struct AnthropicWire: WireAdapter {
         if ctx.promptCaching { system["cache_control"] = cache }
 
         var messages: [[String: Any]] = []
-        for h in ctx.history {
-            messages.append(["role": "user", "content": blocks(TurnRenderer.parts(h.input, includeImages: h.includeImages, space: space, resize: ctx.imageResize))])
-            messages.append(["role": "assistant", "content": [["type": "text", "text": h.output]]])
+        let markHistoryEnd = ctx.promptCaching && ctx.stateful && ctx.cacheHistoryEnd
+        for (i, h) in ctx.history.enumerated() {
+            messages.append(["role": "user", "content": blocks(TurnRenderer.parts(h.input, includeImages: h.includeImages, current: false, space: space,
+                                                                                  resize: ctx.imageResize))])
+            var reply: [String: Any] = ["type": "text", "text": h.output]
+            if markHistoryEnd, i == ctx.history.count - 1 { reply["cache_control"] = cache }
+            messages.append(["role": "assistant", "content": [reply]])
         }
-        var current = blocks(TurnRenderer.parts(ctx.input, includeImages: true, space: space, resize: ctx.imageResize))
-        if ctx.promptCaching, ctx.stateful, !current.isEmpty { current[current.count - 1]["cache_control"] = cache }
+        let parts = TurnRenderer.parts(ctx.input, includeImages: true, space: space, resize: ctx.imageResize)
+        var current = blocks(parts)
+        // Never on or after the element list: the next request shows a short line instead.
+        if ctx.promptCaching, ctx.stateful, !ctx.cacheHistoryEnd, let i = TurnRenderer.lastRepeatedPart(parts) { current[i]["cache_control"] = cache }
         messages.append(["role": "user", "content": current])
 
         var body: [String: Any] = [
@@ -106,7 +120,7 @@ struct AnthropicWire: WireAdapter {
     private func blocks(_ parts: [TurnPart]) -> [[String: Any]] {
         parts.map { p in
             switch p {
-            case .text(let t): ["type": "text", "text": t]
+            case .text(let t), .elements(let t): ["type": "text", "text": t]
             case .image(let f):
                 ["type": "image", "source": ["type": "base64", "media_type": f.encoding.mimeType, "data": f.data.base64EncodedString()]]
             }

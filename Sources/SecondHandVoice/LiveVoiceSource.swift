@@ -3,8 +3,10 @@ import SecondHandCore
 import SecondHandProtocol
 
 /// The real `VoiceSource`: the microphone, the on-device transcriber (macOS 26) and an
-/// `UtteranceTracker`, which turns recognizer results into utterance events on its own
-/// timers. On macOS 15 it reports `.needsNewerSystem` and never turns the microphone on.
+/// `UtteranceTracker`, which turns recognizer results and the voice-activity detector's
+/// updates into utterance events on its own timers, and says when to ask the recognizer
+/// for its final text. On macOS 15 it reports `.needsNewerSystem` and never turns the
+/// microphone on.
 ///
 /// Audio and transcripts stay on the Mac. Nothing here logs or stores them; raw audio
 /// leaves only as `.audio` events while `rawAudio` is on.
@@ -35,7 +37,11 @@ public actor LiveVoiceSource: VoiceSource {
     /// The listening session whose results count (until its stop has flushed them).
     private var session: Int?
     private var reader: Task<Void, Never>?
+    private var activityReader: Task<Void, Never>?
+    private var activityInput: AsyncStream<VoiceActivity>.Continuation?
     private var timer: Task<Void, Never>?
+    /// The deadline `timer` waits for.
+    private var scheduled: MonotonicInstant?
     private let log = Log.logger("voice")
 
     public init(configuration: Configuration = Configuration()) {
@@ -53,6 +59,7 @@ public actor LiveVoiceSource: VoiceSource {
     public func setTrackerSettings(_ settings: UtteranceTracker.Settings) {
         configuration.tracker = settings
         tracker.settings = settings
+        if isListening { trackerChanged() } // the utterance in progress runs on the new timers
     }
 
     // MARK: - VoiceSource
@@ -101,18 +108,26 @@ public actor LiveVoiceSource: VoiceSource {
         emit(.availability(.ready))
         tracker = UtteranceTracker(settings: configuration.tracker)
         let events = continuation
-        let sink = AudioSink(level: { events.yield(.level($0)) }, chunk: { events.yield(.audio($0)) })
+        let (activity, activityInput) = AsyncStream<VoiceActivity>.makeStream(bufferingPolicy: .bufferingNewest(64))
+        let sink = AudioSink(level: { events.yield(.level($0)) }, chunk: { events.yield(.audio($0)) },
+                             activity: { activityInput.yield($0) })
         let results: AsyncThrowingStream<TranscriptResult, any Error>
         do {
             results = try await backend.start(locale: configuration.locale, rawAudio: self.rawAudio,
                                               rawSampleRate: configuration.rawAudioSampleRate, sink: sink)
         } catch {
+            activityInput.finish()
             emit(.error((error as? MicrophoneError)?.description ?? "The microphone could not start"))
             return
         }
         guard start == generation else {
+            activityInput.finish()
             await backend.stop()
             return
+        }
+        self.activityInput = activityInput
+        activityReader = Task { [weak self] in
+            for await a in activity { await self?.heard(a, generation: start) }
         }
         isListening = true
         session = start
@@ -138,6 +153,11 @@ public actor LiveVoiceSource: VoiceSource {
         isListening = false
         timer?.cancel()
         timer = nil
+        scheduled = nil
+        activityInput?.finish()
+        activityInput = nil
+        activityReader?.cancel()
+        activityReader = nil
         await backend.stop() // finalizes: the last results arrive before the stream ends
         if let reader, await !finished(reader, withinMs: 2500) { reader.cancel() }
         reader = nil
@@ -158,19 +178,39 @@ public actor LiveVoiceSource: VoiceSource {
     private func received(_ result: TranscriptResult, generation g: Int) {
         guard g == session else { return }
         emit(tracker.receive(result, at: .now()))
-        reschedule()
+        trackerChanged()
+    }
+
+    private func heard(_ activity: VoiceActivity, generation g: Int) {
+        guard g == session, isListening else { return }
+        emit(tracker.receive(activity, at: .now()))
+        trackerChanged()
     }
 
     private func tick(generation g: Int) {
         guard g == session, isListening else { return }
+        timer = nil
+        scheduled = nil
         emit(tracker.advance(to: .now()))
+        trackerChanged()
+    }
+
+    /// After the tracker saw something: ask for the final text if it wants it, and run its timers.
+    private func trackerChanged() {
+        if tracker.takeFinalizeRequest(), isListening {
+            let backend = self.backend
+            Task { await backend.finalize() }
+        }
         reschedule()
     }
 
     private func reschedule() {
+        let deadline = isListening ? tracker.nextDeadline : nil
+        if deadline == scheduled, deadline == nil || timer != nil { return }
         timer?.cancel()
         timer = nil
-        guard isListening, let deadline = tracker.nextDeadline else { return }
+        scheduled = deadline
+        guard let deadline else { return }
         let now = MonotonicInstant.now().nanoseconds
         let wait = deadline.nanoseconds > now ? deadline.nanoseconds - now : 0
         let g = session

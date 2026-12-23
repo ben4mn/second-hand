@@ -131,11 +131,23 @@ case .transcribe(let args):
     }
     dispatchMain()
 
+case .elements(let args):
+    // One snapshot of the front window, read only (Accessibility); nothing is sent anywhere.
+    Task {
+        let code = await runner().elements(args, source: CLIRunner.readOnlyElementSource())
+        exit(code)
+    }
+    // The main run loop, as for `run`: the workspace's frontmost app refreshes only when it turns.
+    RunLoop.main.add(Port(), forMode: .default)
+    RunLoop.main.run()
+
 case .run(let args):
     let r = runner()
     let stopper = SignalStopper()
     stopper.install()
-    let env = LiveEnvironment(configuration: r.liveConfiguration(baseURL: args.baseURL, audit: args.audit, showOverlay: args.showOverlay))
+    let env = LiveEnvironment(configuration: r.liveConfiguration(baseURL: args.baseURL, audit: args.audit, showOverlay: args.showOverlay,
+                                                                 setup: args.setup, doneUnseen: args.doneUnseen,
+                                                                 staysOpen: !args.then.isEmpty, requestCanApprove: args.requestCanApprove))
     Task {
         let code = await r.run(args, environment: env, register: { stopper.register($0) })
         exit(code)
@@ -146,6 +158,9 @@ case .run(let args):
         app.setActivationPolicy(.accessory)
         app.run()
     } else {
-        dispatchMain()
+        // The main run loop, not `dispatchMain()`: the workspace's facts (the frontmost app,
+        // the running apps) refresh only when it turns. The port keeps it from returning.
+        RunLoop.main.add(Port(), forMode: .default)
+        RunLoop.main.run()
     }
 }

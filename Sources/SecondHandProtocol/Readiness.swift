@@ -48,9 +48,15 @@ public struct ReadinessCheckResult: Hashable, Sendable, Codable {
     /// command, auth error...). Any entry means grade F.
     public var basicFailures: [String]
     public var measuredAt: Date
+    /// The OpenAI-compatible server the actor ran on (`scheme://host:port`, as keys are
+    /// bound), nil when the actor is on no such server. A check says nothing about another
+    /// server. Older records have none.
+    public var server: String?
 
     public init(setup: ModelSetup, actorFirstTokenP50Ms: Double, frameToFirstCommandP50Ms: Double,
-                groundingHits: Int, groundingTargets: Int, basicFailures: [String] = [], measuredAt: Date = Date()) {
+                groundingHits: Int, groundingTargets: Int, basicFailures: [String] = [], measuredAt: Date = Date(),
+                server: String? = nil) {
+        self.server = server
         self.setup = setup
         self.actorFirstTokenP50Ms = actorFirstTokenP50Ms
         self.frameToFirstCommandP50Ms = frameToFirstCommandP50Ms

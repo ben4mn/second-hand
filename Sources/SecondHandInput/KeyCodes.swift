@@ -111,8 +111,8 @@ public struct KeyStroke: Hashable, Sendable {
     }
 }
 
-/// Maps characters to physical keys for `key` chords. Typing does not use this
-/// (it sends Unicode strings), so any character can be typed on any layout.
+/// Maps characters to physical keys: for `key` chords (`KeyboardLayoutProviding.layout`), and
+/// for typing (`typingLayout`: only what the current layout makes with one key press).
 public protocol KeyboardLayout: Sendable {
     func stroke(for character: Character) -> KeyStroke?
 }
@@ -205,29 +205,62 @@ public enum SystemKeyboardLayout {
         return table.isEmpty ? nil : TableKeyboardLayout(table)
     }
 
+    /// The layout typing uses: the current keyboard layout only (no fallback: a key of
+    /// another layout would type another character), without dead keys. Empty while the
+    /// current input source is an input method (its composition would take the keys), so
+    /// everything is typed as Unicode then.
+    @MainActor
+    public static func typing() -> any KeyboardLayout {
+        guard let current = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+              let type = TISGetInputSourceProperty(current, kTISPropertyInputSourceType),
+              (Unmanaged<CFString>.fromOpaque(type).takeUnretainedValue() as String) == (kTISTypeKeyboardLayout as String),
+              let src = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let ptr = TISGetInputSourceProperty(src, kTISPropertyUnicodeKeyLayoutData) else { return TableKeyboardLayout([:]) }
+        let data = Unmanaged<CFData>.fromOpaque(ptr).takeUnretainedValue() as Data
+        return TableKeyboardLayout(translate(layoutData: data, keyboardType: UInt32(LMGetKbdType()), forTyping: true))
+    }
+
+    /// The numeric keypad's key codes (real keyboards set the numeric-pad flag on them).
+    public static func isKeypad(_ code: CGKeyCode) -> Bool { keypadCodes.contains(Int(code)) }
+
+    static let keypadCodes: Set<Int> = [kVK_ANSI_KeypadDecimal, kVK_ANSI_KeypadMultiply, kVK_ANSI_KeypadPlus, kVK_ANSI_KeypadClear,
+                                        kVK_ANSI_KeypadDivide, kVK_ANSI_KeypadEnter, kVK_ANSI_KeypadMinus, kVK_ANSI_KeypadEquals,
+                                        kVK_ANSI_Keypad0, kVK_ANSI_Keypad1, kVK_ANSI_Keypad2, kVK_ANSI_Keypad3, kVK_ANSI_Keypad4,
+                                        kVK_ANSI_Keypad5, kVK_ANSI_Keypad6, kVK_ANSI_Keypad7, kVK_ANSI_Keypad8, kVK_ANSI_Keypad9]
+
     /// Builds a character table from `uchr` data by translating key codes 0..<128
     /// with no modifiers, shift, option and shift+option (first match wins, so plain
     /// keys beat shifted ones and the main block beats the keypad).
-    public static func translate(layoutData: Data, keyboardType: UInt32) -> [Character: KeyStroke] {
+    ///
+    /// `forTyping`: the table typing uses. A dead key (one that starts an accent and makes no
+    /// character itself) is left out, so typing never leaves an accent waiting; and every key
+    /// of the main block, in any of the four states, comes before the keypad, as on a laptop.
+    public static func translate(layoutData: Data, keyboardType: UInt32, forTyping: Bool = false) -> [Character: KeyStroke] {
         var table: [Character: KeyStroke] = [:]
         let states: [(UInt32, Bool, Bool)] = [(0, false, false), (UInt32(shiftKey >> 8), true, false),
                                               (UInt32(optionKey >> 8), false, true),
                                               (UInt32((shiftKey | optionKey) >> 8), true, true)]
+        let main = (0..<128).filter { !keypadCodes.contains($0) }
+        let passes: [(states: [(UInt32, Bool, Bool)], codes: [Int])] = forTyping
+            ? states.map { ([$0], main) } + states.map { ([$0], Array(keypadCodes).sorted()) }
+            : [(states, Array(0..<128))]
         layoutData.withUnsafeBytes { raw in
             guard let base = raw.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self) else { return }
-            for (state, shift, option) in states {
-                for code in 0..<128 {
-                    var dead: UInt32 = 0
-                    var length = 0
-                    var chars = [UniChar](repeating: 0, count: 4)
-                    let status = UCKeyTranslate(base, UInt16(code), UInt16(kUCKeyActionDown), state, keyboardType,
-                                                OptionBits(1 << kUCKeyTranslateNoDeadKeysBit), &dead, chars.count, &length, &chars)
-                    guard status == noErr, length > 0 else { continue }
-                    let s = String(utf16CodeUnits: chars, count: length)
-                    guard s.count == 1, let c = s.first, !c.isNewline,
-                          !(c.unicodeScalars.first.map { CharacterSet.controlCharacters.contains($0) } ?? true),
-                          table[c] == nil else { continue }
-                    table[c] = KeyStroke(CGKeyCode(code), shift: shift, option: option)
+            for pass in passes {
+                for (state, shift, option) in pass.states {
+                    for code in pass.codes {
+                        var dead: UInt32 = 0
+                        var length = 0
+                        var chars = [UniChar](repeating: 0, count: 4)
+                        let status = UCKeyTranslate(base, UInt16(code), UInt16(kUCKeyActionDown), state, keyboardType,
+                                                    OptionBits(forTyping ? 0 : 1 << kUCKeyTranslateNoDeadKeysBit), &dead, chars.count, &length, &chars)
+                        guard status == noErr, length > 0, dead == 0 else { continue }
+                        let s = String(utf16CodeUnits: chars, count: length)
+                        guard s.count == 1, let c = s.first, !c.isNewline,
+                              !(c.unicodeScalars.first.map { CharacterSet.controlCharacters.contains($0) } ?? true),
+                              table[c] == nil else { continue }
+                        table[c] = KeyStroke(CGKeyCode(code), shift: shift, option: option)
+                    }
                 }
             }
         }
@@ -235,9 +268,18 @@ public enum SystemKeyboardLayout {
     }
 }
 
-/// Supplies the layout for `key` chords.
+/// Supplies the layouts for `key` chords and for typing.
 public protocol KeyboardLayoutProviding: Sendable {
     func layout() async -> any KeyboardLayout
+    /// What typing may press as real keys (`SystemKeyboardLayout.typing`).
+    func typingLayout() async -> any KeyboardLayout
+    /// True while Caps Lock is on (letters are then typed as Unicode, so their case is as written).
+    func capsLockIsOn() async -> Bool
+}
+
+extension KeyboardLayoutProviding {
+    public func typingLayout() async -> any KeyboardLayout { await layout() }
+    public func capsLockIsOn() async -> Bool { false }
 }
 
 /// A fixed layout (tests, or when the system layout should be ignored).
@@ -250,6 +292,7 @@ public struct FixedKeyboardLayoutProvider: KeyboardLayoutProviding {
 /// Reads the system layout on the main actor, cached for `refreshInterval` seconds.
 public actor SystemKeyboardLayoutProvider: KeyboardLayoutProviding {
     private var cached: (any KeyboardLayout, MonotonicInstant)?
+    private var cachedTyping: (any KeyboardLayout, MonotonicInstant)?
     private let refreshInterval: Double
 
     public init(refreshInterval: Double = 2) {
@@ -263,4 +306,15 @@ public actor SystemKeyboardLayoutProvider: KeyboardLayoutProviding {
         cached = (l, now)
         return l
     }
+
+    public func typingLayout() async -> any KeyboardLayout {
+        let now = MonotonicInstant.now()
+        if let (l, at) = cachedTyping, now.seconds(since: at) < refreshInterval { return l }
+        let l = await MainActor.run { SystemKeyboardLayout.typing() }
+        cachedTyping = (l, now)
+        return l
+    }
+
+    /// The hardware's Caps Lock state, read when a `type` starts.
+    public func capsLockIsOn() async -> Bool { CGEventSource.flagsState(.hidSystemState).contains(.maskAlphaShift) }
 }

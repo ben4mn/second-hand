@@ -53,6 +53,13 @@ public struct CatalogModel: Hashable, Sendable, Codable {
     /// Text added to the end of the newest actor turn only, never kept in history. For
     /// small models that drift from the system prompt's reply format.
     public var turnReminder: String?
+    /// Earlier pictures kept in actor and planner requests, 0 to 4 (nil: 0, the current
+    /// picture only). For a model that works better seeing a few earlier screens.
+    public var historyImages: Int?
+    /// Milliseconds without output before an identical copy of a request goes out (a third
+    /// at 2.5 times as long); 0 switches copies off for this model (nil: 1200). Never on a
+    /// local server.
+    public var hedgeAfterMs: Int?
 
     public var choice: ModelChoice { ModelChoice(provider: provider, modelID: modelID) }
 
@@ -60,7 +67,10 @@ public struct CatalogModel: Hashable, Sendable, Codable {
                 liveAudio: Bool = false, streaming: Bool = true, firstTokenMs: Int? = nil, grounding: GroundingTier? = nil,
                 recommendedRoles: [ModelRole] = [], cost: CostHint = .medium, notes: String = "", verified: Bool = false,
                 coordinateSpace: ModelCoordinateSpace? = nil, imageResize: ImageResizeRule? = nil, maxImageLongSide: Int? = nil,
-                liveOnly: Bool? = nil, extraParams: [String: JSONValue]? = nil, turnReminder: String? = nil) {
+                liveOnly: Bool? = nil, extraParams: [String: JSONValue]? = nil, turnReminder: String? = nil,
+                historyImages: Int? = nil, hedgeAfterMs: Int? = nil) {
+        self.historyImages = historyImages
+        self.hedgeAfterMs = hedgeAfterMs
         self.provider = provider
         self.modelID = modelID
         self.displayName = displayName
@@ -117,9 +127,15 @@ public struct CatalogPreset: Hashable, Sendable, Codable, Identifiable {
     public var weak: Bool?
     /// Optional end-to-end evidence; see `TaskResults`.
     public var taskResults: TaskResults?
+    /// The server this preset's OpenAI-compatible models talk to (`http` or `https`, with
+    /// a host), e.g. `https://gateway.example.com/v1`. Bundled presets leave it unset; a
+    /// preset in the user's override file may set it. When set it is used instead of the
+    /// app's global server address (a `--base-url` flag or the environment variable still
+    /// win in the CLI). A preset never carries a key or a key command.
+    public var baseURL: String?
 
     public init(id: String, name: String, summary: String, setup: ModelSetup, warning: String? = nil, weak: Bool? = nil,
-                taskResults: TaskResults? = nil) {
+                taskResults: TaskResults? = nil, baseURL: String? = nil) {
         self.id = id
         self.name = name
         self.summary = summary
@@ -127,6 +143,7 @@ public struct CatalogPreset: Hashable, Sendable, Codable, Identifiable {
         self.warning = warning
         self.weak = weak
         self.taskResults = taskResults
+        self.baseURL = baseURL
     }
 }
 

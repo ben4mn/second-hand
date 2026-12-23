@@ -12,12 +12,14 @@ private func sha256(_ s: String) -> String {
     SHA256.hash(data: Data(s.utf8)).map { String(format: "%02x", $0) }.joined()
 }
 
-/// The prompt's bytes before the option existed, for each coordinate space and `done` rule.
+/// The prompt's bytes with the option off, for each coordinate space and `done` rule: as
+/// before the option existed, plus (22 Dec) the one sentence that `done` may follow
+/// `open-app` in the same reply (152 bytes in each).
 private let before: [(CoordinateSpace, Bool, String, Int)] = [
-    (.pixels, false, "b6323ac581f62da79bb8e4c078fb58cc3ac83e40305c65e0b916d0dd80148444", 4973),
-    (.pixels, true, "58e12812647e217573331275cbca529499a50b1378f33c24021cc9c255210cfb", 4953),
-    (.norm1000, false, "ccfba371375919455e733a3cdfc2305111999ac47e803e389738b670c06e385d", 5039),
-    (.norm1000, true, "bdc14d29b0c63f088857be99f8f90f030c900732d8cb5c551889b124cf8e381e", 5019),
+    (.pixels, false, "3463bb8749b10509196aef6bb713b56566a19806194af696e049bcfcaad665f4", 5125),
+    (.pixels, true, "df343aeceaa6dbe80a4d1bc164ba353f0a9bfef6a3378b1f0aad72947d43e70a", 5105),
+    (.norm1000, false, "154e6022d7acb6288cc0392923a715e9c8758a975f9e64385fff3eca0855fb34", 5191),
+    (.norm1000, true, "50e3aac8ef704aa3f76b0fd0660f15063431d400f571f880e8d9310513cfb6e4", 5171),
 ]
 
 @Test func withTheOptionOffThePromptIsByteIdentical() throws {

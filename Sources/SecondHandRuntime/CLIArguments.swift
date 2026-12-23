@@ -75,6 +75,9 @@ public struct RunArguments: Hashable, Sendable {
     /// (`AgentSettings.staysOpenAfterDone`) and runs each after the `done` before it, then
     /// ends after the last one's `done`. Empty: one task, as before.
     public var then: [String] = []
+    /// `--no-quick` turns it off: every request goes to the model, also one the loop could run
+    /// itself (`AgentSettings.quickRequests`), for measuring.
+    public var quickRequests = true
 
     public init(task: String, setup: String) {
         self.task = task
@@ -125,8 +128,8 @@ public enum CLIParser {
                      [--classic] [--plan-first] [--verify-done always|unseen|never]
                      [--latency-json out.json] [--audit out.jsonl] [--base-url URL]
                      [--run-anyway] [--no-overlay] [--on-confirm deny|approve|ask]
-                     [--auto-deny-confirms] [--no-elements] [--done-unseen] [--quiet]
-                     [--then "<next request>" ...]
+                     [--auto-deny-confirms] [--no-elements] [--done-unseen] [--no-quick]
+                     [--quiet] [--then "<next request>" ...]
       secondhand check-setup <preset|path.json> [--measure] [--base-url URL]
       secondhand transcribe <audio-file> [--locale en-US]
       secondhand elements [--budget-ms N] [--max N] [--list]
@@ -146,7 +149,8 @@ public enum CLIParser {
 
     The actor starts at once; --plan-first asks the setup's planner for a plan first and
     waits for it. By default no watcher checks done (--verify-done never), and a done
-    written in the same reply as input waits for the next picture; --done-unseen takes it
+    written in the same reply as input waits for the next picture, unless that input was
+    only open-app and the app came to the front; --done-unseen takes it
     at once after keys and clicks on listed elements: faster by one model call, but a wrong
     result can be reported as done. --verify-done always has the watcher check every done
     against the screen, and --verify-done unseen skips that check when the last turn ran no
@@ -164,6 +168,11 @@ public enum CLIParser {
 
     Each turn sends the model the element list of the front window, so it can click a
     listed element by its label (click "Save"); --no-elements sends none.
+
+    A request that is only opening an app, pressing a key or scrolling ("open Slack",
+    "press command k", "scroll down", or up to four of them joined by "and" or "then") runs
+    with no model call: the trace shows its step as "turn N (quick request, no model call)".
+    Anything else goes to the model. --no-quick sends every request to the model.
 
     A line of the reply that looks like a command but does not parse stops the rest of
     that turn; the trace shows it as a "<" line with its kind and message.
@@ -275,6 +284,7 @@ public enum CLIParser {
                 case "--auto-deny-confirms": run.onConfirm = .deny
                 case "--no-elements": run.elementList = false
                 case "--done-unseen": run.doneUnseen = true
+                case "--no-quick": run.quickRequests = false
                 case "--then":
                     let v = try value(a, &rest)
                     guard !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw CLIUsageError("--then needs a request in quotes") }

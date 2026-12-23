@@ -182,6 +182,9 @@ extension VoiceTarget {
 public struct VoiceHooks: Sendable {
     /// The user finished an utterance: start a task with it.
     public var commit: @Sendable (String) async -> Void
+    /// The same, with the utterance (its timing, for the timing log): used instead of `commit`
+    /// when set.
+    public var commitSpoken: (@Sendable (String, Utterance) async -> Void)?
     /// A session built ahead (components up, not running) to plan in while the user
     /// talks, or nil (no planner, or the setup cannot run).
     public var warm: @Sendable () async -> (any VoiceTarget)?
@@ -189,9 +192,11 @@ public struct VoiceHooks: Sendable {
     public var cancelDraft: @Sendable () async -> Void
 
     public init(commit: @escaping @Sendable (String) async -> Void = { _ in },
+                commitSpoken: (@Sendable (String, Utterance) async -> Void)? = nil,
                 warm: @escaping @Sendable () async -> (any VoiceTarget)? = { nil },
                 cancelDraft: @escaping @Sendable () async -> Void = {}) {
         self.commit = commit
+        self.commitSpoken = commitSpoken
         self.warm = warm
         self.cancelDraft = cancelDraft
     }
@@ -322,7 +327,11 @@ public actor VoiceController {
             }
             await target?.prepare(draft: draft)
         case .startTask(let text):
-            await hooks.commit(text)
+            if let spoken = hooks.commitSpoken, case .utteranceEnded(let u) = event {
+                await spoken(text, u)
+            } else {
+                await hooks.commit(text)
+            }
         case .cancelDraft:
             if let t = target, await t.voiceMode() == .idle {
                 target = nil

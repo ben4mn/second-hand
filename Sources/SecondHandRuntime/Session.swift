@@ -115,8 +115,9 @@ public actor Session {
     /// run and reports `.timedOut`. After `warmUp` it uses the components built then. In a
     /// session that stays open after `done`, it runs the whole conversation, and `timeout`
     /// applies to each request: it starts again with each one and does not run while the
-    /// session waits for the next.
-    public func run(task: String, runAnyway: Bool = false, timeout: Duration? = nil) async -> SessionOutcome {
+    /// session waits for the next. `spoken`: the utterance the task was said in (voice), for
+    /// the timing log's speech fields.
+    public func run(task: String, runAnyway: Bool = false, timeout: Duration? = nil, spoken: Utterance? = nil) async -> SessionOutcome {
         guard !used else { return .failed("A session runs one task; create a new one") }
         used = true
         let requested = MonotonicInstant.now()
@@ -136,7 +137,7 @@ public actor Session {
             break
         }
         startupNanoseconds = Self.nanoseconds(from: requested, to: .now())
-        let result = await runLoop(task: task, runAnyway: runAnyway)
+        let result = await runLoop(task: task, runAnyway: runAnyway, spoken: spoken)
         await teardown()
         return finish(result)
     }
@@ -269,14 +270,14 @@ public actor Session {
         requestTimer = nil
     }
 
-    private func runLoop(task: String, runAnyway: Bool) async -> SessionOutcome {
+    private func runLoop(task: String, runAnyway: Bool, spoken: Utterance?) async -> SessionOutcome {
         if let stopped = stoppedOutcome() { return stopped }
         guard let loop, let hands else { return .failed("The session is not ready") }
         ranTask = true
         emit(.started(task: task))
         latency?.record(LatencySample(stage: .startup, nanoseconds: startupNanoseconds))
         var result = await loop.run(task: task, readiness: warmReadiness ?? readiness(), runAnyway: runAnyway || warmRunAnyway,
-                                    startupNanoseconds: startupNanoseconds)
+                                    startupNanoseconds: startupNanoseconds, spoken: spoken)
         while true {
             if let stopped = stoppedOutcome() { return stopped }
             switch result {
@@ -646,6 +647,7 @@ public actor Session {
                 case .requestStarted(let n, let text, let source):
                     await self?.startRequestTimer()
                     emit(.requestStarted(number: n, text: text, source: source))
+                case .quickRequest(let n): emit(.quickRequest(turn: n))
                 }
             }
         })

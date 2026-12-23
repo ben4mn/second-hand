@@ -28,6 +28,9 @@ actor ObservingLauncher: AppLauncher {
         return found
     }
 
+    /// A quick request's check (`QuickRequests`): nothing runs, so no step line.
+    func candidates(named name: String) async -> [LaunchableApp] { await inner.candidates(named: name) }
+
     func open(_ app: LaunchableApp) async -> Bool {
         asked = app
         return await inner.open(app)

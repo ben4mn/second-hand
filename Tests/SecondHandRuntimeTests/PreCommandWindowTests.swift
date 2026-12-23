@@ -2625,18 +2625,18 @@ func aWorkspaceFrontAppThatNeverUpdatesDoesNotHoldTheTurnBack(accessible: Bool) 
     }
 }
 
-/// A `done` after an `open-app` that ran waits for the picture after it, like any input.
+/// A `done` after an `open-app` that came to the front is taken at once, in the same reply:
+/// the loop saw the app in front itself. (It waited for the next picture before, like a `done`
+/// after any input; it still does after keys, typing and clicks: DoneAfterOpenAppTests.)
 @Test(.timeLimit(.minutes(1)))
-func aDoneAfterOpenAppWaitsForTheNextPicture() async throws {
+func aDoneAfterOpenAppIsTakenOnceTheAppIsInFront() async throws {
     let clock = VirtualClock()
     let workspace = FakeWorkspace(clock: clock, installed: [calculatorApp])
-    let rig = WindowRig(turns: [VM.turn(["open-app \"Calculator\"", "done \"opened\""]), VM.turn(["done \"opened\""])], clock: clock,
+    let rig = WindowRig(turns: [VM.turn(["open-app \"Calculator\"", "done \"opened\""]), VM.turn(["done \"again\""])], clock: clock,
                         policy: AllowAllPolicy(), launcher: workspace) { $0.doneUnseen = false }
     #expect(await rig.loop.run(task: "x") == .done(summary: "opened", verified: nil))
     let sent = await rig.actor.sent
-    try #require(sent.count == 2)
-    #expect(sent[1].receipts.map(\.modelText).last == "#2 not run: you have not seen the result of your actions yet; look at the new picture "
-                + "and write done if it shows the task is complete, or correct it.")
+    #expect(sent.count == 1, "no second turn just to say done")
 }
 
 /// Live: `open-app "TextEdit"`, `key cmd+n`, `type`: the new window was there, but its text area

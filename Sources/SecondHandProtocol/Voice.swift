@@ -66,19 +66,37 @@ public struct VoiceDraft: Hashable, Sendable {
 }
 
 /// A finished utterance: the user spoke, then paused long enough.
+///
+/// Two utterances are equal when they say the same (`text`, `isStopCommand`): the timing
+/// fields are measurements for the timing log, not part of what was said.
 public struct Utterance: Hashable, Sendable {
     /// What was said (empty when only noise was heard).
     public var text: String
     /// The whole utterance was "stop" or "cancel".
     public var isStopCommand: Bool
+    /// When the utterance's last new words were recognised (the monotonic clock). Nil when the
+    /// source does not say.
+    public var lastWordsAt: MonotonicInstant?
+    /// The pause that ended the utterance, in force when it ended
+    /// (`UtteranceTracker.Settings.endSilenceMs`). Nil when the source does not say.
+    public var endPauseMs: Int?
 
-    public init(text: String, isStopCommand: Bool = false) {
+    public init(text: String, isStopCommand: Bool = false, lastWordsAt: MonotonicInstant? = nil, endPauseMs: Int? = nil) {
         self.text = text
         self.isStopCommand = isStopCommand
+        self.lastWordsAt = lastWordsAt
+        self.endPauseMs = endPauseMs
     }
 
     /// Nothing usable was said.
     public var isEmpty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    public static func == (a: Utterance, b: Utterance) -> Bool { a.text == b.text && a.isStopCommand == b.isStopCommand }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(text)
+        hasher.combine(isStopCommand)
+    }
 }
 
 /// Everything a voice source reports, in order.

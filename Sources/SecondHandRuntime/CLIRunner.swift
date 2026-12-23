@@ -136,6 +136,7 @@ public struct CLIRunner: Sendable {
         s.elementList = args.elementList
         s.doneUnseen = args.doneUnseen
         s.staysOpenAfterDone = !args.then.isEmpty
+        s.quickRequests = args.quickRequests
         return s
     }
 
@@ -282,6 +283,7 @@ public struct CLIRunner: Sendable {
         case .requestStarted(let n, let t, _): return "request \(n): \(t)"
         case .requestFinished(let s, let v): return "result: \(SessionOutcome.done(summary: s, verified: v).summary)"
         case .turnStarted(let n): return "turn \(n)"
+        case .quickRequest(let n): return "turn \(n) (quick request, no model call)"
         case .command(let c): return c.sourceLine.isEmpty ? nil : "  > \(c.sourceLine)" // streamed type fragments have no line
         case .receipt(let r): return r.outcome == .ok ? nil : "  < \(r.modelText)"
         case .stepDone(let s): return "  \(s)"

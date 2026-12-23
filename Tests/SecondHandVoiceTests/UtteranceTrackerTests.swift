@@ -359,3 +359,24 @@ func stopAndCancelAloneAreStopCommands(text: String) {
 func longerPhrasesAreNotStopCommands(text: String) {
     #expect(!UtteranceTracker.isStopCommand(text))
 }
+
+// MARK: - Timing for the log
+
+/// The utterance says when its last new words arrived and the end pause in force, for the
+/// timing log; neither is part of what was said.
+@Test func theUtteranceSaysWhenItsLastWordsCame() throws {
+    var t = UtteranceTracker()
+    _ = t.receive(heard("open", 0, 0.3), at: at(0))
+    _ = t.receive(heard("open notes", 0, 0.7), at: at(300))
+    _ = t.receive(heard("open notes", 0, 1.4), at: at(1000)) // no new words
+    _ = t.receive(heard("open notes.", 0, 1.5), at: at(1100)) // punctuation only
+    let u = try #require(ended(t.receive(heard("Open notes.", final: true, 0, 0.9), at: at(1150))))
+    #expect(u.lastWordsAt == at(300))
+    #expect(u.endPauseMs == 800)
+    #expect(u == Utterance(text: "Open notes."), "equal to the words alone")
+    var other = UtteranceTracker(settings: .init(endSilenceMs: 1200))
+    _ = other.receive(heard("open notes", 0, 0.7), at: at(0))
+    let late = try #require(ended(other.advance(to: at(1200 + 1500))))
+    #expect(late.lastWordsAt == at(0))
+    #expect(late.endPauseMs == 1200)
+}

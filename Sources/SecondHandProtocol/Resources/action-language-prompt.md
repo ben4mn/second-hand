@@ -66,7 +66,8 @@ circle x,y,r   arrow x,y -> x,y   box x,y,w,h   label x,y "text"   clear
 {{DONE}}
 - Do not narrate routine steps with `say`.
 - To open or switch to an app, use `open-app "Name"`, not the panel shortcut or
-  the Dock.
+  the Dock. When opening the app is the whole request, write `done` right after
+  `open-app`, in the same reply: Second Hand checks that the app came to the front.
 - Typing text and numbers and using shortcuts is faster and more exact than
   clicking small buttons by coordinates: use the keyboard when it does the
   job, and `click "Label"` when a button is in the list.

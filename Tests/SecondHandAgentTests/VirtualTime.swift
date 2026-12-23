@@ -559,10 +559,12 @@ actor TestOverlay: OverlayRenderer {
 }
 
 extension AgentSettings {
-    /// Defaults for tests: no done verification unless a test turns it on.
+    /// Defaults for tests: no done verification unless a test turns it on, and no quick
+    /// requests (these tests drive the model path; QuickRequestLoopTests turn them on).
     static var testing: AgentSettings {
         var s = AgentSettings()
         s.verifyDone = false
+        s.quickRequests = false
         s.promptMinVisibleMs = 0 // tests answer prompts at once; the rule has its own tests
         s.sessionID = "test"
         return s

@@ -142,6 +142,9 @@ public enum SessionEvent: Hashable, Sendable {
     /// The next request started: its number in the session (2, 3, ...), its text (as
     /// `.started(task:)` carries the first) and how it was given.
     case requestStarted(number: Int, text: String, source: AnswerSource)
+    /// The loop runs the request itself, with no model call (a quick request,
+    /// `AgentSettings.quickRequests`): its local step `turn` started, in place of `.turnStarted`.
+    case quickRequest(turn: Int)
     case finished(SessionOutcome)
 }
 
@@ -175,6 +178,7 @@ extension SessionEvent {
         case .requestFinished: "requestFinished"
         case .waitingForNextRequest: "waitingForNextRequest"
         case .requestStarted: "requestStarted"
+        case .quickRequest: "quickRequest"
         case .finished: "finished"
         }
     }

@@ -444,8 +444,13 @@ public protocol AppLauncher: Sendable {
     /// not honoured (the live app: the Accessibility frontmost attribute). False if it does not
     /// run (yet) or that was refused.
     func activate(_ app: LaunchableApp) async -> Bool
+    /// The same lookup as `apps(named:)`, for a check that runs nothing: whether a quick
+    /// request names exactly one app (`QuickRequests`). A wrapper that reports `apps(named:)`
+    /// as a step does not report this one.
+    func candidates(named name: String) async -> [LaunchableApp]
 }
 
 extension AppLauncher {
     public func activate(_ app: LaunchableApp) async -> Bool { false }
+    public func candidates(named name: String) async -> [LaunchableApp] { await apps(named: name) }
 }

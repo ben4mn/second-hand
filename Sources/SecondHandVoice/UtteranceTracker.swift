@@ -45,6 +45,9 @@ public struct TranscriptResult: Hashable, Sendable {
 /// - Results that lie inside the audio of the last ended utterance are late corrections
 ///   and are ignored; a result that repeats it from its start loses those leading words.
 /// - An utterance of only "stop" or "cancel" (any case, any punctuation) is a stop command.
+/// - The utterance says when its last new words arrived (`Utterance.lastWordsAt`, the time of
+///   the result that last changed them) and the end pause in force (`endPauseMs`), for the
+///   timing log. Never its audio.
 public struct UtteranceTracker: Sendable {
     public struct Settings: Hashable, Sendable {
         /// The pause (audio processed with no new words) that makes the draft stable.
@@ -85,6 +88,8 @@ public struct UtteranceTracker: Sendable {
     private var heardThrough = 0.0
     /// `heardThrough` when the words last changed.
     private var heardAtChange = 0.0
+    /// When the result that last changed the words arrived (the utterance's `lastWordsAt`).
+    private var wordsChangedAt: MonotonicInstant?
     private var utteranceStart = 0.0
     private var lastResultAt: MonotonicInstant?
     /// Set once the stable pause was heard; the stable draft goes out `stableGraceMs` later.
@@ -115,6 +120,7 @@ public struct UtteranceTracker: Sendable {
             isSpeaking = true
             utteranceStart = result.start
             heardAtChange = result.end
+            wordsChangedAt = now
             out.append(.speechStarted)
         }
         lastResultAt = now
@@ -138,6 +144,7 @@ public struct UtteranceTracker: Sendable {
             // heard (it covers no new audio) is not new speech.
             if !result.isFinal || newAudio {
                 heardAtChange = heardThrough
+                wordsChangedAt = now
                 stableSince = nil
                 endingSince = nil
             }
@@ -231,7 +238,7 @@ public struct UtteranceTracker: Sendable {
 
     private mutating func finish() -> [VoiceEvent] {
         let text = draft.text
-        let utterance = Utterance(text: text, isStopCommand: Self.isStopCommand(text))
+        let utterance = Utterance(text: text, isStopCommand: Self.isStopCommand(text), lastWordsAt: wordsChangedAt, endPauseMs: settings.endSilenceMs)
         let start = utteranceStart
         let through = max(committedThrough, heardThrough)
         let count = Self.words(text).count

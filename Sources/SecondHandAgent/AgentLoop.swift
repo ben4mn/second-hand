@@ -429,6 +429,11 @@ public struct AgentSettings: Hashable, Sendable {
     /// session ends, from when it starts waiting. Held while the user speaks; started again
     /// when an utterance ends with nothing to act on, and by `restartIdleClock()`.
     public var nextRequestIdleMs: Int = 120_000
+    /// A request whose whole text matches the quick-request grammar (`QuickRequests`: open an
+    /// app, press a key, scroll, or a short chain of them) is run by the loop itself, with no
+    /// model call, through the same path as a model-written command (docs/agent-loop.md,
+    /// "Quick requests"). Off: every request goes to the model (the CLI's `--no-quick`).
+    public var quickRequests: Bool = true
 
     public init() {}
 }
@@ -483,6 +488,10 @@ public enum AgentUpdate: Hashable, Sendable {
     /// With `staysOpenAfterDone`: the next request started; its number in the session (2, 3,
     /// ...), its text and how it was given.
     case requestStarted(number: Int, text: String, source: AnswerSource)
+    /// The loop runs the request itself, with no model call (`AgentSettings.quickRequests`):
+    /// the local step with this number started. It comes instead of `turnStarted` for that
+    /// step; its commands, receipts and the request's end follow as for a model's turn.
+    case quickRequest(turn: Int)
 }
 
 /// The coordinator. Drives turns on the actor session and executes each command as
@@ -634,6 +643,10 @@ public actor AgentLoop {
         var text: String
         var source: AnswerSource
         var arrivedAt: MonotonicInstant
+        /// Spoken: when its last words were recognised, and the end pause then in force
+        /// (`Utterance.lastWordsAt`, `Utterance.endPauseMs`), for the timing log.
+        var lastWordsAt: MonotonicInstant? = nil
+        var endPauseMs: Int? = nil
     }
     /// The number of the request running now (or the last one), from 1.
     public private(set) var requestNumber = 1
@@ -656,6 +669,20 @@ public actor AgentLoop {
     private var speechHoldTimer: Task<Void, Never>?
     /// The frame of the last actor turn sent: the next request never goes with it.
     private var lastActorFrame: FrameID?
+    /// The next request's first model turn waits for a picture taken after it arrived
+    /// (`waitForPicture`); a quick request needs none.
+    private var pictureAfter: MonotonicInstant?
+
+    // Quick requests (`AgentSettings.quickRequests`)
+    /// The text of the request that just started, until the loop has checked whether it is a
+    /// quick request (before its first turn).
+    private var quickCandidate: String?
+    /// Quick requests finished since the actor's last turn, one line each: the actor never saw
+    /// them, so its next turn is told (`QuickRequests.finishedNote`).
+    private var quickFinished: [String] = []
+    /// For a spoken request: from its last recognised words to its start, and the end pause
+    /// in force; written on the request's first timing line.
+    private var requestSpeech: (toRequestMs: Double, endPauseMs: Int?)?
 
     public init(dependencies: AgentDependencies, settings: AgentSettings = AgentSettings()) {
         self.dependencies = dependencies
@@ -681,15 +708,21 @@ public actor AgentLoop {
     /// does not start unless `runAnyway` is true. `startupNanoseconds`: time the caller
     /// already spent since the run was requested; the `firstAction` stage counts it. With
     /// `staysOpenAfterDone` the run is a conversation: a `done` does not end it, and it returns
-    /// `.done` with the last request's result once the conversation ends.
+    /// `.done` with the last request's result once the conversation ends. `spoken`: the
+    /// utterance the task was said in, for the timing log's speech fields (numbers only).
     public func run(task: String, readiness: SetupReadiness? = nil, runAnyway: Bool = false,
-                    startupNanoseconds: UInt64 = 0) async -> RunOutcome {
+                    startupNanoseconds: UInt64 = 0, spoken: Utterance? = nil) async -> RunOutcome {
         let decision = AgentReadiness.decide(readiness, runAnyway: runAnyway)
         if case .blocked(let reason) = decision { return .blockedByReadiness(reason) }
         if case .goWithWarning(let w) = decision { updateContinuation.yield(.warning(w)) }
         guard state == .idle || isPaused else { return .paused(.error("A task is already running")) }
         let now = clock.now().nanoseconds
-        requestedAt = MonotonicInstant(nanoseconds: now > startupNanoseconds ? now - startupNanoseconds : 0)
+        let requested = MonotonicInstant(nanoseconds: now > startupNanoseconds ? now - startupNanoseconds : 0)
+        requestedAt = requested
+        // From the last words to when the run was requested (the caller's start, not ours).
+        requestSpeech = spoken?.lastWordsAt.map {
+            (TurnTiming.milliseconds(requested.nanoseconds >= $0.nanoseconds ? requested.nanoseconds - $0.nanoseconds : 0), spoken?.endPauseMs)
+        }
         pausedSince = nil
         pausedNanoseconds = 0
         startInterruptMonitor()
@@ -732,6 +765,9 @@ public actor AgentLoop {
         earlierRequests = []
         lastFinished = nil
         lastActorFrame = nil
+        pictureAfter = nil
+        quickFinished = []
+        quickCandidate = settings.quickRequests ? task : nil
         conversationOver = false
         handle(.userMessage(task))
         await takeSpeculation(for: task)
@@ -1112,12 +1148,16 @@ public actor AgentLoop {
             if nextRequestWaiter != nil { startIdleClock() } // nothing to act on: the limit starts again
             return
         }
-        deliverNextRequest(NextRequest(text: text, source: .voice, arrivedAt: clock.now()))
+        deliverNextRequest(NextRequest(text: text, source: .voice, arrivedAt: clock.now(), lastWordsAt: u.lastWordsAt, endPauseMs: u.endPauseMs))
     }
 
     /// The next request starts: per-request counters start again, and its first turn carries
-    /// its text, the next-request note and a picture taken after it arrived.
+    /// its text, the next-request note and a picture taken after it arrived (a quick request
+    /// needs no picture: `pictureAfter`).
     private func beginRequest(_ r: NextRequest) async {
+        let startedAt = clock.now()
+        requestSpeech = r.lastWordsAt.map { (TurnTiming.milliseconds(startedAt.nanoseconds >= $0.nanoseconds ? startedAt.nanoseconds - $0.nanoseconds : 0),
+                                             r.endPauseMs) }
         requestNumber += 1
         task = r.text
         turnNumber = 0
@@ -1135,9 +1175,10 @@ public actor AgentLoop {
         planned = false
         speechHoldTimer?.cancel()
         speechHoldTimer = nil
+        quickCandidate = settings.quickRequests ? r.text : nil
+        pictureAfter = r.arrivedAt
         updateContinuation.yield(.requestStarted(number: requestNumber, text: r.text, source: r.source))
         handle(.userMessage(r.text))
-        await waitForPicture(after: r.arrivedAt)
     }
 
     /// Before the next request's first turn: a picture taken after the request arrived, never
@@ -1406,6 +1447,43 @@ public actor AgentLoop {
         while true {
             if stopRequested { return finishStopped() }
             if speech != nil, await takeSpeech() == .stop { return finishStopped() } // talked over between turns
+            if let text = quickCandidate {
+                // Before anything goes to a model: the loop may run the request itself.
+                quickCandidate = nil
+                switch await runQuickRequest(text) {
+                case .notQuick, .handedOver:
+                    continue // the model takes it, from the checks above
+                case .speech:
+                    if await takeSpeech() == .stop { return finishStopped() }
+                    continue
+                case .ended(let outcome):
+                    return outcome
+                case .finished(let summary, let verified):
+                    if speech != nil {
+                        // The user spoke as it ended: their words continue it (the model takes them).
+                        switch await takeSpeech() {
+                        case .stop: return finishStopped()
+                        case .said: continue
+                        case .noise: break
+                        }
+                    }
+                    if settings.staysOpenAfterDone {
+                        // The actor never saw it: its next turn is told (`finishedNote`).
+                        quickFinished.append("\"\(Self.oneLine(task))\": \(summary)")
+                        if quickFinished.count > Self.earlierRequestsShown { quickFinished.removeFirst() }
+                        if let ended = await finishRequest(summary: summary, verified: verified) { return ended }
+                        continue
+                    }
+                    handle(.turnDrained(done: true))
+                    return .done(summary: summary, verified: verified)
+                }
+            }
+            if let arrival = pictureAfter {
+                // The next request's first turn: a picture taken after it arrived.
+                pictureAfter = nil
+                await waitForPicture(after: arrival)
+                continue
+            }
             if turnNumber >= settings.maxTurns {
                 handle(.failed("Stopped after \(settings.maxTurns) turns"))
                 return .paused(.error("Stopped after \(settings.maxTurns) turns"))
@@ -1630,6 +1708,171 @@ public actor AgentLoop {
         }
     }
 
+    // MARK: - Quick requests
+
+    /// How a quick request's local step ended (`runQuickRequest`).
+    private enum QuickEnd {
+        /// Not a quick request: nothing ran and nothing was logged; the model takes it as before.
+        case notQuick
+        /// Every part ran and worked: the request is finished, with this summary.
+        case finished(summary: String, verified: Bool?)
+        /// A part did not work, and not because of a safety block: the model takes the request
+        /// from here, with the step's receipts and a note of what was tried.
+        case handedOver
+        /// The user talked over it: the loop takes the speech as after a model's turn.
+        case speech
+        /// The run ends or pauses: a safety block (the request failed), a takeover, a stop, a
+        /// macOS prompt.
+        case ended(RunOutcome)
+    }
+
+    /// A quick request (`AgentSettings.quickRequests`, `QuickRequests`). When the whole of `text`
+    /// matches the grammar, and every app it names is exactly one app, the loop runs its commands
+    /// itself as one local step with no model call, through `process`, as it runs a model's
+    /// commands: the same safety review, protected-app blocks, confirmations, focus checks,
+    /// user-input-wins, receipts and audit lines. A safety block ends the request as failed;
+    /// any other problem hands the request to the model. The step has its own line in the
+    /// timing log (`local` 1, `requestsSent` 0). Never logs the request.
+    private func runQuickRequest(_ text: String) async -> QuickEnd {
+        let start = clock.now()
+        guard let commands = await QuickRequests.plan(text, launcher: dependencies.launcher) else { return .notQuick }
+        // What a turn needs before anything runs: a frame to bind the commands to, and where
+        // keyboard input goes (only when a part presses a key).
+        if stopRequested || speech != nil || unhandledInterrupt != nil { return .notQuick } // the checks before a turn take it
+        guard let sent = await encodeLatest(for: actorCaps) else { return .notQuick }
+        var expected = ExpectedFocus.unchecked
+        var working: Int32?
+        if commands.contains(where: \.isKey), let targets = dependencies.targets {
+            let focus = await focusOutsideUs(targets)
+            expected = focus.map { $0.isUsableFocus ? .reading($0, .seen) : .none } ?? .none
+            working = focus?.frontmostPID
+        }
+        if stopRequested || speech != nil || unhandledInterrupt != nil { return .notQuick }
+
+        turnNumber += 1
+        let number = turnNumber
+        updateContinuation.yield(.quickRequest(turn: number))
+        let (_, sink) = AsyncStream<TurnItem>.makeStream()
+        let t = TurnState(number: number, sentFrame: sent.frame, items: sink)
+        t.modelFinished.set() // no model turn: nothing to interrupt
+        t.expectedFocus = expected
+        t.workingApp = working
+        turn = t
+        if state == .thinking { handle(.firstCommand) }
+        var lines: [String] = []
+        var words: [String] = []
+        for (i, q) in commands.enumerated() {
+            if t.abort != nil || stopRequested { break }
+            let seq = i + 1
+            guard let c = await quickCommand(q, seq: seq, turn: t) else {
+                if case .scroll(let s) = q {
+                    lines.append(Command.scroll(dy: s.dy, dx: s.dx, at: nil).line)
+                    let now = clock.now()
+                    addReceipt(Receipt(seq: seq, outcome: .failed(reason: QuickRequests.noWindowToScroll), startedAt: now, finishedAt: now), t)
+                }
+                break
+            }
+            lines.append(c.sourceLine)
+            await process(c, parsedAt: clock.now(), turn: t)
+            // A part that did not work ends the chain: the rest would go somewhere unplanned.
+            guard t.receipts.last(where: { $0.seq == seq })?.outcome == .ok else { break }
+            words.append(t.openAppWords[seq] ?? QuickRequests.summary(q))
+        }
+        sink.finish()
+        turn = nil
+
+        let finished = t.abort == nil && !stopRequested && words.count == commands.count
+        let summary = words.joined(separator: " ")
+        var marks = TurnMarks()
+        marks.commands = lines.count
+        marks.requestsSent = 0
+        var result = TurnResult(end: finished ? .done(summary) : .continue, inputExecuted: t.inputExecuted, inputOK: t.inputOK,
+                                startFrame: sent.info.id, abort: t.abort, marks: marks)
+        if case .userInterrupt(let k)? = t.abort { result.end = .interrupted(k) }
+        // The model may take it from here: what was tried, as after a model's turn.
+        pendingReceipts = t.receipts
+        if case .unseen(let h)? = t.abort, let line = HeldBack.note(t.receipts, h) { pendingNotes.append(.text(line)) }
+        if t.abort == .stale, let seq = t.staleSeq, let line = HeldBack.note(t.receipts, .afterStale(seq)) { pendingNotes.append(.text(line)) }
+        if t.declined { pendingNotes.append(.confirmation(approved: false)) }
+        if t.approvedConfirmations > 0, !t.declined, t.abort != .replan { pendingNotes.append(.confirmation(approved: true)) }
+        pendingNotes.append(.text(QuickRequests.handOverNote(lines)))
+        // A safety block (the policy's, the safety model's or Hands' own), not the user's decline.
+        let blocked: String? = t.declined ? nil : t.receipts.lazy.compactMap { if case .blocked(let r) = $0.outcome { r } else { nil } }.first
+        let interrupted = t.abort?.isUserInterrupt == true
+        let handsOver = !finished && !stopRequested && blocked == nil && !interrupted && targetPause == nil
+        if handsOver, t.inputExecuted > 0 || t.abort?.isUnseen == true, !t.settledAfterLastInput || t.abort?.isUnseen == true {
+            await settleAfterTurn(t, turn: number) // the model's picture shows what the step did
+        }
+        if let last = t.lastInputFinishedAt { lastInputBeforePicture = last }
+        if let log = timingLog { log.append(timing(result, turn: number, retries: 0, from: start, to: clock.now(), local: true)) }
+
+        if stopRequested { return .ended(finishStopped()) }
+        if let paused = takeTargetPause() { return .ended(paused) } // a macOS prompt, or the target changed twice
+        if case .userInterrupt(let kind)? = t.abort {
+            if kind == .voice { return .speech }
+            pendingNotes.append(.userInterrupted(kind))
+            if kind == .doubleEscape {
+                stopRequested = true
+                return .ended(finishStopped())
+            }
+            handle(.userInterrupted(kind))
+            return .ended(.paused(.userInterrupt(kind)))
+        }
+        if let reason = blocked {
+            // The request ends as failed, with the block's reason; no model call.
+            await dropAdoptedSpeculation()
+            handle(.failed(reason))
+            return .ended(.paused(.error(reason)))
+        }
+        if finished {
+            await dropAdoptedSpeculation()
+            // `open-app` was checked: the loop saw the app in front. Keys and scrolls were not.
+            return .finished(summary: summary, verified: commands.allSatisfy(\.isOpenApp) ? true : nil)
+        }
+        handle(.turnDrained(done: false))
+        return .handedOver
+    }
+
+    /// One part of a quick request as the command a model would write, bound to the step's
+    /// frame. Nil for a scroll with no window to scroll in (`scrollPoint`).
+    private func quickCommand(_ q: QuickCommand, seq: Int, turn t: TurnState) async -> ParsedCommand? {
+        let command: Command
+        switch q {
+        case .openApp(let name):
+            command = .openApp(name)
+        case .key(let chord):
+            command = .key([chord])
+        case .scroll(let s):
+            guard let at = await scrollPoint(t) else { return nil }
+            command = .scroll(dy: s.dy, dx: s.dx, at: at)
+        }
+        return ParsedCommand(seq: seq, frame: t.sentFrame.encoded.frameID, sourceLine: command.line, command: command)
+    }
+
+    /// Where a quick scroll goes: the center of the front app's focused window, in the step's
+    /// picture, read when the scroll is next (after an `open-app` before it). Nil when that is
+    /// not known (no element identities, Second Hand's own window keeps the focus, no focused
+    /// window) or it lies off the picture.
+    private func scrollPoint(_ t: TurnState) async -> ActionPoint? {
+        guard let targets = dependencies.targets, let focus = await focusOutsideUs(targets), !focus.isOwnProcess,
+              let pid = focus.frontmostPID ?? focus.pid, !stopRequested, t.abort == nil else { return nil }
+        guard let facts = await untilStopped({ await targets.appFacts(pid: pid) }) ?? nil, let window = facts.focusedWindowFrame else { return nil }
+        let center = CGPoint(x: window.midX, y: window.midY)
+        return ElementListText.pictureCoordinates(center, mapper(for: t.sentFrame))
+    }
+
+    /// The plan made ahead for a request the loop ran itself is not needed: it is dropped (its
+    /// planner call interrupted if it is on the wire), so a later request never takes it.
+    private func dropAdoptedSpeculation() async {
+        guard let s = adoptedSpeculation else { return }
+        adoptedSpeculation = nil
+        speculationGeneration += 1
+        if speculativeCall == s.generation {
+            speculativeCall = nil
+            await dependencies.session(for: .planner).interrupt()
+        }
+    }
+
     // MARK: - One turn
 
     /// One turn, and its line in the timing log. `again`: the same turn sent again after an
@@ -1642,20 +1885,28 @@ public actor AgentLoop {
     }
 
     /// The timing log's line for a turn: numbers and one word, never text from the task, a
-    /// command or the model.
-    private func timing(_ r: TurnResult, turn: Int, retries: Int, from start: MonotonicInstant, to end: MonotonicInstant) -> TurnTiming {
+    /// command or the model. `local`: a quick request's step (no model call). The request's
+    /// first line also carries its speech timing, when it was spoken.
+    private func timing(_ r: TurnResult, turn: Int, retries: Int, from start: MonotonicInstant, to end: MonotonicInstant,
+                        local: Bool = false) -> TurnTiming {
         func ms(_ a: MonotonicInstant?, _ b: MonotonicInstant?) -> Double? {
             guard let a, let b else { return nil }
             return TurnTiming.milliseconds(b.nanoseconds >= a.nanoseconds ? b.nanoseconds - a.nanoseconds : 0)
         }
         let m = r.marks
-        return TurnTiming(run: runStartedAtMs, at: (Date().timeIntervalSince1970 * 1000).rounded(), turn: turn, retries: retries,
-                          settleMs: m.settleNanoseconds.map(TurnTiming.milliseconds),
-                          sendToFirstTokenMs: ms(m.sentAt, m.firstTokenAt),
-                          firstTokenToFirstCommandMs: m.firstCommandAt.flatMap { ms(m.firstTokenAt ?? $0, $0) },
-                          turnTotalMs: ms(start, end) ?? 0, commands: m.commands, end: Self.endWord(r), pictureLongSide: m.pictureLongSide,
-                          requestsSent: m.requestsSent, elements: m.elementNumbers, lastInputToFrameMs: m.lastInputToFrameMs,
-                          request: settings.staysOpenAfterDone ? requestNumber : nil)
+        let speech = requestSpeech
+        requestSpeech = nil
+        var line = TurnTiming(run: runStartedAtMs, at: (Date().timeIntervalSince1970 * 1000).rounded(), turn: turn, retries: retries,
+                              settleMs: m.settleNanoseconds.map(TurnTiming.milliseconds),
+                              sendToFirstTokenMs: ms(m.sentAt, m.firstTokenAt),
+                              firstTokenToFirstCommandMs: m.firstCommandAt.flatMap { ms(m.firstTokenAt ?? $0, $0) },
+                              turnTotalMs: ms(start, end) ?? 0, commands: m.commands, end: Self.endWord(r), pictureLongSide: m.pictureLongSide,
+                              requestsSent: m.requestsSent, elements: local ? nil : m.elementNumbers, lastInputToFrameMs: m.lastInputToFrameMs,
+                              request: settings.staysOpenAfterDone ? requestNumber : nil)
+        line.local = local ? 1 : nil
+        line.lastSpeechToRequestMs = speech?.toRequestMs
+        line.speechEndPauseMs = speech?.endPauseMs
+        return line
     }
 
     /// How a turn ended, in the timing log's one word.
@@ -1729,7 +1980,9 @@ public actor AgentLoop {
             working = focus?.frontmostPID
         }
         let elements = await finishElementRead(listRead, for: sent.frame, marks: &marks)
-        let input = TurnInput(userText: pendingUserText, frames: [sent.frame], receipts: pendingReceipts, notes: pendingNotes, focus: focusLine,
+        // Requests the loop ran itself since the actor's last turn: the actor never saw them.
+        let notes = quickFinished.isEmpty ? pendingNotes : pendingNotes + [.text(QuickRequests.finishedNote(quickFinished))]
+        let input = TurnInput(userText: pendingUserText, frames: [sent.frame], receipts: pendingReceipts, notes: notes, focus: focusLine,
                               elements: elements)
 
         // Send (unless stop arrived while encoding or waiting for the session)
@@ -1777,6 +2030,7 @@ public actor AgentLoop {
         pendingUserText = nil
         pendingReceipts = []
         pendingNotes = []
+        quickFinished = []
         lastActorFrame = sent.info.id
 
         let (items, itemSink) = AsyncStream<TurnItem>.makeStream()
@@ -1920,7 +2174,14 @@ public actor AgentLoop {
         }
 
         // Settle before the next frame (also when keyboard input waits for one: it is looked at next).
-        if case .interrupted = result.end {} else if !stopRequested, state.inputExecuted > 0 || state.abort?.isUnseen == true,
+        // A `done` taken after `open-app` alone needs no next frame: the loop saw the app in
+        // front, and the next request waits for its own picture (`doneWaits`).
+        // Read one by one: Swift 6.2 refuses the turn's state inside `&&`'s right-hand side.
+        let doneTaken = state.doneSummary != nil
+        let notAborted = state.abort == nil
+        let onlyAppsInFront = state.inputExecuted == state.appsInFront
+        let doneAfterOpenApp = doneTaken && notAborted && onlyAppsInFront && !settings.verifyDone
+        if case .interrupted = result.end {} else if !stopRequested, !doneAfterOpenApp, state.inputExecuted > 0 || state.abort?.isUnseen == true,
                                                    !state.settledAfterLastInput || state.abort?.isUnseen == true {
             await settleAfterTurn(state, turn: number)
         }
@@ -3347,6 +3608,8 @@ public actor AgentLoop {
         }
         if await launcher.isInFront(app) {
             t.inputOK += 1
+            t.appsInFront += 1
+            t.openAppWords[c.seq] = Self.alreadyInFront(app.name)
             await finishOpenApp(c, .ok, verdict: verdict, context: context, note: Self.alreadyInFront(app.name) + several,
                                 startedAt: start, bundleID: app.bundleID, turn: t)
             return
@@ -3370,6 +3633,8 @@ public actor AgentLoop {
             }
             if await launcher.isInFront(app) {
                 t.inputOK += 1
+                t.appsInFront += 1
+                t.openAppWords[c.seq] = Self.opened(app.name)
                 await finishOpenApp(c, .ok, verdict: verdict, context: context, note: Self.opened(app.name) + several,
                                     startedAt: start, bundleID: app.bundleID, turn: t)
                 return
@@ -3479,15 +3744,17 @@ public actor AgentLoop {
     }
 
     /// Why a `done` in turn `t` waits for the next picture; nil when it is taken now. By
-    /// default it waits after any input of the turn (keys, typing, clicks, `open-app`): the
-    /// model has not seen a picture taken after it. With `doneUnseen` it waits only after
-    /// input by coordinates (a click on a listed element that ran cannot miss it).
+    /// default it waits after any input of the turn (keys, typing, clicks, an `open-app` that
+    /// failed): the model has not seen a picture taken after it. When the only input of the
+    /// turn was `open-app` that the loop saw come to the front, it is taken at once: the loop
+    /// checked the result itself. With `doneUnseen` it waits only after input by coordinates
+    /// (a click on a listed element that ran cannot miss it).
     private func doneWaits(_ t: TurnState) -> HeldBack? {
         if settings.doneUnseen {
             guard t.pointerInputRan, !t.onlyElementClicksRan else { return nil }
             return .doneBeforeSeeing(t.onlyClicksRan ? "clicks" : "mouse input")
         }
-        return t.inputExecuted > 0 ? .doneBeforeSeeing("actions") : nil
+        return t.inputExecuted > 0 && t.inputExecuted != t.appsInFront ? .doneBeforeSeeing("actions") : nil
     }
 
     /// Blocks on the user's approval. A decline drops the rest of the turn. What the agent
@@ -4383,6 +4650,7 @@ private final class TurnState {
         case missed
 
         var isUnseen: Bool { if case .unseen = self { true } else { false } }
+        var isUserInterrupt: Bool { if case .userInterrupt = self { true } else { false } }
     }
 
     let number: Int
@@ -4401,6 +4669,12 @@ private final class TurnState {
     var stopReason: StopReason?
     var inputExecuted = 0
     var inputOK = 0
+    /// `open-app` commands of this turn whose app the loop saw in front (an ok receipt). When
+    /// they are all of its input, a `done` after them is taken at once (`doneWaits`).
+    var appsInFront = 0
+    /// What each of those `open-app` commands did, by seq: "Opened X." or "X was already in
+    /// front." (a quick request's summary).
+    var openAppWords: [Int: String] = [:]
     /// Pointer input went to Hands in this turn (a click, drag, scroll, move or held button):
     /// with `doneUnseen` a `done` in the same reply waits for the next picture, unless all of
     /// it was clicks on listed elements that found their element and ran

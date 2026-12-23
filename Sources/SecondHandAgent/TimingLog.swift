@@ -92,6 +92,17 @@ public struct TurnTiming: Hashable, Sendable, Codable {
     /// number of the request the turn belongs to, from 1 (`turn` counts from 1 in each).
     /// Absent without that option, and in lines written before it existed.
     public var request: Int?
+    /// 1 on the line of a quick request's local step (`AgentSettings.quickRequests`): the loop
+    /// ran the request itself and sent nothing to a model (`requestsSent` 0). Absent on a model's
+    /// turn.
+    public var local: Int?
+    /// On the first line of a spoken request: from its last recognised words
+    /// (`Utterance.lastWordsAt`) to the start of the request. Absent for a typed request, and
+    /// when the speech source does not say when the words came.
+    public var lastSpeechToRequestMs: Double?
+    /// With `lastSpeechToRequestMs`: the pause that ended the utterance, as the speech source
+    /// had it then (`Utterance.endPauseMs`).
+    public var speechEndPauseMs: Int?
 
     public init(run: Double, at: Double, turn: Int, retries: Int, settleMs: Double?, sendToFirstTokenMs: Double?,
                 firstTokenToFirstCommandMs: Double?, turnTotalMs: Double, commands: Int, end: TurnEnd, pictureLongSide: Int?,

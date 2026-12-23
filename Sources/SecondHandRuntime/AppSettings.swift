@@ -102,6 +102,9 @@ public struct AppSettings: Codable, Hashable, Sendable {
     /// (`AgentSettings.doneUnseen`, and the actor's prompt says so). Faster by one model call,
     /// but a wrong result can be reported as done. Off by default.
     public var doneUnseen: Bool
+    /// Hidden (no UI): a request that is only opening an app, pressing a key or scrolling runs
+    /// with no model call (`AgentSettings.quickRequests`). On by default.
+    public var quickRequests: Bool
     /// "Keep the session open after a task": a `done` does not end the session, and the next
     /// thing the person says or types is its next request (`AgentSettings.staysOpenAfterDone`,
     /// and the actor's prompt says so: `LiveConfiguration.staysOpenAfterDone`). On by default.
@@ -121,7 +124,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
                 showOverlay: Bool = true, measuredChecks: [ReadinessCheckResult] = [], onboardingDone: Bool = false,
                 voice: VoiceSettings = VoiceSettings(), planFirst: Bool = false, keyCommands: [String: String] = [:],
                 elementList: Bool = true, askAppsForAccessibility: Bool = true, doneUnseen: Bool = false,
-                keepsSessionOpen: Bool = true, silenceLimitSeconds: Int = 120) {
+                keepsSessionOpen: Bool = true, silenceLimitSeconds: Int = 120, quickRequests: Bool = true) {
         self.presetID = presetID
         self.roleOverrides = roleOverrides
         self.serverAddresses = serverAddresses
@@ -143,6 +146,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         self.doneUnseen = doneUnseen
         self.keepsSessionOpen = keepsSessionOpen
         self.silenceLimitSeconds = silenceLimitSeconds
+        self.quickRequests = quickRequests
     }
 
     public static let currentVersion = 2
@@ -152,6 +156,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         case voice, planFirst, keyCommands, serverAddresses, oldKeyServer, settingsVersion
         case elementList, askAppsForAccessibility, doneUnseen
         case keepsSessionOpen, silenceLimitSeconds
+        case quickRequests
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -178,6 +183,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         try c.encode(doneUnseen, forKey: .doneUnseen)
         try c.encode(keepsSessionOpen, forKey: .keepsSessionOpen)
         try c.encode(silenceLimitSeconds, forKey: .silenceLimitSeconds)
+        try c.encode(quickRequests, forKey: .quickRequests)
     }
 
     /// Missing fields take their defaults, so older settings keep loading.
@@ -209,6 +215,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         // A limit the picker does not offer (an edited file) loads as the default.
         let limit = (try? c.decodeIfPresent(Int.self, forKey: .silenceLimitSeconds)) ?? d.silenceLimitSeconds
         silenceLimitSeconds = Self.silenceChoices.contains(limit) ? limit : d.silenceLimitSeconds
+        quickRequests = (try? c.decodeIfPresent(Bool.self, forKey: .quickRequests)) ?? d.quickRequests
     }
 
     /// Only commands saved for a server (scheme, host and port) with this build's Save are
@@ -403,9 +410,10 @@ public struct AppSettings: Codable, Hashable, Sendable {
 
     /// The agent's settings for a run of `setup`: "Plan before acting" only when the
     /// setup has a planner to wait for, a timing line per turn in `TimingLogLocation`, the
-    /// element list and the `done` rule as `elementList` and `doneUnseen` say, and a session
-    /// that stays open after `done` as `keepsSessionOpen` says. Its idle limit is the app
-    /// clock's backstop (`NextRequestClock.loopIdleMs`), past the end the pill shows.
+    /// element list, the `done` rule and quick requests as `elementList`, `doneUnseen` and
+    /// `quickRequests` say, and a session that stays open after `done` as `keepsSessionOpen`
+    /// says. Its idle limit is the app clock's backstop (`NextRequestClock.loopIdleMs`), past
+    /// the end the pill shows.
     public func agentSettings(for setup: ModelSetup) -> AgentSettings {
         var a = AgentSettings()
         a.planFirst = planFirst && setup.planner != nil
@@ -413,6 +421,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         a.elementList = elementList
         a.doneUnseen = doneUnseen
         a.staysOpenAfterDone = keepsSessionOpen
+        a.quickRequests = quickRequests
         if keepsSessionOpen { a.nextRequestIdleMs = NextRequestClock.loopIdleMs(listeningSeconds: silenceLimitSeconds) }
         return a
     }

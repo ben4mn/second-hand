@@ -47,10 +47,12 @@ enum TestCatalog {
     static var blindSetup: ModelSetup { ModelSetup(actor: blind) }
 }
 
-/// Fast agent settings for tests: no watcher check of `done`, no planner.
+/// Fast agent settings for tests: no watcher check of `done`, no planner, and no quick
+/// requests (these tests drive the model path; QuickRequestSessionTests turn them on).
 func testAgentSettings(maxTurns: Int = 10) -> AgentSettings {
     var s = AgentSettings()
     s.verifyDone = false
+    s.quickRequests = false
     s.planning = .never
     s.turnChangeTimeoutMs = 20
     s.turnSettleTimeoutMs = 40

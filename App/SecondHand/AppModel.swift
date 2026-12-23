@@ -695,9 +695,10 @@ final class AppModel {
     /// Starts a task on the real screen. Only the user starts runs (command bar, its
     /// microphone, onboarding test); nothing in the app starts one on its own. False if
     /// it did not start: the setup cannot run, or a permission is missing (checked now).
-    /// While a session waits for the next request, the task is that request.
+    /// While a session waits for the next request, the task is that request. `spoken`: the
+    /// utterance it was said in, if it was (the timing log's speech fields).
     @discardableResult
-    func start(_ task: String) -> Bool {
+    func start(_ task: String, spoken: Utterance? = nil) -> Bool {
         if let s = session {
             guard hud.waitsForNextRequest else { return false } // a task runs: as before
             return submitNext(task, to: s)
@@ -737,7 +738,7 @@ final class AppModel {
         // Voice stays on during the run if it was on: the user can talk over the agent.
         Task { [voiceController] in
             await voiceController?.attach(s)
-            _ = await s.run(task: task, runAnyway: anyway)
+            _ = await s.run(task: task, runAnyway: anyway, spoken: spoken)
         }
         return true
     }
@@ -1193,6 +1194,7 @@ final class AppModel {
         let source = LiveVoiceSource(configuration: .init(tracker: settings.voice.tracker))
         let controller = VoiceController(source: source, options: settings.voice.options, hooks: VoiceHooks(
             commit: { [weak self] text in await self?.voiceCommitted(text) },
+            commitSpoken: { [weak self] text, spoken in await self?.voiceCommitted(text, spoken: spoken) },
             warm: { [weak self] in await self?.warmForVoice() },
             cancelDraft: { [weak self] in await self?.voiceCancelled() }))
         voiceSource = source
@@ -1226,10 +1228,11 @@ final class AppModel {
     /// Voice starts a task only while the command bar is open. Turning the microphone off
     /// ends the utterance in progress, so without this, closing the bar mid-sentence
     /// would run the half-spoken task.
-    private func voiceCommitted(_ text: String) {
+    /// `spoken`: the utterance, for the timing log's speech fields (numbers only).
+    private func voiceCommitted(_ text: String, spoken: Utterance? = nil) {
         guard session == nil, commandBarOpen else { return }
         commandText = text
-        start(text) // does nothing if the setup cannot run; the text stays in the bar
+        start(text, spoken: spoken) // does nothing if the setup cannot run; the text stays in the bar
     }
 
     private func voiceCancelled() {

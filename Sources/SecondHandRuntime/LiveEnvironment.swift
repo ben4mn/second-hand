@@ -140,7 +140,9 @@ public struct LiveEnvironment: SessionEnvironment {
         // The agent's lookup for a command doubles as Hands' last check when it is fresh.
         let lookups = ContextHandoff(provider: AXContextProvider())
         // The agent's lookups, and element identities for its last-moment check.
-        let context = LiveContext(context: lookups.agentProvider, targets: AXTargetLookup())
+        // The session's app lookups keep the shared installed names fresh (the speech shape reads them).
+        let context = LiveContext(context: lookups.agentProvider, targets: AXTargetLookup(),
+                                  apps: AppOpener(cache: InstalledAppCache(onRefresh: InstalledAppNames.shared.listener())))
         var inputConfig = InputExecutor.Configuration()
         inputConfig.defaultSpeed = cfg.cursorSpeed
 
@@ -364,6 +366,9 @@ public struct LiveContext: ActionContextProvider, TargetIdentifying, AppLauncher
     public func activate(_ app: LaunchableApp) async -> Bool {
         installed(app).map(apps.activate) ?? false
     }
+
+    /// The installed apps' names, from the opener's cache (`AppOpener.installedAppNames`).
+    public func installedAppNames() async -> [String]? { apps.installedAppNames() }
 
     private func installed(_ app: LaunchableApp) -> InstalledApp? {
         guard let path = app.path else { return nil }

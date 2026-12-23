@@ -495,9 +495,16 @@ public struct VoiceSettings: Codable, Hashable, Sendable {
         planWhileTalking = try c.decodeIfPresent(Bool.self, forKey: .planWhileTalking) ?? d.planWhileTalking
     }
 
-    /// The utterance tracker's settings for this pause.
+    /// The utterance tracker's settings for this pause, with the app's rule for words that
+    /// look finished (`QuickSpeechShape`, over the shared installed names): every voice source
+    /// the app builds from these settings gets it.
     public var tracker: UtteranceTracker.Settings {
-        UtteranceTracker.Settings(endSilenceMs: endPauseMs)
+        tracker(shape: QuickSpeechShape.make { InstalledAppNames.shared.current })
+    }
+
+    /// The tracker's settings for this pause with `shape` deciding how finished the words look.
+    public func tracker(shape: @escaping @Sendable (String) -> SpeechShape) -> UtteranceTracker.Settings {
+        UtteranceTracker.Settings(endSilenceMs: endPauseMs, shape: shape)
     }
 
     public var options: VoiceOptions {

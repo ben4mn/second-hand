@@ -1130,7 +1130,15 @@ final class AppModel {
 
     func startListening() {
         guard let voiceController else { return }
+        refreshInstalledAppNames()
         Task { await voiceController.startListening() }
+    }
+
+    /// The installed apps' names the speech shape and the early `open-app` read
+    /// (`InstalledAppNames`), kept fresh off the main thread (its cache reads the folders once a
+    /// minute at most).
+    private func refreshInstalledAppNames() {
+        Task.detached(priority: .utility) { InstalledAppNames.shared.refresh() }
     }
 
     func stopListening() {
@@ -1175,6 +1183,7 @@ final class AppModel {
         historyCursor = TaskHistoryCursor()
         permissions.refresh() // the bar names a missing permission before Run is pressed
         refreshVoiceAvailability()
+        refreshInstalledAppNames()
         // While a session waits for the next request, the bar goes on with it: what is said
         // there is that request.
         if settings.voice.listenOnOpen, session == nil || hud.waitsForNextRequest { startListening() }

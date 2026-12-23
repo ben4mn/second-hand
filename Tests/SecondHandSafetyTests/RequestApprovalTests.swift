@@ -287,3 +287,36 @@ private func kinds(_ text: String) -> Set<RiskCategory> { matcher.kinds(in: Requ
     #expect(policy.review(enter, context: send, focus: nil, request: RequestWords("click the send button")) != .allowedByRequest,
             "only a click: Return on it is not named")
 }
+
+// MARK: - Negation anywhere before the verb, retraction anywhere after it
+
+@Test func aNegationAnywhereBeforeTheVerbInItsClauseTakesItBack() {
+    let m = RequestApprovalMatcher()
+    for words in ["do not under any circumstances send it", "never ever in a million years send the report",
+                  "no matter what happens send it", "you should not, in my view, ... no"] {
+        #expect(m.kinds(in: RequestWords(words)).isEmpty, "\(words)")
+    }
+    #expect(m.kinds(in: RequestWords("don't open the old one, send the new one")) == [.send], "a comma ends the clause the negation is in")
+    #expect(m.kinds(in: RequestWords("don't open the old one but send the new one")) == [.send], "and so does but")
+}
+
+@Test func aRetractionAnywhereAfterTheVerbTakesItBack() {
+    let m = RequestApprovalMatcher()
+    for words in ["send it, no wait, don't", "send it now, actually no", "send the report and then stop", "delete them, never mind",
+                  "post it, not yet", "send it, cancel that", "send it, do not", "send it but never mind"] {
+        #expect(m.kinds(in: RequestWords(words)).isEmpty, "\(words)")
+    }
+    #expect(m.kinds(in: RequestWords(["send it", "no wait"])).isEmpty, "words added while it ran retract it too")
+    #expect(m.kinds(in: RequestWords("send it and close the window")) == [.send])
+}
+
+@Test func theNamedControlRuleReadsNegationTheSameWay() {
+    let policy = DefaultSafetyPolicy()
+    let send = ActionContext(frontmostBundleID: "com.apple.mail", targetAXTitle: "Send", targetAXRole: "AXButton")
+    let asks = policy.review(click, context: send, focus: nil, request: nil)
+    for words in ["do not under any circumstances click the send button", "click the send button, no wait, don't",
+                  "click the send button and then stop", "whatever happens never click the send button"] {
+        #expect(policy.review(click, context: send, focus: nil, request: RequestWords(words)) == asks, "\(words)")
+    }
+    #expect(policy.review(click, context: send, focus: nil, request: RequestWords("click the send button")) == .allowedByRequest)
+}

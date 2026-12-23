@@ -49,8 +49,10 @@ public struct RequestApprovalLanguage: Hashable, Sendable {
     /// (`possessiveSuffix`: "Clay's reply").
     public var determiners: Set<String>
     public var possessiveSuffix: String?
-    /// One of these within `negationReach` words before a verb takes it back ("don't send it",
-    /// "show me before you send it"); so does a word that ends in `negationSuffix` ("won't").
+    /// One of these anywhere before a verb in its clause takes it back ("don't send it", "do not
+    /// under any circumstances send it", "show me before you send it"); so does a word that ends
+    /// in `negationSuffix` ("won't"). A clause ends at a comma, a full stop and the like, or one of
+    /// `negationClauseWords`.
     public var negations: Set<String>
     public var negationSuffix: String?
     public var negationReach: Int
@@ -61,6 +63,11 @@ public struct RequestApprovalLanguage: Hashable, Sendable {
     public var nounFollowers: Set<String>
     /// Verbs that click a control the request names ("click the Send button": `namesControl`).
     public var clickVerbs: Set<String>
+    /// Words that end the clause a negation reaches back through ("and", "then", "but").
+    public var negationClauseWords: Set<String>
+    /// Phrases that take back what came before them, anywhere after the verb in the rest of the
+    /// request ("send it, no wait", "click send, actually no").
+    public var retractions: [String]
     /// Words that may stand between such a verb and the control's title ("on", "the").
     public var controlLead: [String]
     /// Role words that may follow the title ("button").
@@ -69,8 +76,11 @@ public struct RequestApprovalLanguage: Hashable, Sendable {
     public init(verbs: [String: Set<RiskCategory>], clauseVerbs: [String: Set<RiskCategory>], framedVerbs: [FramedVerb] = [],
                 clauseWords: Set<String> = [], leadWords: Set<String> = [], determiners: Set<String> = [], possessiveSuffix: String? = nil,
                 negations: Set<String> = [], negationSuffix: String? = nil, negationReach: Int = 3, selfWords: Set<String> = [],
-                nounFollowers: Set<String> = [], clickVerbs: Set<String> = [], controlLead: [String] = [], roleWords: Set<String> = []) {
+                nounFollowers: Set<String> = [], clickVerbs: Set<String> = [], controlLead: [String] = [], roleWords: Set<String> = [],
+                negationClauseWords: Set<String> = [], retractions: [String] = []) {
         self.clickVerbs = clickVerbs
+        self.negationClauseWords = negationClauseWords
+        self.retractions = retractions
         self.controlLead = controlLead
         self.roleWords = roleWords
         self.verbs = verbs
@@ -105,8 +115,43 @@ public struct RequestApprovalLanguage: Hashable, Sendable {
             negations: ["don't", "dont", "not", "never", "without", "no", "before"], negationSuffix: "n't", negationReach: 3,
             selfWords: ["me", "us"], nounFollowers: ["from"],
             clickVerbs: ["click", "tap", "press", "hit", "select", "choose"], controlLead: ["on", "the"],
-            roleWords: ["button", "link", "tab", "icon", "menu", "item", "option", "checkbox", "field"])
+            roleWords: ["button", "link", "tab", "icon", "menu", "item", "option", "checkbox", "field"],
+            negationClauseWords: ["and", "then", "but"],
+            retractions: ["no wait", "don't", "dont", "do not", "never mind", "nevermind", "cancel that", "actually no", "not yet", "stop"])
     }()
+
+    /// The words of `text`, folded, with the clause words of this language.
+    func words(of text: String) -> [Word] {
+        Self.words(text, clauseWords: Set(clauseWords.map(Self.fold)), leadWords: Set(leadWords.map(Self.fold)))
+    }
+
+    /// True when the verb at `i` is taken back: a negation anywhere before it in its clause, or
+    /// a retraction anywhere after it, in the rest of this part or in a later part (`later`,
+    /// each folded into words). When in doubt, the request asks.
+    func takenBack(_ i: Int, in words: [Word], later: [[String]]) -> Bool {
+        let negations = Set(self.negations.map(Self.fold)), suffix = negationSuffix.map(Self.fold)
+        let boundaries = Set(negationClauseWords.map(Self.fold))
+        func isNegation(_ w: String) -> Bool { negations.contains(w) || suffix.map { w.hasSuffix($0) } == true }
+        if !words[i].afterStop {
+            var j = i - 1
+            while j >= 0 {
+                let w = words[j].text
+                if boundaries.contains(w) { break }
+                if isNegation(w) { return true }
+                if words[j].afterStop { break }
+                j -= 1
+            }
+        }
+        let phrases = retractions.map { Self.words($0, clauseWords: [], leadWords: []).map(\.text) }.filter { !$0.isEmpty }
+        let rest = [words[(i + 1)...].map(\.text)] + later
+        return rest.contains { seq in phrases.contains { Self.contains(seq, $0) } }
+    }
+
+    /// `seq` holds `phrase` as consecutive words.
+    static func contains(_ seq: [String], _ phrase: [String]) -> Bool {
+        guard phrase.count <= seq.count else { return false }
+        return (0...(seq.count - phrase.count)).contains { start in (0..<phrase.count).allSatisfy { seq[start + $0] == phrase[$0] } }
+    }
 
     /// True when `text` (one part of a request) clicks the control titled `title` by name: a
     /// click verb (`clickVerbs`), then optionally "on", optionally "the" (`controlLead`, in that
@@ -115,18 +160,16 @@ public struct RequestApprovalLanguage: Hashable, Sendable {
     /// negation within `negationReach` words before the verb. "click the Send button" names
     /// "Send"; "click the blue button", "click the send money button" and "don't click the send
     /// button" do not.
-    func namesControl(_ title: String, in text: String) -> Bool {
+    func namesControl(_ title: String, in text: String, later: [[String]] = []) -> Bool {
         let clause = Set(clauseWords.map(Self.fold))
-        let words = Self.words(text, clauseWords: clause, leadWords: Set(leadWords.map(Self.fold)))
+        let words = self.words(of: text)
         let name = Self.words(title, clauseWords: [], leadWords: []).map(\.text)
         guard !name.isEmpty else { return false }
         let verbs = Set(clickVerbs.map(Self.fold)), lead = controlLead.map(Self.fold), roles = Set(roleWords.map(Self.fold))
-        let negations = Set(self.negations.map(Self.fold)), negationSuffix = self.negationSuffix.map(Self.fold)
-        func isNegation(_ w: String) -> Bool { negations.contains(w) || negationSuffix.map { w.hasSuffix($0) } == true }
         /// The word at `j` in the same clause piece as the verb (no stop before it), if any.
         func word(_ j: Int) -> String? { j < words.count && !words[j].afterStop ? words[j].text : nil }
         for (i, w) in words.enumerated() where verbs.contains(w.text) {
-            guard !words[max(0, i - negationReach)..<i].contains(where: { isNegation($0.text) }) else { continue }
+            guard !takenBack(i, in: words, later: later) else { continue }
             var j = i + 1
             for l in lead where word(j) == l { j += 1 }
             guard (0..<name.count).allSatisfy({ word(j + $0) == name[$0] }) else { continue }
@@ -145,16 +188,16 @@ public struct RequestApprovalLanguage: Hashable, Sendable {
         var afterStop: Bool
     }
 
-    /// The kinds `text` (one part of a request) asks for in plain words.
-    func kinds(in text: String) -> Set<RiskCategory> {
-        let words = Self.words(text, clauseWords: Set(clauseWords.map(Self.fold)), leadWords: Set(leadWords.map(Self.fold)))
+    /// The kinds `text` (one part of a request) asks for in plain words. `later`: the parts
+    /// after it, folded into words, for a retraction there.
+    func kinds(in text: String, later: [[String]] = []) -> Set<RiskCategory> {
+        let words = self.words(of: text)
         let verbs = Self.folded(self.verbs), clauseVerbs = Self.folded(self.clauseVerbs)
-        let determiners = Set(self.determiners.map(Self.fold)), negations = Set(self.negations.map(Self.fold))
+        let determiners = Set(self.determiners.map(Self.fold))
         let selfWords = Set(self.selfWords.map(Self.fold)), nounFollowers = Set(self.nounFollowers.map(Self.fold))
-        let possessive = possessiveSuffix.map(Self.fold), negationSuffix = self.negationSuffix.map(Self.fold)
+        let possessive = possessiveSuffix.map(Self.fold)
 
-        func isNegation(_ w: String) -> Bool { negations.contains(w) || negationSuffix.map { w.hasSuffix($0) } == true }
-        func negated(_ i: Int) -> Bool { words[max(0, i - negationReach)..<i].contains { isNegation($0.text) } }
+        func negated(_ i: Int) -> Bool { takenBack(i, in: words, later: later) }
         func determined(_ i: Int) -> Bool {
             guard i > 0, !words[i].afterStop else { return false }
             let before = words[i - 1].text
@@ -253,10 +296,15 @@ public struct RequestApprovalMatcher: Hashable, Sendable {
     /// part is read on its own: a negation never reaches into the next part.
     public func kinds(in words: RequestWords) -> Set<RiskCategory> {
         var out = Set<RiskCategory>()
-        for part in words.parts {
-            for language in languages { out.formUnion(language.kinds(in: part)) }
+        for (k, part) in words.parts.enumerated() {
+            for language in languages { out.formUnion(language.kinds(in: part, later: later(words, after: k, language))) }
         }
         return out.intersection(Self.approvableKinds)
+    }
+
+    /// The parts after part `k`, as `language` reads their words (a retraction there counts).
+    func later(_ words: RequestWords, after k: Int, _ language: RequestApprovalLanguage) -> [[String]] {
+        words.parts.dropFirst(k + 1).map { language.words(of: $0).map(\.text) }
     }
 
     /// True if the words ask for `kind` and a request may approve it.
@@ -270,7 +318,9 @@ public struct RequestApprovalMatcher: Hashable, Sendable {
     /// like a credential, a payment or a transfer always asks.
     public func approvesClick(on title: String, kinds: Set<RiskCategory>, in words: RequestWords) -> Bool {
         guard !kinds.isEmpty, kinds.isSubset(of: Self.approvableKinds) else { return false }
-        return words.parts.contains { part in languages.contains { $0.namesControl(title, in: part) } }
+        return words.parts.enumerated().contains { k, part in
+            languages.contains { $0.namesControl(title, in: part, later: later(words, after: k, $0)) }
+        }
     }
 
     /// True if the words ask for every one of `kinds`, and a request may approve each. False for

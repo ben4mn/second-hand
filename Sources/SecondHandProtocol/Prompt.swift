@@ -7,7 +7,8 @@ import SecondHandCore
 public enum ActionLanguagePrompt {
     public enum LoadError: Error, Hashable, Sendable { case missingResource }
 
-    /// The raw template, with its `{{COORDINATES}}`, `{{DONE}}` and `{{AFTER_DONE}}` placeholders.
+    /// The raw template, with its `{{COORDINATES}}`, `{{DONE}}`, `{{ASKED_FOR}}` and `{{AFTER_DONE}}`
+    /// placeholders.
     public static func template() throws -> String {
         guard let url = Bundle.module.url(forResource: "action-language-prompt", withExtension: "md") else {
             throw LoadError.missingResource
@@ -21,12 +22,25 @@ public enum ActionLanguagePrompt {
     /// `staysOpen`: the session stays open after `done` for the user's next request
     /// (`AgentSettings.staysOpenAfterDone`); off, the prompt is the same as without it, byte
     /// for byte, and on, the section about it is added at the end (the prefix stays cacheable).
-    public static func render(coordinateSpace: CoordinateSpace, doneUnseen: Bool = false, staysOpen: Bool = false) throws -> String {
+    /// `requestCanApprove`: the user's request approves what it asks for in plain words
+    /// (`AgentSettings.requestCanApprove`), and the `confirm` rule says not to ask about it
+    /// (`askedForRule`); off, the prompt is the one before the option existed, byte for byte.
+    public static func render(coordinateSpace: CoordinateSpace, doneUnseen: Bool = false, staysOpen: Bool = false,
+                              requestCanApprove: Bool = true) throws -> String {
         try template()
             .replacingOccurrences(of: "{{COORDINATES}}", with: coordinateSentence(coordinateSpace))
             .replacingOccurrences(of: "{{DONE}}", with: doneUnseen ? doneAtOnceRule : doneAfterLookingRule)
+            .replacingOccurrences(of: "{{ASKED_FOR}}", with: requestCanApprove ? askedForRule : "")
             .replacingOccurrences(of: "{{AFTER_DONE}}", with: staysOpen ? afterDoneSection : "")
     }
+
+    /// With `requestCanApprove`: one sentence after the `confirm` rule. Second Hand itself still
+    /// asks before a payment, whatever the request says.
+    static let askedForRule = """
+
+          Do not write `confirm` for a step the user's request asked for in plain words,
+          such as the send in "send Sam a message", unless it spends or moves money.
+        """
 
     /// With `staysOpen`: what happens after `done`. It follows the template's last line.
     static let afterDoneSection = """

@@ -33,10 +33,11 @@ public struct TargetIdentity: Hashable, Sendable {
     public var appName: String?
     public var roleDescription: String?
     public var title: String?
-    /// The app's bundle id, the element's AX role (`AXTextArea`) and frame (screen points),
-    /// the text an empty field shows, and the window's title.
+    /// The app's bundle id, the element's AX role (`AXTextArea`), subrole (`AXSearchField`)
+    /// and frame (screen points), the text an empty field shows, and the window's title.
     public var bundleID: String?
     public var role: String?
+    public var subrole: String?
     public var frame: CGRect?
     public var placeholder: String?
     public var windowTitle: String?
@@ -48,8 +49,8 @@ public struct TargetIdentity: Hashable, Sendable {
 
     public init(pid: Int32? = nil, frontmostPID: Int32? = nil, element: TargetToken? = nil, window: TargetToken? = nil,
                 isOwnProcess: Bool = false, appName: String? = nil, roleDescription: String? = nil, title: String? = nil,
-                bundleID: String? = nil, role: String? = nil, frame: CGRect? = nil, placeholder: String? = nil, windowTitle: String? = nil,
-                parent: TargetToken? = nil, takesText: Bool? = nil) {
+                bundleID: String? = nil, role: String? = nil, subrole: String? = nil, frame: CGRect? = nil, placeholder: String? = nil,
+                windowTitle: String? = nil, parent: TargetToken? = nil, takesText: Bool? = nil) {
         self.pid = pid
         self.frontmostPID = frontmostPID
         self.element = element
@@ -60,6 +61,7 @@ public struct TargetIdentity: Hashable, Sendable {
         self.title = title
         self.bundleID = bundleID
         self.role = role
+        self.subrole = subrole
         self.frame = frame
         self.placeholder = placeholder
         self.windowTitle = windowTitle

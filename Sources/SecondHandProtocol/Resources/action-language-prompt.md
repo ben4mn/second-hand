@@ -75,7 +75,7 @@ circle x,y,r   arrow x,y -> x,y   box x,y,w,h   label x,y "text"   clear
   line does not name the place you mean and no command of yours moves the
   focus there, do not type: click the target first.
 - Use `confirm` before anything destructive, irreversible, or involving money,
-  messages to other people, or account settings.
+  messages to other people, or account settings.{{ASKED_FOR}}
 - If the user moves the mouse or types, you are stopped; you will be told what
   happened and get a fresh frame.
 - Each command returns a receipt such as `#4 ok` or `#5 stale` in the next turn.

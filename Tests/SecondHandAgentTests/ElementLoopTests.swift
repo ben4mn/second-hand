@@ -156,7 +156,7 @@ struct ElementListTurnTests {
         let rig = Rig(turns: [VM.turn(["click \"All Clear\""]), VM.turn(["done \"sent\""])], roles: [.safety: [VM.reply("ALLOW\nthe user asked", ttftMs: 100)]],
                       context: sendButton, elements: fake)
         let loop = rig.loop
-        async let outcome = loop.run(task: "send it")
+        async let outcome = loop.run(task: "do it") // no send verb: one would approve the click (RequestApprovalLoopTests)
         #expect(await waitForConfirmation(loop) != nil, "the policy asks before a click on Send, by label too")
         #expect(await eventually(5) { await rig.role(.safety)?.sent.count == 1 })
         await loop.confirmPending(true)

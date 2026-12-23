@@ -11,7 +11,8 @@ public struct AuditRecord: Codable, Hashable, Sendable {
     /// The command in wire form, with credential-looking text replaced.
     public var command: String
     public var category: String
-    /// `allow`, `confirm`, `block`, or nil when the policy was not asked.
+    /// `allow`, `confirm`, `block`, or nil when the policy was not asked. A command the user's
+    /// request approved is `allow` with the reason "The request asked for this."
     public var verdict: String?
     public var reason: String?
     public var bundleID: String?
@@ -44,6 +45,7 @@ public struct AuditRecord: Codable, Hashable, Sendable {
         var v: String?, r: String?
         switch verdict {
         case .allow: v = "allow"
+        case .allowedByRequest: v = "allow"; r = SafetyVerdict.requestApprovedReason // never the request's text
         case .confirm(let reason): v = "confirm"; r = reason
         case .block(let reason): v = "block"; r = reason
         case nil: break

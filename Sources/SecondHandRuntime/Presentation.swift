@@ -592,6 +592,14 @@ public enum BlockedAppsCopy {
     }
 }
 
+/// The switch above Blocked apps: the request's own words may approve what it asked for
+/// (`AppSettings.requestCanApprove`).
+public enum RequestApprovalCopy {
+    public static let header = "Asking first"
+    public static let title = "Skip the OK when I asked for it"
+    public static let caption = "If your request says to send, post or delete something, Second Hand does it without asking. It still asks before a payment, and before anything you did not ask for."
+}
+
 /// Words of the welcome guide that depend on the setup and the app's state.
 public enum OnboardingCopy {
     /// Why step 3's Continue is off, said as how to go on; nil when it is on. The address

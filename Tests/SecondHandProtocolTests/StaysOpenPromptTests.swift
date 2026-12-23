@@ -22,11 +22,12 @@ private let before: [(CoordinateSpace, Bool, String, Int)] = [
 
 @Test func withTheOptionOffThePromptIsByteIdentical() throws {
     for (space, doneUnseen, hash, count) in before {
-        let prompt = try ActionLanguagePrompt.render(coordinateSpace: space, doneUnseen: doneUnseen)
+        // `requestCanApprove` off too: the prompt as it was before either option existed.
+        let prompt = try ActionLanguagePrompt.render(coordinateSpace: space, doneUnseen: doneUnseen, requestCanApprove: false)
         #expect(prompt.utf8.count == count, "\(space) doneUnseen \(doneUnseen)")
         #expect(sha256(prompt) == hash, "\(space) doneUnseen \(doneUnseen)")
         #expect(!prompt.contains("{{"), "no placeholder is left")
-        #expect(try ActionLanguagePrompt.render(coordinateSpace: space, doneUnseen: doneUnseen, staysOpen: false) == prompt)
+        #expect(try ActionLanguagePrompt.render(coordinateSpace: space, doneUnseen: doneUnseen, staysOpen: false, requestCanApprove: false) == prompt)
     }
 }
 

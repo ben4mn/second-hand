@@ -41,7 +41,7 @@ struct SpeedLoopTests {
                       context: sendButton)
         let start = rig.clock.now()
         let loop = rig.loop
-        async let outcome = loop.run(task: "send it")
+        async let outcome = loop.run(task: "do it") // no send verb: one would approve the click (RequestApprovalLoopTests)
         #expect(await waitForConfirmation(loop) != nil)
         #expect(ms(start, rig.clock.now()) < 1500, "the prompt is up at once, not after the 4 s safety call")
         // The review starts before the prompt opens, but its request reaches the safety model
@@ -78,7 +78,7 @@ struct SpeedLoopTests {
                       context: sendButton)
         let outcome = await {
             let loop = rig.loop
-            async let o = loop.run(task: "send it")
+            async let o = loop.run(task: "do it")
             _ = await waitForConfirmation(loop)
             await loop.confirmPending(true)
             return await o
@@ -92,7 +92,7 @@ struct SpeedLoopTests {
         let rig = Rig(turns: [VM.turn(["click 100,100", "done \"sent\""]), VM.turn(["done \"left it\""])],
                       roles: [.safety: [VM.reply("ALLOW\nthe user asked to send", ttftMs: 200)]], context: sendButton)
         let loop = rig.loop
-        async let outcome = loop.run(task: "send it")
+        async let outcome = loop.run(task: "do it")
         _ = await waitForConfirmation(loop)
         try await rig.clock.sleep(ms: 1500) // the ALLOW is in by now
         #expect(await loop.pendingPromptID != nil, "an ALLOW does not approve on its own")
@@ -106,6 +106,7 @@ struct SpeedLoopTests {
     func anAllowWithAutoApproveApprovesBeforeTheAnswer() async throws {
         var s = AgentSettings.testing
         s.safetyModelMayAutoApprove = true
+        s.requestCanApprove = false // the safety model approves here, not the request's words
         let rig = Rig(turns: [VM.turn(["click 100,100"]), VM.turn(["done \"sent\""])],
                       roles: [.safety: [VM.reply("ALLOW\nthe user asked to send", ttftMs: 800)]], settings: s, context: sendButton)
         let loop = rig.loop

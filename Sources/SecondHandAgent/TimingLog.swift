@@ -107,6 +107,18 @@ public struct TurnTiming: Hashable, Sendable, Codable {
     /// With `lastSpeechToRequestMs`: the pause that ended the utterance, as the speech source
     /// had it then (`Utterance.endPauseMs`).
     public var speechEndPauseMs: Int?
+    /// 1 on the first line of a request whose first model turn went out before the user had
+    /// finished speaking it (`AgentLoop.hearDraft`), and was used. Absent otherwise.
+    public var earlyRequest: Int?
+    /// With `earlyRequest`: how long before the request started (the end of the utterance) that
+    /// model call went out.
+    public var earlyRequestMs: Double?
+    /// On the first line of a request: the model calls started early for it and taken back
+    /// (newer words came, or the request said something else). Absent when none was.
+    public var earlyCallsCancelled: Int?
+    /// 1 on the first line of a request whose first app was opened while the user was still
+    /// speaking. Absent otherwise.
+    public var appOpenedEarly: Int?
 
     public init(run: Double, at: Double, turn: Int, retries: Int, settleMs: Double?, sendToFirstTokenMs: Double?,
                 firstTokenToFirstCommandMs: Double?, turnTotalMs: Double, commands: Int, end: TurnEnd, pictureLongSide: Int?,

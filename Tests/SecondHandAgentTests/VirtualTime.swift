@@ -139,8 +139,9 @@ final class VirtualClock: AgentClock, @unchecked Sendable {
 
 // MARK: - Model
 
-/// A scripted model on virtual time. Each step waits `afterMs` from the previous one.
-actor VirtualModel: ModelSession {
+/// A scripted model on virtual time. Each step waits `afterMs` from the previous one. It can take
+/// its newest turn back (`TurnRetracting`) unless made with `canRetract` false.
+actor VirtualModel: ModelSession, TurnRetracting {
     struct Step: Sendable {
         var event: ModelEvent
         var afterMs: Int
@@ -161,11 +162,19 @@ actor VirtualModel: ModelSession {
     private(set) var interrupts = 0
     /// What to reply once the script runs out (nil: an empty turn).
     var fallback: [Step]?
+    /// The inputs of the turns the model remembers: every `send` but those taken back.
+    private(set) var history: [TurnInput] = []
+    /// Turns taken back.
+    private(set) var retractions = 0
+    private var retractable = false
+    nonisolated let canRetract: Bool
 
-    init(clock: VirtualClock, turns: [[Step]], capabilities: ProviderCapabilities = ProviderCapabilities(maxImageLongSide: 1440)) {
+    init(clock: VirtualClock, turns: [[Step]], capabilities: ProviderCapabilities = ProviderCapabilities(maxImageLongSide: 1440),
+         canRetract: Bool = true) {
         self.clock = clock
         self.turns = turns
         self.capabilities = capabilities
+        self.canRetract = canRetract
         (events, continuation) = AsyncStream.makeStream()
     }
 
@@ -191,6 +200,8 @@ actor VirtualModel: ModelSession {
     func send(_ input: TurnInput) async throws {
         precondition(!active, "send during an open turn")
         sent.append(input)
+        history.append(input)
+        retractable = true
         sentAt.append(clock.now())
         let steps = turns.isEmpty ? (fallback ?? []) : turns.removeFirst()
         active = true
@@ -228,6 +239,16 @@ actor VirtualModel: ModelSession {
     func close() async {
         playback?.cancel()
         continuation.finish()
+    }
+
+    func retractTurn() async {
+        guard canRetract, retractable else { return }
+        retractable = false
+        retractions += 1
+        history.removeLast()
+        guard active else { return }
+        playback?.cancel()
+        finish(.interrupted)
     }
 }
 
@@ -510,12 +531,12 @@ struct Rig {
          contextAt: @escaping @Sendable (CGPoint?) -> ActionContext? = { _ in nil },
          actorCapabilities: ProviderCapabilities = ProviderCapabilities(maxImageLongSide: 1440), defaultWatcher: Bool = true,
          targets: (any TargetIdentifying)? = nil, elements: (any ElementSource)? = nil, launcher: (any AppLauncher)? = nil,
-         configure: (VirtualClock, VirtualScreen) -> Void = { _, _ in }) {
+         actorCanRetract: Bool = true, configure: (VirtualClock, VirtualScreen) -> Void = { _, _ in }) {
         clock = VirtualClock()
         screen = VirtualScreen(clock: clock)
         configure(clock, screen)
         hands = VirtualHands(clock: clock, screen: screen)
-        actor = VirtualModel(clock: clock, turns: turns, capabilities: actorCapabilities)
+        actor = VirtualModel(clock: clock, turns: turns, capabilities: actorCapabilities, canRetract: actorCanRetract)
         var roleSessions: [ModelRole: any ModelSession] = [:]
         for (role, t) in roles { roleSessions[role] = VirtualModel(clock: clock, turns: t) }
         // With `verifyDone`, a `done` after input in the same turn is always checked: by default the watcher agrees.

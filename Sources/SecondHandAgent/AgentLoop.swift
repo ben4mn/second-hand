@@ -696,6 +696,32 @@ public actor AgentLoop {
     /// in force; written on the request's first timing line.
     private var requestSpeech: (toRequestMs: Double, endPauseMs: Int?)?
 
+    // Starting while the user talks (`hearDraft`)
+    /// `run` has been called: the first request is no longer spoken in advance.
+    private var hasRun = false
+    /// The app opened while the user was still speaking, for the request that follows.
+    private var earlyOpen: EarlyOpen?
+    /// The `open-app` step for the utterance in progress, while it runs.
+    private var earlyOpenStep: Task<Void, Never>?
+    /// The clauses already tried for the utterance in progress (each is looked up once).
+    private var earlyOpenTried: Set<[String]> = []
+    /// Counts utterances that ended without a request: a step started for an earlier one
+    /// keeps nothing.
+    private var earlyGeneration = 0
+    /// The early `open-app` the request that starts took, until its first step uses it.
+    private var takenEarlyOpen: EarlyOpen?
+    /// The model call started on a stable draft, and calls dropped but not yet taken back.
+    private var earlyCall: EarlyCall?
+    private var droppedCalls: [EarlyCall] = []
+    private var nextEarlyCallID = 0
+    /// The early call the request that starts took: its first model turn uses it.
+    private var adoptedEarly: SentTurn?
+    /// Early calls taken back since the last request started, for its first timing line.
+    private var earlyCallsCancelled = 0
+    /// For the request's first timing line: how long before the request its model call went
+    /// out (nil: not early), the early calls taken back, and whether an app was opened early.
+    private var requestEarly: (sentBeforeMs: Double?, cancelled: Int, appOpened: Bool)?
+
     public init(dependencies: AgentDependencies, settings: AgentSettings = AgentSettings()) {
         self.dependencies = dependencies
         self.settings = settings
@@ -730,6 +756,9 @@ public actor AgentLoop {
         guard state == .idle || isPaused else { return .paused(.error("A task is already running")) }
         let now = clock.now().nanoseconds
         let requested = MonotonicInstant(nanoseconds: now > startupNanoseconds ? now - startupNanoseconds : 0)
+        hasRun = true
+        // An app being opened while the user spoke finishes first: nothing runs beside it.
+        if let step = earlyOpenStep { await step.value }
         requestedAt = requested
         // From the last words to when the run was requested (the caller's start, not ours).
         requestSpeech = spoken?.lastWordsAt.map {
@@ -783,6 +812,7 @@ public actor AgentLoop {
         conversationOver = false
         handle(.userMessage(task))
         await takeSpeculation(for: task)
+        await takeEarlyStart(for: task, requestedAt: requested)
         return notePause(await drive())
     }
 
@@ -889,6 +919,7 @@ public actor AgentLoop {
         await abortTurn(.stopped)
         handle(.stop)
         await cancelSpeculation()
+        await cancelEarlyStart()
     }
 
     // MARK: - Voice
@@ -1083,6 +1114,7 @@ public actor AgentLoop {
         await dependencies.latch?.closePrompt()
         await releaseEverything(reason: Self.requestDoneReason)
         clearRequestState()
+        await dropAdoptedEarly() // never left over, normally: the request's first turn took it
         guard let next = await waitForNextRequest() else {
             endConversationNow()
             closing = false
@@ -1150,6 +1182,7 @@ public actor AgentLoop {
         cancelIdleClock()
         speechHoldTimer?.cancel()
         speechHoldTimer = nil
+        forgetEarlyStart() // no request follows the words in progress
         if let w = nextRequestWaiter {
             nextRequestWaiter = nil
             w.resume(returning: nil)
@@ -1164,6 +1197,7 @@ public actor AgentLoop {
         }
         let text = u.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else {
+            forgetEarlyStart() // nothing was said: what started early is not used
             if nextRequestWaiter != nil { startIdleClock() } // nothing to act on: the limit starts again
             return
         }
@@ -1175,6 +1209,8 @@ public actor AgentLoop {
     /// needs no picture: `pictureAfter`).
     private func beginRequest(_ r: NextRequest) async {
         let startedAt = clock.now()
+        // An app being opened while the user spoke finishes first: nothing runs beside it.
+        if let step = earlyOpenStep { await step.value }
         requestSpeech = r.lastWordsAt.map { (TurnTiming.milliseconds(startedAt.nanoseconds >= $0.nanoseconds ? startedAt.nanoseconds - $0.nanoseconds : 0),
                                              r.endPauseMs) }
         requestNumber += 1
@@ -1198,6 +1234,7 @@ public actor AgentLoop {
         pictureAfter = r.arrivedAt
         updateContinuation.yield(.requestStarted(number: requestNumber, text: r.text, source: r.source))
         handle(.userMessage(r.text))
+        await takeEarlyStart(for: r.text, requestedAt: startedAt)
     }
 
     /// Before the next request's first turn: a picture taken after the request arrived, never
@@ -1261,6 +1298,7 @@ public actor AgentLoop {
         guard generation == idleGeneration, state == .waitingForUser(.nextRequest), case .talking? = speech else { return }
         speech = nil
         speechHoldTimer = nil
+        forgetEarlyStart() // counted as nothing said
         if nextRequestWaiter != nil { startIdleClock() }
     }
 
@@ -1458,6 +1496,7 @@ public actor AgentLoop {
         if case .paused = outcome {} else {
             endConversationNow() // the run is over: a request given now is not taken
             closing = false
+            await dropAdoptedEarly()
         }
         return outcome
     }
@@ -1754,8 +1793,17 @@ public actor AgentLoop {
     /// timing log (`local` 1, `requestsSent` 0). Never logs the request.
     private func runQuickRequest(_ text: String) async -> QuickEnd {
         let start = clock.now()
+        let early = takenEarlyOpen
+        takenEarlyOpen = nil
         guard let plan = await QuickRequests.prepare(text, launcher: dependencies.launcher) else { return .notQuick }
-        let commands = plan.commands
+        await dropAdoptedEarly() // the loop runs it itself: an early model call is not needed
+        var commands = plan.commands
+        // The app the request starts with was opened while the user spoke: only the rest runs.
+        var doneEarly: [String] = []
+        if let early, case .openApp(let name)? = commands.first, name == early.app {
+            commands.removeFirst()
+            doneEarly = [early.words]
+        }
         // What a turn needs before anything runs: a frame to bind the commands to, and where
         // keyboard input goes (only when a part presses a key).
         if stopRequested || speech != nil || unhandledInterrupt != nil { return .notQuick } // the checks before a turn take it
@@ -1766,6 +1814,9 @@ public actor AgentLoop {
             let focus = await focusOutsideUs(targets)
             expected = focus.map { $0.isUsableFocus ? .reading($0, .seen) : .none } ?? .none
             working = focus?.frontmostPID
+            // As in a chain that opened it itself: the first key reads the opened app's focus,
+            // not seen (rule 3).
+            if !doneEarly.isEmpty, let after = early?.focusAfter { expected = after }
         }
         if stopRequested || speech != nil || unhandledInterrupt != nil { return .notQuick }
 
@@ -1804,7 +1855,7 @@ public actor AgentLoop {
         turn = nil
 
         let finished = t.abort == nil && !stopRequested && words.count == commands.count
-        let summary = words.joined(separator: " ")
+        let summary = (doneEarly + words).joined(separator: " ")
         var marks = TurnMarks()
         marks.commands = lines.count
         marks.requestsSent = 0
@@ -1895,6 +1946,273 @@ public actor AgentLoop {
         }
     }
 
+    // MARK: - Starting while the user talks
+
+    /// The words of the utterance in progress (`VoiceEvent.draft`), or a stable draft (`stable`:
+    /// the user paused), before the request they make starts: before the first request of a loop
+    /// that has not run yet, or while a session that stays open waits for the next request.
+    /// Two things may start early (docs/agent-loop.md, "Starting while the user talks"):
+    /// - The words begin with a complete quick `open-app` clause, followed by a joiner and at
+    ///   least one more word, or the draft is stable (`EarlyStart.openClause`): that app opens
+    ///   now, once, through the same path, safety review and protected-app block as any
+    ///   `open-app` (only with `AgentSettings.quickRequests`). Nothing else ever runs early.
+    /// - A stable draft that is not a quick request: the request's first model turn goes out
+    ///   with the draft as its text, and its reply is read but held: no command runs, no prompt
+    ///   shows. The request takes it when its words are the same (`EarlyStart.normalized`);
+    ///   otherwise, and when newer words come, on a stop and when the conversation ends, it is
+    ///   taken back (`TurnRetracting`) and leaves nothing in the session's history. Only on an
+    ///   actor session that can take a turn back, without a planner (its plan belongs in the
+    ///   first turn), and not on a live audio session.
+    /// Nothing happens in any other state. Never logs the words.
+    public func hearDraft(_ text: String, stable: Bool) async {
+        guard mayStartEarly else { return }
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty else { return }
+        if settings.quickRequests { startEarlyOpen(words, stable: stable) }
+        let key = EarlyStart.normalized(words)
+        if let call = earlyCall, call.key != key { dropEarlyCall(counted: true) } // newer words
+        if stable, earlyCall == nil, earlyCallsAllowed, !key.isEmpty { startEarlyCall(words, key: key) }
+    }
+
+    /// The reason Hands gets when an early step ends (`ActionExecutor.abortAll`): it stops
+    /// watching for the user, as at the end of a request.
+    public static let earlyStepReason = "early step done"
+
+    /// A request is being spoken that nothing has started yet: the first one of a loop that has
+    /// not run, or the next one of a session waiting for it. Never for a live audio session,
+    /// which hears the speech itself.
+    private var mayStartEarly: Bool {
+        guard !stopRequested, !actorCaps.liveAudioIn else { return false }
+        if state == .idle { return !hasRun }
+        return state == .waitingForUser(.nextRequest) && nextRequestWaiter != nil && !conversationOver && !closing
+    }
+
+    /// A model call may start early: the actor session can take a turn back, and no planner
+    /// call comes before the first turn.
+    private var earlyCallsAllowed: Bool {
+        guard let model = dependencies.model as? any TurnRetracting, model.canRetract else { return false }
+        return dependencies.roles[.planner] == nil && !(settings.planFirst && planningEnabled)
+    }
+
+    private func startEarlyOpen(_ words: String, stable: Bool) {
+        guard earlyOpen == nil, earlyOpenStep == nil, let names = EarlyStart.openClause(words, stable: stable),
+              earlyOpenTried.insert(names).inserted else { return }
+        let generation = earlyGeneration
+        earlyOpenStep = Task { await self.runEarlyOpen(names, generation: generation) }
+    }
+
+    private func runEarlyOpen(_ names: [String], generation: Int) async {
+        await openEarly(names, generation: generation)
+        earlyOpenStep = nil
+    }
+
+    /// The early `open-app`: the one app `names` names (as a quick request finds it), opened as a
+    /// model's `open-app` would be, in a step of its own that shows nothing, asks nothing and
+    /// leaves no note. Kept (`earlyOpen`) only when the app came to the front.
+    private func openEarly(_ names: [String], generation: Int) async {
+        guard let plan = await QuickRequests.resolvePlan([.openApp(names: names)], launcher: dependencies.launcher),
+              case .openApp(let name)? = plan.commands.first, mayStartEarly, generation == earlyGeneration, turn == nil else { return }
+        // The window after an answer is the request's: nothing runs early in it.
+        if let latch = dependencies.latch, await latch.windowActed() != nil { return }
+        guard let sent = await encodeLatest(for: actorCaps), mayStartEarly, generation == earlyGeneration, turn == nil else { return }
+        let (_, sink) = AsyncStream<TurnItem>.makeStream()
+        let t = TurnState(number: 0, sentFrame: sent.frame, items: sink)
+        t.modelFinished.set() // no model turn: nothing to interrupt
+        t.quiet = true
+        t.lookedUp[1] = plan.apps[name] // what the check found: no second lookup
+        turn = t
+        let c = ParsedCommand(seq: 1, frame: sent.frame.encoded.frameID, sourceLine: Command.openApp(name).line, command: .openApp(name))
+        await process(c, parsedAt: clock.now(), turn: t)
+        sink.finish()
+        turn = nil
+        await releaseEverything(reason: Self.earlyStepReason)
+        guard t.abort == nil, t.receipts.last?.outcome == .ok, let done = t.openAppWords[1], generation == earlyGeneration else { return }
+        var after: ExpectedFocus?
+        if case .afterOpenApp = t.expectedFocus { after = t.expectedFocus }
+        earlyOpen = EarlyOpen(names: names, app: name, words: done, focusAfter: after)
+    }
+
+    private func startEarlyCall(_ text: String, key: String) {
+        nextEarlyCallID += 1
+        let call = EarlyCall(id: nextEarlyCallID, key: key, text: text, nextRequest: hasRun, generation: earlyGeneration)
+        earlyCall = call
+        let id = call.id
+        call.task = Task { await self.sendEarly(id) }
+    }
+
+    /// The early call `id`, current or dropped.
+    private func earlyCall(_ id: Int) -> EarlyCall? {
+        if let c = earlyCall, c.id == id { return c }
+        return droppedCalls.first { $0.id == id }
+    }
+
+    /// Sends the early call `id` as the request's first turn would go: after the early
+    /// `open-app` (its picture shows the app in front), with the notes that turn would carry, and
+    /// a picture taken now (never the one the model saw last). Not for a quick request: the loop
+    /// runs that itself.
+    private func sendEarly(_ id: Int) async {
+        guard let call = earlyCall(id) else { return }
+        if let step = earlyOpenStep { await step.value }
+        guard !call.dropped, !stopRequested else { return }
+        if settings.quickRequests, await QuickRequests.prepare(call.text, launcher: dependencies.launcher) != nil { return }
+        if call.nextRequest { await waitForPicture(after: clock.now()) }
+        guard !call.dropped, !stopRequested else { return }
+        if case .sent(let s) = await sendTurn(userText: call.text, receipts: [], notes: earlyNotes(for: call), early: call) {
+            call.turn = s // the request takes it, or it is taken back (also when it was dropped meanwhile)
+        }
+    }
+
+    /// The notes the request's first turn will carry if its words are the call's: those
+    /// `beginRequest` and `takeEarlyStart` set, then the quick requests the actor never saw.
+    private func earlyNotes(for call: EarlyCall) -> [TurnNote] {
+        var notes: [TurnNote] = call.nextRequest ? [.nextRequest] : []
+        if let open = earlyOpen, EarlyStart.openClause(call.text, stable: true) == open.names {
+            notes.append(.text(EarlyStart.openedNote(open.words)))
+        }
+        if !quickFinished.isEmpty { notes.append(.text(QuickRequests.finishedNote(quickFinished))) }
+        return notes
+    }
+
+    private func dropEarlyCall(counted: Bool) {
+        guard let call = earlyCall else { return }
+        earlyCall = nil
+        drop(call, counted: counted)
+    }
+
+    /// The call is not used: it is taken back once its send has finished or been given up, in a
+    /// task of its own that every later send waits for (`settleDroppedCalls`), so a retraction
+    /// never meets a newer turn. `counted`: it counts for the next request's timing line.
+    private func drop(_ call: EarlyCall, counted: Bool) {
+        guard !call.dropped else { return }
+        call.dropped = true
+        call.counts = counted
+        droppedCalls.append(call)
+        let id = call.id
+        call.settled = Task { await self.takeBack(id) }
+    }
+
+    private func takeBack(_ id: Int) async {
+        guard let call = droppedCalls.first(where: { $0.id == id }) else { return }
+        await call.task?.value
+        if let s = call.turn {
+            await retract(s)
+            if call.counts, call.generation == earlyGeneration { earlyCallsCancelled += 1 }
+        }
+        droppedCalls.removeAll { $0 === call }
+    }
+
+    /// Waits until every dropped call older than `current` (all of them without one) is taken
+    /// back. Only older ones: a call never waits for a newer one, so no two wait for each other.
+    private func settleDroppedCalls(except current: EarlyCall? = nil) async {
+        let limit = current?.id ?? .max
+        for call in droppedCalls where call.id < limit { await call.settled?.value }
+    }
+
+    /// Takes the newest actor turn back (`TurnRetracting`): it leaves nothing in the session's
+    /// history, and its reader ends with the turn and frees the session.
+    private func retract(_ s: SentTurn) async {
+        await (dependencies.model as? any TurnRetracting)?.retractTurn()
+        dropList(s.sent.info.id)
+    }
+
+    /// The words in progress make no request (nothing said, the end words, the end of the
+    /// conversation): what started early is not used. An app opened stays open.
+    private func forgetEarlyStart() {
+        dropEarlyCall(counted: false)
+        earlyOpen = nil
+        earlyOpenTried = []
+        earlyGeneration += 1
+        earlyCallsCancelled = 0
+    }
+
+    /// A stop: everything started early ends, and an early call is taken back.
+    private func cancelEarlyStart() async {
+        forgetEarlyStart()
+        await settleDroppedCalls()
+        await dropAdoptedEarly()
+    }
+
+    /// The loop will never run its first request (the warm session it belongs to is dropped:
+    /// the command bar closed mid-sentence): an early `open-app` stops where it is, and an early
+    /// model call is taken back. Nothing once `run` was called.
+    public func abandonEarlyStart() async {
+        guard !hasRun else { return }
+        if earlyOpenStep != nil {
+            requestStop()
+            await abortTurn(.stopped)
+            await earlyOpenStep?.value
+        }
+        await cancelEarlyStart()
+    }
+
+    /// An early call the request took but will not use (it is a quick request, or it ended
+    /// before its first model turn): taken back.
+    private func dropAdoptedEarly() async {
+        guard let s = adoptedEarly else { return }
+        adoptedEarly = nil
+        await retract(s)
+    }
+
+    /// The request with `text` starts at `start`: it takes what started early for its words.
+    /// An app opened early counts when the request still begins with that clause: a quick chain
+    /// then runs only its other parts (`runQuickRequest`), and the model is told
+    /// (`EarlyStart.openedNote`). If the words changed, nothing is undone. The early call is
+    /// taken when its words are the request's (waiting for its send if it is still on its way);
+    /// otherwise it is taken back before anything else goes out.
+    private func takeEarlyStart(for text: String, requestedAt start: MonotonicInstant) async {
+        var sentBefore: Double?
+        if let call = earlyCall {
+            earlyCall = nil
+            if call.key == EarlyStart.normalized(text) {
+                // Sent by now, or not at all. Its notes read the early `open-app` below: kept until then.
+                await call.task?.value
+                if let s = call.turn {
+                    adoptedEarly = s
+                    pictureAfter = nil // its picture was taken while the user spoke, after the last turn
+                    let ahead = Double(start.nanoseconds) - Double(s.sendAt.nanoseconds)
+                    if ahead > 0 { sentBefore = (ahead / 100_000).rounded() / 10 }
+                }
+            } else {
+                drop(call, counted: true)
+            }
+        }
+        takenEarlyOpen = nil
+        var appOpened = false
+        if let open = earlyOpen, EarlyStart.openClause(text, stable: true) == open.names {
+            takenEarlyOpen = open
+            appOpened = true
+            pendingNotes.append(.text(EarlyStart.openedNote(open.words)))
+        }
+        earlyOpen = nil
+        earlyOpenTried = []
+        await settleDroppedCalls()
+        requestEarly = (sentBefore, earlyCallsCancelled, appOpened)
+        earlyCallsCancelled = 0
+    }
+
+    /// The early call the request took, for its first model turn: used when the turn would send
+    /// the same (its words, receipts and notes) and the same app and window are in front; else
+    /// taken back, and the turn is sent as usual.
+    private func takeAdoptedEarly(notes: [TurnNote]) async -> SentTurn? {
+        guard let s = adoptedEarly else { return nil }
+        adoptedEarly = nil
+        var same = EarlyStart.normalized(s.input.userText ?? "") == EarlyStart.normalized(pendingUserText ?? "")
+        if same { same = s.input.receipts == pendingReceipts }
+        if same { same = s.input.notes == notes }
+        if same, let targets = dependencies.targets {
+            let now = await focusOutsideUs(targets)
+            same = now?.frontmostPID == s.focus?.frontmostPID && now?.window == s.focus?.window
+        }
+        if same { return s }
+        await retract(s)
+        if var early = requestEarly {
+            early.sentBeforeMs = nil
+            early.cancelled += 1
+            requestEarly = early
+        }
+        return nil
+    }
+
     // MARK: - One turn
 
     /// One turn, and its line in the timing log. `again`: the same turn sent again after an
@@ -1918,6 +2236,8 @@ public actor AgentLoop {
         let m = r.marks
         let speech = requestSpeech
         requestSpeech = nil
+        let early = requestEarly
+        requestEarly = nil
         var line = TurnTiming(run: runStartedAtMs, at: (Date().timeIntervalSince1970 * 1000).rounded(), turn: turn, retries: retries,
                               settleMs: m.settleNanoseconds.map(TurnTiming.milliseconds),
                               sendToFirstTokenMs: ms(m.sentAt, m.firstTokenAt),
@@ -1928,6 +2248,10 @@ public actor AgentLoop {
         line.local = local ? 1 : nil
         line.lastSpeechToRequestMs = speech?.toRequestMs
         line.speechEndPauseMs = speech?.endPauseMs
+        line.earlyRequestMs = early?.sentBeforeMs
+        line.earlyRequest = line.earlyRequestMs == nil ? nil : 1
+        line.earlyCallsCancelled = (early?.cancelled ?? 0) > 0 ? early?.cancelled : nil
+        line.appOpenedEarly = early?.appOpened == true ? 1 : nil
         return line
     }
 
@@ -1968,21 +2292,30 @@ public actor AgentLoop {
         settleSinceRequest = (settleSinceRequest ?? 0) &+ (now >= start.nanoseconds ? now - start.nanoseconds : 0)
     }
 
-    private func runOneTurn(again: Bool) async -> TurnResult {
-        turnNumber += 1
-        let number = turnNumber
-        let turnStart = clock.now()
-        if !again { updateContinuation.yield(.turnStarted(number)) }
+    /// How sending a turn ended: sent (its reply is read into `SentTurn.items`), or not, with
+    /// the turn's result.
+    private enum SendResult {
+        case sent(SentTurn)
+        case ended(TurnResult)
+    }
 
-        // Frame, and beside its encode the element list of the front window.
+    /// The first half of an actor turn: the picture and, beside its encode, the element list of
+    /// the front window; where keyboard input goes; the request, sent once the session is free.
+    /// Its reply is read from then on and waits in `SentTurn.items`. `early`: sent while the user
+    /// is still speaking (`hearDraft`): the user's talking and input do not hold it, it takes
+    /// nothing from the next request (its settle wait, the last input's mark), and it is not sent
+    /// once that call was dropped.
+    private func sendTurn(userText: String?, receipts: [Receipt], notes: [TurnNote], early: EarlyCall? = nil) async -> SendResult {
+        // A call taken back is out of the session's history before anything else goes out.
+        await settleDroppedCalls(except: early)
+        let turnStart = clock.now()
         let listRead = startElementRead()
         guard let sent = await encodeLatest(for: actorCaps) else {
             listRead?.timer.cancel()
-            return TurnResult(end: .failed("No screen frame is available (is Screen Recording allowed?)"))
+            return .ended(TurnResult(end: .failed("No screen frame is available (is Screen Recording allowed?)")))
         }
-        let startFrame = sent.info.id
         var marks = TurnMarks()
-        if let last = lastInputBeforePicture {
+        if early == nil, let last = lastInputBeforePicture {
             // Negative: no frame came after that input (nothing new was captured).
             let gap = Double(sent.info.capturedAt.nanoseconds) - Double(last.nanoseconds)
             marks.lastInputToFrameMs = (gap / 100_000).rounded() / 10
@@ -1994,18 +2327,14 @@ public actor AgentLoop {
         // is the turn's working app (rule 4).
         var focusLine: String?
         var expected = ExpectedFocus.unchecked
-        var working: Int32?
+        var focus: TargetIdentity?
         if let targets = dependencies.targets {
-            let focus = await focusOutsideUs(targets)
+            focus = await focusOutsideUs(targets)
             focusLine = Self.focusLine(focus, policy: lists)
             expected = focus.map { $0.isUsableFocus ? .reading($0, .seen) : .none } ?? .none
-            working = focus?.frontmostPID
         }
         let elements = await finishElementRead(listRead, for: sent.frame, marks: &marks)
-        // Requests the loop ran itself since the actor's last turn: the actor never saw them.
-        let notes = quickFinished.isEmpty ? pendingNotes : pendingNotes + [.text(QuickRequests.finishedNote(quickFinished))]
-        let input = TurnInput(userText: pendingUserText, frames: [sent.frame], receipts: pendingReceipts, notes: notes, focus: focusLine,
-                              elements: elements)
+        let input = TurnInput(userText: userText, frames: [sent.frame], receipts: receipts, notes: notes, focus: focusLine, elements: elements)
 
         // Send (unless stop arrived while encoding or waiting for the session)
         let channel = channel(for: dependencies.model)
@@ -2017,24 +2346,30 @@ public actor AgentLoop {
         }
         if claimed == nil || stopRequested {
             if !claim.finish(nil) { await channel.release() }
-            return TurnResult(end: .continue, abort: .stopped, marks: marks)
+            return .ended(TurnResult(end: .continue, abort: .stopped, marks: marks))
         }
-        if speech != nil {
+        if let early {
+            if early.dropped {
+                await channel.release()
+                return .ended(TurnResult(end: .continue, abort: .stopped, marks: marks))
+            }
+        } else if speech != nil {
             // The user started talking while this turn was being prepared: nothing was sent.
             await channel.release()
-            return TurnResult(end: .interrupted(.voice), marks: marks)
-        }
-        if let kind = unhandledInterrupt {
+            return .ended(TurnResult(end: .interrupted(.voice), marks: marks))
+        } else if let kind = unhandledInterrupt {
             // The user took over between turns. Nothing was sent: keep the input for the resume.
             unhandledInterrupt = nil
             await channel.release()
             await releaseEverything(reason: "user input")
-            return TurnResult(end: .interrupted(kind), marks: marks)
+            return .ended(TurnResult(end: .interrupted(kind), marks: marks))
         }
         let sendAt = clock.now()
         marks.sentAt = sendAt
-        marks.settleNanoseconds = settleSinceRequest
-        settleSinceRequest = nil
+        if early == nil {
+            marks.settleNanoseconds = settleSinceRequest
+            settleSinceRequest = nil
+        }
         let sendError: ModelError?? = await untilStopped { [model = dependencies.model] in
             do { try await model.send(input); return ModelError?.none } catch {
                 return error as? ModelError ?? ModelError(kind: .provider, message: "\(error)")
@@ -2042,12 +2377,54 @@ public actor AgentLoop {
         }
         guard let sendError else {
             // Stopped while sending. The channel stays claimed: a turn may still open on it.
-            return TurnResult(end: .continue, abort: .stopped, marks: marks)
+            return .ended(TurnResult(end: .continue, abort: .stopped, marks: marks))
         }
         if let e = sendError {
             await channel.release()
-            return TurnResult(end: .failed(e.message), error: e, marks: marks)
+            return .ended(TurnResult(end: .failed(e.message), error: e, marks: marks))
         }
+        let (items, itemSink) = AsyncStream<TurnItem>.makeStream()
+        let finished = Flag()
+        let pulse = StreamPulse()
+        let hadText = Flag()
+        let reader = Task { [settings, clock = dependencies.clock] in
+            await Self.read(channel: channel, sink: itemSink, finished: finished, pulse: pulse, hadText: hadText, initialFrame: sent.frame.encoded.frameID,
+                            instantTyping: settings.instantTyping && settings.mode == .streaming,
+                            buffered: settings.mode == .classic, clock: clock)
+        }
+        return .sent(SentTurn(turnStart: turnStart, sent: sent, marks: marks, input: input, expected: expected, working: focus?.frontmostPID,
+                              focus: focus, items: items, itemSink: itemSink, finished: finished, pulse: pulse,
+                              hadText: hadText, reader: reader, sendAt: sendAt))
+    }
+
+    private func runOneTurn(again: Bool) async -> TurnResult {
+        turnNumber += 1
+        let number = turnNumber
+        var turnStart = clock.now()
+        if !again { updateContinuation.yield(.turnStarted(number)) }
+
+        // Requests the loop ran itself since the actor's last turn: the actor never saw them.
+        let notes = quickFinished.isEmpty ? pendingNotes : pendingNotes + [.text(QuickRequests.finishedNote(quickFinished))]
+        let s: SentTurn
+        if let early = await takeAdoptedEarly(notes: notes) {
+            // Sent while the user was still speaking, with the same words: its reply, held so
+            // far, is this turn's. The request counts from now; the settle wait is this request's.
+            s = early
+            s.marks.settleNanoseconds = settleSinceRequest
+            settleSinceRequest = nil
+        } else {
+            switch await sendTurn(userText: pendingUserText, receipts: pendingReceipts, notes: notes) {
+            case .ended(let r): return r
+            case .sent(let sent): s = sent
+            }
+            turnStart = s.turnStart
+        }
+        let sent = s.sent
+        let input = s.input
+        let sendAt = s.sendAt
+        var marks = s.marks
+        let startFrame = sent.info.id
+
         // The input is with the model now; the next turn starts fresh.
         pendingUserText = nil
         pendingReceipts = []
@@ -2055,11 +2432,11 @@ public actor AgentLoop {
         quickFinished = []
         lastActorFrame = sent.info.id
 
-        let (items, itemSink) = AsyncStream<TurnItem>.makeStream()
-        let state = TurnState(number: number, sentFrame: sent.frame, items: itemSink)
+        let items = s.items
+        let state = TurnState(number: number, sentFrame: sent.frame, items: s.itemSink, modelFinished: s.finished)
         state.promptRecord = carriedRecord // a question's, if the screen did not settle after its answer
-        state.expectedFocus = expected
-        state.workingApp = working
+        state.expectedFocus = s.expected
+        state.workingApp = s.working
         carriedRecord = nil
         turn = state
         if let kind = unhandledInterrupt { // arrived while sending
@@ -2069,14 +2446,10 @@ public actor AgentLoop {
         if speech != nil { await abortTurn(.userInterrupt(.voice)) } // talked over while sending
         if replanPending != nil { await abortTurn(.replan) } // the person acted while this turn was prepared
         if stopRequested { await abortTurn(.stopped) }
-        let finishedFlag = state.modelFinished
-        let pulse = StreamPulse()
-        let hadText = Flag()
-        let reader = Task { [settings, clock = dependencies.clock] in
-            await Self.read(channel: channel, sink: itemSink, finished: finishedFlag, pulse: pulse, hadText: hadText, initialFrame: sent.frame.encoded.frameID,
-                            instantTyping: settings.instantTyping && settings.mode == .streaming,
-                            buffered: settings.mode == .classic, clock: clock)
-        }
+        let finishedFlag = s.finished
+        let pulse = s.pulse
+        let hadText = s.hadText
+        let reader = s.reader
         let watchdog = watchStream(turn: number, sentAt: sendAt, pulse: pulse, finished: finishedFlag)
 
         var firstTokenAt: MonotonicInstant?
@@ -2104,7 +2477,7 @@ public actor AgentLoop {
                     await record(.firstTokenToFirstCommand, from: firstTokenAt ?? parsedAt, to: parsedAt, turn: number)
                     // From when the picture was current: a static screen's newest frame may be
                     // old, but it still shows the screen as it was when the turn started.
-                    let seen = max(sent.info.capturedAt.nanoseconds, turnStart.nanoseconds)
+                    let seen = max(sent.info.capturedAt.nanoseconds, s.turnStart.nanoseconds)
                     await record(.frameToFirstCommand, from: MonotonicInstant(nanoseconds: seen), to: parsedAt, turn: number)
                     if self.state == .thinking { handle(.firstCommand) }
                 }
@@ -3578,6 +3951,12 @@ public actor AgentLoop {
                 verdict = dependencies.safety.review(c, context: ActionContext(frontmostBundleID: id))
             }
         }
+        if case .confirm = verdict, t.quiet {
+            // Nobody is asked while still speaking: the request asks, if it opens the app.
+            await finishOpenApp(c, .failed(reason: "\(Receipt.notRunPrefix)it waits for the user's OK"), verdict: verdict, context: context,
+                                startedAt: start, bundleID: app.bundleID, turn: t)
+            return
+        }
         if case .confirm(let reason) = verdict {
             switch await askUserToConfirm(reason, turn: t, record: nil) {
             case .approved: verdict = .allow
@@ -3694,7 +4073,7 @@ public actor AgentLoop {
         let r = Receipt(seq: c.seq, outcome: outcome, startedAt: start, finishedAt: clock.now(), frameAfter: dependencies.frames.latest()?.id)
         addReceipt(r, t)
         await audit(c, verdict: verdict, context: context, receipt: r)
-        if let note { pendingNotes.append(.text(note)) }
+        if let note, !t.quiet { pendingNotes.append(.text(note)) }
         if outcome == .ok, dependencies.targets != nil, t.abort == nil {
             // Rule 3: this app is the working app now; its focus is read at the next key.
             t.expectedFocus = .afterOpenApp(bundleID: bundleID, at: clock.now())
@@ -4571,7 +4950,7 @@ public actor AgentLoop {
         } else {
             t.receipts.append(r)
         }
-        updateContinuation.yield(.receipt(r))
+        if !t.quiet { updateContinuation.yield(.receipt(r)) }
     }
 
     private func record(_ stage: LatencyStage, from: MonotonicInstant, to: MonotonicInstant, seq: Int? = nil, turn: Int?,
@@ -4748,12 +5127,98 @@ private final class TurnState {
     /// The command the stale check dropped (the rest of the turn is held back after it).
     var staleSeq: Int?
     /// Set by the reader once the model's `turnFinished` arrived (no interrupt needed then).
-    let modelFinished = Flag()
+    let modelFinished: Flag
+    /// A step run while the user is still speaking (`runEarlyOpen`): its receipts are not shown,
+    /// it never asks the user anything, and it leaves no note for the model.
+    var quiet = false
 
-    init(number: Int, sentFrame: SentFrame, items: AsyncStream<TurnItem>.Continuation) {
+    init(number: Int, sentFrame: SentFrame, items: AsyncStream<TurnItem>.Continuation, modelFinished: Flag = Flag()) {
         self.number = number
         self.items = items
         self.sentFrame = sentFrame
+        self.modelFinished = modelFinished
+    }
+}
+
+/// An actor turn sent whose reply has not been taken yet (`AgentLoop.sendTurn`): the reply is
+/// read into `items` from the moment it went out, and waits there. Only touched on the loop's actor.
+private final class SentTurn {
+    /// Before its picture was encoded.
+    let turnStart: MonotonicInstant
+    let sent: (frame: SentFrame, info: FrameInfo)
+    var marks: TurnMarks
+    let input: TurnInput
+    let expected: ExpectedFocus
+    let working: Int32?
+    /// The keyboard focus read at its picture (nil: none, or no element identities).
+    let focus: TargetIdentity?
+    let items: AsyncStream<TurnItem>
+    let itemSink: AsyncStream<TurnItem>.Continuation
+    let finished: Flag
+    let pulse: StreamPulse
+    let hadText: Flag
+    let reader: Task<Void, Never>
+    let sendAt: MonotonicInstant
+
+    init(turnStart: MonotonicInstant, sent: (frame: SentFrame, info: FrameInfo), marks: TurnMarks, input: TurnInput, expected: ExpectedFocus,
+         working: Int32?, focus: TargetIdentity?, items: AsyncStream<TurnItem>,
+         itemSink: AsyncStream<TurnItem>.Continuation, finished: Flag, pulse: StreamPulse, hadText: Flag, reader: Task<Void, Never>,
+         sendAt: MonotonicInstant) {
+        self.turnStart = turnStart
+        self.sent = sent
+        self.marks = marks
+        self.input = input
+        self.expected = expected
+        self.working = working
+        self.focus = focus
+        self.items = items
+        self.itemSink = itemSink
+        self.finished = finished
+        self.pulse = pulse
+        self.hadText = hadText
+        self.reader = reader
+        self.sendAt = sendAt
+    }
+}
+
+/// An app opened while the user was still speaking (`AgentLoop.hearDraft`).
+private struct EarlyOpen {
+    /// The names the clause gave (`EarlyStart.openClause`): the request must begin with them.
+    let names: [String]
+    /// The app's display name, as its `open-app` carried it.
+    let app: String
+    /// What the step did: "Opened Slack." or "Slack was already in front."
+    let words: String
+    /// Where the next key's focus is read (rule 3), as after an `open-app` in the same chain.
+    let focusAfter: ExpectedFocus?
+}
+
+/// A model call started on a stable draft (`AgentLoop.hearDraft`). Only touched on the loop's actor.
+private final class EarlyCall {
+    let id: Int
+    /// The draft, as `EarlyStart.normalized` gives it, and as said.
+    let key: String
+    let text: String
+    /// For the next request of a session that stays open (else the first request).
+    let nextRequest: Bool
+    /// `AgentLoop.earlyGeneration` when it started.
+    let generation: Int
+    /// Prepares and sends it.
+    var task: Task<Void, Never>?
+    /// Once sent.
+    var turn: SentTurn?
+    /// Not used: taken back (`settled`) once its send is over.
+    var dropped = false
+    /// Counts for the next request's timing line.
+    var counts = false
+    var settled: Task<Void, Never>?
+
+    init(id: Int, key: String, text: String, nextRequest: Bool, generation: Int) {
+        self.id = id
+        self.key = key
+        self.text = text
+        self.nextRequest = nextRequest
+        self.generation = generation
     }
 }
 

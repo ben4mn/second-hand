@@ -311,8 +311,13 @@ time, with only six runs per mode; the ratios above are the simulated figures.
   or a build suffix (`com.hnc.DiscordPTB`, `...Canary`, `...Beta`, `...Dev`, `...Nightly`,
   `org.mozilla.firefoxdeveloperedition`, `com.apple.SafariTechnologyPreview`). The policy
   uses the focused element's own app when the loop read it (`FocusFacts`: a panel may belong
-  to another app than the one in front). The prompt says "This would send what is typed in
-  Slack." The lists are data (`messagingApps`, `webMessagingApps`, `webMessagingWords`,
+  to another app than the one in front). A field that picks or searches is never a message
+  box, in any app: a combo box (`AXComboBox`, such as the "To:" recipient picker of a chat
+  app's "New message" view) or a search field (role `AXSearchField`, or the subrole
+  `AXSearchField` that `NSSearchField` and web search boxes report; `FocusFacts.subrole`, read
+  with the focus). Return there picks or searches, so nothing asks (`picksOrSearches`). A text
+  area, a plain text field, a group and an unknown role still count. The prompt says "This
+  would send what is typed in Slack." The lists are data (`messagingApps`, `webMessagingApps`, `webMessagingWords`,
   `terminalApps`: Terminal, iTerm2, Warp, Ghostty, kitty, Alacritty, WezTerm;
   `documentEditors`, the only apps where typing may go on after a Return, see
   docs/agent-loop.md), so the user's own additions can join them. With `--on-confirm deny`
@@ -326,6 +331,53 @@ time, with only six runs per mode; the ratios above are the simulated figures.
 
 Streamed typing is reviewed per line: the first fragment that needs confirmation
 asks once for the whole line.
+
+### The request can approve
+
+Asking again about what the person just asked for in plain words costs time (about 20 s in
+the owner's voice test). So the loop gives the policy the
+user's own words for the request that runs (`RequestWords`): the request's text, then each
+thing the user added to it by voice while it ran (talking over the agent, or resuming it by
+voice). Never text read from the screen, never the model's words, never an earlier request
+of the session. `DefaultSafetyPolicy.review(_:context:focus:request:)` turns a confirmation
+into `SafetyVerdict.allowedByRequest` when the words ask for every kind of action it is about
+(`RequestApprovalMatcher`): the send rule is a send, and a risky title is the categories of
+all its risky words. Then no prompt opens, the safety model is not called, and the audit line
+says `allow` with the reason "The request asked for this." (never the request's text).
+
+A request can approve a send, a delete or a publish (`RequestApprovalMatcher.approvableKinds`).
+It never approves a payment or a transfer (a title such as "Send money" holds a send word and a
+transfer phrase, so it always asks), text that looks like a credential, or a block. A
+`confirm` the model writes itself still asks. Other policies ignore the words (the protocol's
+default).
+
+The matching is local and deterministic, with no model call. English
+(`RequestApprovalLanguage.english`; each language is one value, so more can join), whole words,
+ignoring case, diacritics and width; each part of the request is read on its own:
+
+- Verbs that count anywhere: send, resend, reply, respond and forward (a send); post and
+  submit (a send and a publish); publish; delete, remove, trash, erase and discard (a delete).
+- Verbs that count only at the start of the request or of a clause, because they are also
+  nouns: message, text, email, mail, dm, ping, tell, ask and notify, and "let <one to three
+  words> know" (all a send). A clause starts after "and", "then", a comma, a full stop, `;`,
+  `:`, `!`, `?` or a line break; "please", "also", "now" and "just" may stand before the verb.
+- A word right after a determiner (a, an, the, my, your, his, her, their, this, that, our, its)
+  or a possessive ("Clay's reply") does not count: "draft a reply" approves nothing, "reply
+  to Clay" approves a send.
+- A word does not count when don't, dont, not, never, without, no, before, or any word ending
+  in "n't", is among the three words before it: "show me before you send it" and "type a
+  reply but don't send it" approve nothing.
+- A clause verb whose next word is "me", "us" or "from", and "let ... know" with "me" or "us"
+  inside, does not count: "ask me before you send it", "let me know when it is done",
+  "message from Clay".
+
+A send request does not approve a delete. The option is `AgentSettings.requestCanApprove`
+(on); in the app "Skip the OK when I asked for it" (Settings > General > Asking first), and
+`secondhand run --ask-always` turns it off. With it on, the actor's prompt has one more
+sentence after its `confirm` rule: "Do not write `confirm` for a step the user's request asked
+for in plain words, such as the send in "send Sam a message", unless it spends or moves
+money." Off, the prompt is the one before the option existed, byte for byte. A spoken request
+approves like a typed one; voice still never answers a prompt that is on screen.
 
 `ExecutionGate` wraps a policy for Hands' optional `InputGate` (a last check with a
 fresh context right before events are posted). It passes only hard blocks, since
@@ -359,8 +411,9 @@ without a handoff (the script runner) always looks up itself.
 **Audit log.** `AuditLog` appends one JSON line per input command (command, frame,
 policy verdict, target app/title/role, receipt, duration) to
 `~/Library/Application Support/SecondHand/Audit/audit-YYYY-MM-DD.jsonl`, file mode
-0600. Credential-looking typed text is written as `[redacted]`. Write failures are
-counted, never thrown into the loop.
+0600. Credential-looking typed text is written as `[redacted]`. A command the user's request
+approved is `allow` with the reason "The request asked for this."; the request's text is
+never written. Write failures are counted, never thrown into the loop.
 
 ## Contract changes (additive)
 
@@ -374,6 +427,12 @@ counted, never thrown into the loop.
   `JSONValue`.
 - `LatencyRecorder` moved from SecondHandBench to SecondHandCore so the agent can use
   it (AGENTS.md forbids Agent → Bench); Bench keeps typealiases.
+- Phase 10: `SafetyVerdict.allowedByRequest` and `requestApprovedReason`;
+  `SafetyPolicy.review(_:context:focus:request:)` (by default the words are not used); the
+  Safety types `RequestWords`, `RequestApprovalMatcher`, `RequestApprovalLanguage`,
+  `FramedVerb`; `RiskyWordMatcher.matches(_:)`; `subrole` on `FocusFacts`, `TargetIdentity`
+  and `AXTarget`; `AgentSettings.requestCanApprove`; `LiveConfiguration.requestCanApprove`;
+  `requestCanApprove` on `ActionLanguagePrompt.render` and `AgentPrompts.system`.
 
 ## Tests
 

@@ -1750,7 +1750,8 @@ public actor AgentLoop {
     /// timing log (`local` 1, `requestsSent` 0). Never logs the request.
     private func runQuickRequest(_ text: String) async -> QuickEnd {
         let start = clock.now()
-        guard let commands = await QuickRequests.plan(text, launcher: dependencies.launcher) else { return .notQuick }
+        guard let plan = await QuickRequests.prepare(text, launcher: dependencies.launcher) else { return .notQuick }
+        let commands = plan.commands
         // What a turn needs before anything runs: a frame to bind the commands to, and where
         // keyboard input goes (only when a part presses a key).
         if stopRequested || speech != nil || unhandledInterrupt != nil { return .notQuick } // the checks before a turn take it
@@ -1779,6 +1780,8 @@ public actor AgentLoop {
         for (i, q) in commands.enumerated() {
             if t.abort != nil || stopRequested { break }
             let seq = i + 1
+            // `open-app` uses what the check found a moment ago: no second lookup.
+            if case .openApp(let name) = q, let found = plan.apps[name] { t.lookedUp[seq] = found }
             guard let c = await quickCommand(q, seq: seq, turn: t) else {
                 if case .scroll(let s) = q {
                     lines.append(Command.scroll(dy: s.dy, dx: s.dx, at: nil).line)
@@ -3537,7 +3540,12 @@ public actor AgentLoop {
             await finishOpenApp(c, .failed(reason: "open-app is not available here"), startedAt: start, bundleID: nil, turn: t)
             return
         }
-        let candidates = await untilStopped { await launcher.apps(named: name) } ?? []
+        let candidates: [LaunchableApp]
+        if let found = t.lookedUp.removeValue(forKey: c.seq) {
+            candidates = await untilStopped { await launcher.reuse(found, named: name) } ?? [] // a quick request's own check
+        } else {
+            candidates = await untilStopped { await launcher.apps(named: name) } ?? []
+        }
         if t.abort != nil || stopRequested { return }
         let found = candidates.filter { $0.refusal == nil }
         guard let app = found.first else {
@@ -4693,6 +4701,9 @@ private final class TurnState {
     /// What each of those `open-app` commands did, by seq: "Opened X." or "X was already in
     /// front." (a quick request's summary).
     var openAppWords: [Int: String] = [:]
+    /// A quick request's `open-app` commands, by seq: the apps its check found, used instead of
+    /// a second lookup (`AppLauncher.reuse`).
+    var lookedUp: [Int: [LaunchableApp]] = [:]
     /// Pointer input went to Hands in this turn (a click, drag, scroll, move or held button):
     /// with `doneUnseen` a `done` in the same reply waits for the next picture, unless all of
     /// it was clicks on listed elements that found their element and ran

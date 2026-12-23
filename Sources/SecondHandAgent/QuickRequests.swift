@@ -83,6 +83,20 @@ public enum QuickCommand: Hashable, Sendable {
     var isOpenApp: Bool { if case .openApp = self { true } else { false } }
 }
 
+/// A quick request ready to run (`QuickRequests.prepare`).
+public struct QuickPlan: Hashable, Sendable {
+    public var commands: [QuickCommand]
+    /// For each app the request opens, by the display name its `open-app` carries: what the
+    /// check found (`AppLauncher.candidates(named:)`), for that `open-app` to use
+    /// (`AppLauncher.reuse`) instead of a second lookup.
+    public var apps: [String: [LaunchableApp]]
+
+    public init(commands: [QuickCommand], apps: [String: [LaunchableApp]] = [:]) {
+        self.commands = commands
+        self.apps = apps
+    }
+}
+
 /// The grammar of quick requests, version 1, and their words.
 public enum QuickRequests {
     /// A chain has at most this many parts ("open Slack and press command k").
@@ -97,8 +111,14 @@ public enum QuickRequests {
     /// display name (`launcher`, the lookup `open-app` uses; without one, no app is opened by
     /// name). Nil: the request goes to the model.
     public static func plan(_ text: String, launcher: (any AppLauncher)?) async -> [QuickCommand]? {
+        await prepare(text, launcher: launcher)?.commands
+    }
+
+    /// `plan`, with what the check found for each app the request opens (`QuickPlan.apps`), so
+    /// its `open-app` does not look the app up again (`AppLauncher.reuse`).
+    public static func prepare(_ text: String, launcher: (any AppLauncher)?) async -> QuickPlan? {
         guard let steps = parse(text) else { return nil }
-        return await resolve(steps, launcher: launcher)
+        return await resolvePlan(steps, launcher: launcher)
     }
 
     /// The parts of `text` when the whole of it matches the grammar, before apps are looked up.
@@ -117,31 +137,36 @@ public enum QuickRequests {
 
     /// Each app name resolved to the one app it names; nil when a name names none or several.
     public static func resolve(_ steps: [QuickStep], launcher: (any AppLauncher)?) async -> [QuickCommand]? {
-        var out: [QuickCommand] = []
+        await resolvePlan(steps, launcher: launcher)?.commands
+    }
+
+    static func resolvePlan(_ steps: [QuickStep], launcher: (any AppLauncher)?) async -> QuickPlan? {
+        var out = QuickPlan(commands: [], apps: [:])
         for step in steps {
             switch step {
             case .key(let c):
-                out.append(.key(c))
+                out.commands.append(.key(c))
             case .scroll(let s):
-                out.append(.scroll(s))
+                out.commands.append(.scroll(s))
             case .openApp(let names):
-                guard let launcher, let name = await oneApp(names, launcher) else { return nil }
-                out.append(.openApp(name))
+                guard let launcher, let one = await oneApp(names, launcher) else { return nil }
+                out.commands.append(.openApp(one.name))
+                out.apps[one.name] = one.found
             }
         }
         return out
     }
 
-    /// The display name of the one app the first name with any match finds. Nil when that name
-    /// finds more than one app (copies of one bundle id count once), when the one it finds has
-    /// another display name, or when no name finds any.
-    static func oneApp(_ names: [String], _ launcher: any AppLauncher) async -> String? {
+    /// The display name of the one app the first name with any match finds, and what that
+    /// lookup found. Nil when that name finds more than one app (copies of one bundle id count
+    /// once), when the one it finds has another display name, or when no name finds any.
+    static func oneApp(_ names: [String], _ launcher: any AppLauncher) async -> (name: String, found: [LaunchableApp])? {
         for name in names {
             let found = await launcher.candidates(named: name)
             guard let best = found.first else { continue }
             let apps = Set(found.map { $0.bundleID?.lowercased() ?? $0.path ?? $0.name.lowercased() })
             guard apps.count == 1, best.name.caseInsensitiveCompare(name) == .orderedSame else { return nil }
-            return best.name
+            return (best.name, found)
         }
         return nil
     }

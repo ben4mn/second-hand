@@ -22,14 +22,25 @@ actor ObservingLauncher: AppLauncher {
 
     func apps(named name: String) async -> [LaunchableApp] {
         let found = await inner.apps(named: name)
-        asked = nil
-        emit(.command(ParsedCommand(seq: 0, frame: nil, sourceLine: Command.openApp(name).line,
-                                    command: .openApp(found.first?.name ?? name))))
+        report(name, found)
         return found
     }
 
     /// A quick request's check (`QuickRequests`): nothing runs, so no step line.
     func candidates(named name: String) async -> [LaunchableApp] { await inner.candidates(named: name) }
+
+    /// A quick request's `open-app`, with its check's apps: the step line, as for `apps(named:)`.
+    func reuse(_ found: [LaunchableApp], named name: String) async -> [LaunchableApp] {
+        let apps = await inner.reuse(found, named: name)
+        report(name, apps)
+        return apps
+    }
+
+    private func report(_ name: String, _ found: [LaunchableApp]) {
+        asked = nil
+        emit(.command(ParsedCommand(seq: 0, frame: nil, sourceLine: Command.openApp(name).line,
+                                    command: .openApp(found.first?.name ?? name))))
+    }
 
     func open(_ app: LaunchableApp) async -> Bool {
         asked = app

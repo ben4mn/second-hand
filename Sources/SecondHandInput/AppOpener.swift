@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import CoreGraphics
 import Foundation
+import Synchronization
 
 /// An installed app, as `AppOpener` finds it.
 public struct InstalledApp: Hashable, Sendable {
@@ -94,7 +95,15 @@ public struct AppOpener: Sendable {
         }
     }
 
-    public init() {}
+    /// What the lookups of this opener keep between calls (`InstalledAppCache`). Nil: every
+    /// lookup reads every bundle again.
+    public let cache: InstalledAppCache?
+
+    /// `cache`: a new one by default, so one opener (the live app's, one per session) reads the
+    /// Applications folders once a minute at most.
+    public init(cache: InstalledAppCache? = InstalledAppCache()) {
+        self.cache = cache
+    }
 
     /// The candidates whose name or bundle id is `name` (ignoring case), each with whether it
     /// may be opened: those that may first (running ones, then by `rank`), then the refused.
@@ -105,10 +114,11 @@ public struct AppOpener: Sendable {
         var seen = Set<String>()
         var out: [(app: InstalledApp, rank: Int)] = []
         for c in candidates {
-            let path = c.url.standardizedFileURL.path
-            guard !seen.contains(path),
-                  c.names.contains(where: { $0.caseInsensitiveCompare(q) == .orderedSame }) || c.bundleID?.caseInsensitiveCompare(q) == .orderedSame
+            // The name first: it is the cheap test, and most candidates fail it.
+            guard c.names.contains(where: { $0.caseInsensitiveCompare(q) == .orderedSame }) || c.bundleID?.caseInsensitiveCompare(q) == .orderedSame
             else { continue }
+            let path = c.url.standardizedFileURL.path
+            guard !seen.contains(path) else { continue }
             seen.insert(path)
             let refusal: InstalledApp.Refusal? = if c.isRunning { nil }
                 else if !isInApplicationsFolder(path, home: home) { .notInApplicationsFolder }
@@ -129,37 +139,74 @@ public struct AppOpener: Sendable {
     /// The apps whose display name or bundle name is `name` (ignoring case), or whose bundle
     /// id is `name`, best first (`choose`). Searched: the Applications folders and their
     /// subfolders, the running apps, and LaunchServices' apps with that bundle id. No near
-    /// matches, no paths, no URLs.
+    /// matches, no paths, no URLs. What each bundle says comes from `cache` when it has it;
+    /// whether an app runs is read now, on every lookup.
     public func apps(named name: String) -> [InstalledApp] {
         let q = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty, !q.contains("/"), !q.contains(":") else { return [] }
-        let running = NSWorkspace.shared.runningApplications
-        let runningPaths = Set(running.compactMap { $0.bundleURL?.standardizedFileURL.path })
-        var candidates: [Candidate] = []
-        func add(_ url: URL, rank: Int) {
-            let path = url.standardizedFileURL.path
-            guard let bundle = Bundle(url: url) else { return }
-            let display = FileManager.default.displayName(atPath: path).replacingOccurrences(of: ".app", with: "", options: [.anchored, .backwards])
-            let names = [display, bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String,
-                         bundle.object(forInfoDictionaryKey: "CFBundleName") as? String].compactMap { $0 }
-            candidates.append(Candidate(url: url, names: names, bundleID: bundle.bundleIdentifier, isRunning: runningPaths.contains(path),
-                                        quarantine: Self.quarantine(path), enclosingBundleIDs: Self.enclosingBundleIDs(path), rank: rank))
+        let running = NSWorkspace.shared.runningApplications.compactMap { $0.bundleURL?.standardizedFileURL }
+        let runningPaths = Set(running.map(\.path))
+        func live(_ c: Candidate) -> Candidate {
+            var c = c
+            c.isRunning = runningPaths.contains(c.url.standardizedFileURL.path)
+            return c
         }
+        var candidates = folderApps().map(live)
+        for url in running {
+            if let c = bundleApp(url, rank: 100) { candidates.append(live(c)) }
+        }
+        for url in NSWorkspace.shared.urlsForApplications(withBundleIdentifier: q) {
+            if let c = bundleApp(url, rank: 101) { candidates.append(live(c)) }
+        }
+        return Self.choose(q, from: candidates, ownPath: Bundle.main.bundleURL.standardizedFileURL.path, ownID: Bundle.main.bundleIdentifier)
+    }
+
+    /// The apps of the Applications folders (`readFolders`), from `cache` when it has a copy.
+    func folderApps() -> [Candidate] {
+        cache?.folders(read: Self.readFolders) ?? Self.readFolders()
+    }
+
+    /// One bundle outside the folders' list (a running app, LaunchServices' copy), from `cache`
+    /// when it has read that path.
+    func bundleApp(_ url: URL, rank: Int) -> Candidate? {
+        guard let cache else { return Self.read(url, rank: rank) }
+        guard var c = cache.bundle(at: url.standardizedFileURL.path, read: { Self.read(url, rank: rank) }) else { return nil }
+        c.rank = rank
+        return c
+    }
+
+    /// Every app in the Applications folders and one level of their subfolders (Utilities and
+    /// the like), each marked not running (`apps(named:)` reads that live).
+    static func readFolders() -> [Candidate] {
         let fm = FileManager.default
-        for (i, root) in Self.applicationRoots().enumerated() {
+        var out: [Candidate] = []
+        for (i, root) in applicationRoots().enumerated() {
             for e in (try? fm.contentsOfDirectory(atPath: root)) ?? [] {
                 let url = URL(fileURLWithPath: root).appendingPathComponent(e)
-                if e.hasSuffix(".app") { add(url, rank: i * 2); continue }
+                if e.hasSuffix(".app") {
+                    if let c = read(url, rank: i * 2) { out.append(c) }
+                    continue
+                }
                 var isDir: ObjCBool = false
                 guard fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else { continue }
                 for sub in (try? fm.contentsOfDirectory(atPath: url.path)) ?? [] where sub.hasSuffix(".app") {
-                    add(url.appendingPathComponent(sub), rank: i * 2 + 1) // one level of subfolders (Utilities and the like)
+                    if let c = read(url.appendingPathComponent(sub), rank: i * 2 + 1) { out.append(c) }
                 }
             }
         }
-        for app in running { if let url = app.bundleURL { add(url, rank: 100) } }
-        for url in NSWorkspace.shared.urlsForApplications(withBundleIdentifier: q) { add(url, rank: 101) }
-        return Self.choose(q, from: candidates, ownPath: Bundle.main.bundleURL.standardizedFileURL.path, ownID: Bundle.main.bundleIdentifier)
+        return out
+    }
+
+    /// What the bundle at `url` says (its names, bundle id, quarantine attribute and the
+    /// bundles it lies inside), marked not running. Nil when it is not a bundle.
+    static func read(_ url: URL, rank: Int) -> Candidate? {
+        let path = url.standardizedFileURL.path
+        guard let bundle = Bundle(url: url) else { return nil }
+        let display = FileManager.default.displayName(atPath: path).replacingOccurrences(of: ".app", with: "", options: [.anchored, .backwards])
+        let names = [display, bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String,
+                     bundle.object(forInfoDictionaryKey: "CFBundleName") as? String].compactMap { $0 }
+        return Candidate(url: url, names: names, bundleID: bundle.bundleIdentifier, isRunning: false, quarantine: quarantine(path),
+                         enclosingBundleIDs: enclosingBundleIDs(path), rank: rank)
     }
 
     /// The quarantine attribute's value, if the bundle has one.
@@ -247,5 +294,63 @@ public struct AppOpener: Sendable {
             }
         }
         return pids
+    }
+}
+
+/// What `AppOpener`'s lookups keep for the life of one opener (in the live app, one session):
+/// the apps of the Applications folders, and what each other bundle a lookup read says (a
+/// running app, LaunchServices' copy). Reading the folders reads every bundle's Info.plist and
+/// quarantine attribute, about 50 ms on a Mac with a few hundred apps; with the copy a lookup
+/// takes 2 to 3 ms (docs/hands.md, "Opening apps"). The copy is read again once it is older
+/// than `maxAgeSeconds`, so an app installed or removed meanwhile is found or dropped then (a
+/// running one at once: the running apps are read on every lookup, and so is whether each app
+/// runs).
+public final class InstalledAppCache: Sendable {
+    /// How long a copy is used.
+    public static let maxAgeSeconds: Double = 60
+
+    private struct State {
+        var readAt: Double?
+        var folders: [AppOpener.Candidate] = []
+        var bundles: [String: AppOpener.Candidate?] = [:]
+    }
+
+    public let maxAgeSeconds: Double
+    private let now: @Sendable () -> Double
+    private let state = Mutex(State())
+
+    /// `now`: seconds on a clock that only goes forward (by default the time since boot).
+    public init(maxAgeSeconds: Double = InstalledAppCache.maxAgeSeconds,
+                now: @escaping @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime }) {
+        self.maxAgeSeconds = maxAgeSeconds
+        self.now = now
+    }
+
+    /// The folders' apps: the copy while it is younger than `maxAgeSeconds`, else `read()`'s
+    /// (which starts a new copy: the other bundles are read again too).
+    public func folders(read: () -> [AppOpener.Candidate]) -> [AppOpener.Candidate] {
+        let t = now()
+        if let kept = state.withLock({ s -> [AppOpener.Candidate]? in fresh(s, at: t) ? s.folders : nil }) { return kept }
+        let found = read() // outside the lock: a lookup meanwhile reads too, and the last copy stays
+        state.withLock { s in
+            s = State(readAt: t, folders: found)
+        }
+        return found
+    }
+
+    /// What the bundle at `path` says: the copy's, or `read()`'s, kept until the copy is renewed.
+    public func bundle(at path: String, read: () -> AppOpener.Candidate?) -> AppOpener.Candidate? {
+        let t = now()
+        if let kept = state.withLock({ s -> AppOpener.Candidate?? in fresh(s, at: t) ? s.bundles[path] : nil }) { return kept }
+        let found = read()
+        state.withLock { s in
+            if fresh(s, at: t) { s.bundles[path] = found }
+        }
+        return found
+    }
+
+    private func fresh(_ s: State, at t: Double) -> Bool {
+        guard let readAt = s.readAt else { return false }
+        return t - readAt < maxAgeSeconds
     }
 }

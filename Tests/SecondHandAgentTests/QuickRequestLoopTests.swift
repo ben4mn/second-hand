@@ -21,6 +21,8 @@ private let window = CGRect(x: 200, y: 100, width: 800, height: 600)
 private final class Desk: TargetIdentifying, AppLauncher, @unchecked Sendable {
     private let front = Mutex<Int32>(textEditPID)
     private let lookups = Mutex<[String]>([])
+    private let checks = Mutex<[String]>([])
+    private let reused = Mutex<[String]>([])
     let slack = LaunchableApp(name: "Slack", bundleID: "com.tinyspeck.slackmacgap", path: "/Applications/Slack.app", isRunning: true)
     let keychain = LaunchableApp(name: "Keychain Access", bundleID: "com.apple.keychainaccess",
                                  path: "/System/Applications/Utilities/Keychain Access.app")
@@ -30,6 +32,9 @@ private final class Desk: TargetIdentifying, AppLauncher, @unchecked Sendable {
     var frontPID: Int32 { front.withLock { $0 } }
     /// The names `open-app` looked up (not the quick request's own check).
     var openAppLookups: [String] { lookups.withLock { $0 } }
+    /// The names a quick request's check looked up, and those an `open-app` took from it.
+    var quickChecks: [String] { checks.withLock { $0 } }
+    var reusedLookups: [String] { reused.withLock { $0 } }
 
     private func pid(_ app: LaunchableApp) -> Int32 {
         switch app.bundleID {
@@ -58,10 +63,20 @@ private final class Desk: TargetIdentifying, AppLauncher, @unchecked Sendable {
 
     func apps(named name: String) async -> [LaunchableApp] {
         lookups.withLock { $0.append(name) }
-        return await candidates(named: name)
+        return find(name)
     }
 
     func candidates(named name: String) async -> [LaunchableApp] {
+        checks.withLock { $0.append(name) }
+        return find(name)
+    }
+
+    func reuse(_ found: [LaunchableApp], named name: String) async -> [LaunchableApp] {
+        reused.withLock { $0.append(name) }
+        return found
+    }
+
+    private func find(_ name: String) -> [LaunchableApp] {
         [slack, keychain, laggy, own].filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }
     }
 
@@ -130,7 +145,9 @@ struct QuickRequestLoopTests {
         #expect(outcome == .done(summary: "Opened Slack.", verified: true), "the loop saw the app in front")
         #expect(await rig.actor.sent.isEmpty, "no model call")
         #expect(desk.frontPID == slackPID)
-        #expect(desk.openAppLookups == ["Slack"], "open-app looked the app up as for a model's command")
+        #expect(desk.quickChecks == ["slack"], "one lookup: the quick request's check")
+        #expect(desk.openAppLookups.isEmpty, "open-app made no second lookup")
+        #expect(desk.reusedLookups == ["Slack"], "it took the check's apps, by the name it carries")
         let audit = await rig.audit.records.map(\.command)
         #expect(audit == ["open-app \"Slack\""], "audited like any command")
         #expect(await eventually { seen.all.contains("quick:1") })

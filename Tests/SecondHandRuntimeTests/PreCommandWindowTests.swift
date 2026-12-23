@@ -1812,6 +1812,30 @@ func openAppFallsBackToAccessibilityWhenTheWorkspaceDoesNotActivate() async thro
     #expect(workspace.activated == ["com.apple.calculator"])
 }
 
+/// A quick request's `open-app` takes the apps its check found (`AppLauncher.reuse`): the
+/// session's launcher reports it as the step it reports for a lookup, and the check itself as
+/// none.
+@Test func theObservingLauncherReportsAReusedLookupAsTheStep() async {
+    var running = calculatorApp
+    running.isRunning = true
+    let workspace = FakeWorkspace(clock: VirtualClock(), installed: [running])
+    let steps = StepLines()
+    let observed = ObservingLauncher(inner: workspace, emit: { e in if case .command(let c) = e { steps.add(c.sourceLine) } })
+    let checked = await observed.candidates(named: "calculator")
+    #expect(checked == [running])
+    #expect(steps.all.isEmpty, "the check runs nothing: no step line")
+    let reused = await observed.reuse(checked, named: "Calculator")
+    #expect(reused == [running])
+    #expect(steps.all == ["open-app \"Calculator\""], "the same line a lookup gives")
+}
+
+/// The step lines a launcher reported.
+private final class StepLines: Sendable {
+    private let items = Mutex<[String]>([])
+    func add(_ s: String) { items.withLock { $0.append(s) } }
+    var all: [String] { items.withLock { $0 } }
+}
+
 /// L1: neither the workspace nor Accessibility brings it forward: one fallback, then the limit.
 @Test(.timeLimit(.minutes(1)))
 func openAppThatNeverComesForwardFailsAtTheLimit() async throws {

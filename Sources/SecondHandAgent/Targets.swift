@@ -450,9 +450,14 @@ public protocol AppLauncher: Sendable {
     /// request names exactly one app (`QuickRequests`). A wrapper that reports `apps(named:)`
     /// as a step does not report this one.
     func candidates(named name: String) async -> [LaunchableApp]
+    /// `open-app` with what `candidates(named:)` found for `name` moments before, in the same
+    /// quick request: the loop does not look the app up twice. It returns the apps to use; a
+    /// wrapper that reports `apps(named:)` as a step reports this one the same way.
+    func reuse(_ found: [LaunchableApp], named name: String) async -> [LaunchableApp]
 }
 
 extension AppLauncher {
     public func activate(_ app: LaunchableApp) async -> Bool { false }
     public func candidates(named name: String) async -> [LaunchableApp] { await apps(named: name) }
+    public func reuse(_ found: [LaunchableApp], named name: String) async -> [LaunchableApp] { found }
 }

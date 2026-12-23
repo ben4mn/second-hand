@@ -81,12 +81,13 @@ public struct RequestApprovalLanguage: Hashable, Sendable {
     /// English.
     public static let english: RequestApprovalLanguage = {
         var verbs: [String: Set<RiskCategory>] = [:]
-        for w in ["send", "resend", "reply", "respond", "forward"] { verbs[w] = [.send] }
+        for w in ["send", "resend", "reply", "respond"] { verbs[w] = [.send] }
         for w in ["post", "submit"] { verbs[w] = [.send, .publish] }
         verbs["publish"] = [.publish]
         for w in ["delete", "remove", "trash", "erase", "discard"] { verbs[w] = [.delete] }
         var clauseVerbs: [String: Set<RiskCategory>] = [:]
-        for w in ["message", "text", "email", "mail", "dm", "ping", "tell", "ask", "notify"] { clauseVerbs[w] = [.send] }
+        // "forward" too: "forward this to Sam" asks for a send, "move forward" and "fast forward" do not.
+        for w in ["message", "text", "email", "mail", "dm", "ping", "tell", "ask", "notify", "forward"] { clauseVerbs[w] = [.send] }
         return RequestApprovalLanguage(
             verbs: verbs, clauseVerbs: clauseVerbs,
             framedVerbs: [FramedVerb(first: "let", last: "know", maxInside: 3, kinds: [.send])],

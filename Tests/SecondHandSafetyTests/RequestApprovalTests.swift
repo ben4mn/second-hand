@@ -84,6 +84,8 @@ private func kinds(_ text: String) -> Set<RiskCategory> { matcher.kinds(in: Requ
         ("let Sam know I'm late", [.send]),
         ("let the whole team know we shipped", [.send]),
         ("forward the invoice email to Pat", [.send]),
+        ("forward this to Sam", [.send]),
+        ("open Mail and forward this to Sam", [.send]),
         ("please notify the team that the build is green", [.send]),
         ("ask Clay if he is free at 3", [.send]),
         ("publish the draft", [.publish]),
@@ -120,6 +122,10 @@ private func kinds(_ text: String) -> Set<RiskCategory> { matcher.kinds(in: Requ
         ("wait, dont post it", []),
         ("empty the trash", []),
         ("open the sender's profile", []),
+        // "forward" counts only at the start of the request or of a clause.
+        ("move forward one slide", []),
+        ("go forward a page", []),
+        ("fast forward the video", []),
     ]
     for (text, expected) in table {
         #expect(kinds(text) == expected, "\(text)")
@@ -208,7 +214,8 @@ private func kinds(_ text: String) -> Set<RiskCategory> { matcher.kinds(in: Requ
     // "Send money" holds a send word and a transfer phrase: the transfer decides.
     let sendMoney = ActionContext(frontmostBundleID: "com.apple.Safari", targetAXTitle: "Send money", targetAXRole: "AXButton")
     let money = policy.review(click, context: sendMoney, focus: nil, request: RequestWords("send Sam the money"))
-    #expect(money != .allowedByRequest && money != .allow, "\(money)")
+    #expect(money != .allowedByRequest, "\(money)")
+    #expect(money != .allow, "\(money)")
     // Text that looks like a credential, typed with a line break in a chat composer.
     let ctx = ActionContext(frontmostBundleID: slack, targetAXRole: "AXTextArea")
     let secret = cmd(.type("Xy7#kLm9q!\n"))

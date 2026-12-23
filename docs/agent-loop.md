@@ -900,6 +900,11 @@ step starts.
   record is ever request words for the safety policy: only the request that runs can approve
   what it asked for. A quick request needs no new picture before it runs (the next model turn
   still waits for one).
+- **Spoken.** A spoken quick request ends after a shorter pause (350 ms instead of the user's
+  "End-of-speech pause") when its words are finished and nothing about it is in doubt: no
+  `type` part, no click by label, every app exactly one installed app with no longer name that
+  begins with it (`QuickSpeechShape`, docs/ears.md). While the user still speaks, its first app
+  may open early ("Starting while the user talks").
 - **Traces.** `AgentUpdate.quickRequest(turn:)` (`SessionEvent.quickRequest`) comes in place of
   `turnStarted` for the step, which counts as a turn of the request; the CLI prints `turn 1
   (quick request, no model call)` and the commands and receipts as usual. The step has its own
@@ -926,8 +931,9 @@ limit as before. Two things may start:
   is exactly one app (`QuickRequests.resolvePlan`). After a pause with no joiner it opens only
   when no installed app's name goes on from the spoken one: "open Safari" (pause) does not open
   Safari while "Safari Technology Preview" is installed (`EarlyStart.isNamePrefixOfLonger`, over
-  `AppLauncher.installedAppNames()`); when the launcher does not know the installed names (nil,
-  the default), a pause with no joiner opens nothing. One open per utterance, whatever comes of
+  `AppLauncher.installedAppNames()`, which the app's launcher reads from its installed-app
+  cache, `LiveContext` and `ObservingLauncher`); when a launcher does not know the installed
+  names (nil, the protocol's default), a pause with no joiner opens nothing. One open per utterance, whatever comes of
   it (in front, blocked, timed out, waiting for an OK): a later draft that names another app
   opens nothing. It runs as a model's `open-app` does (`process`, `runOpenApp`): the same lookup,
   safety review, protected-app and own-app blocks and audit line, in a step of its own that
@@ -948,8 +954,11 @@ limit as before. Two things may start:
   (`EarlyStart.openedNote`). If the app is no longer in front, a chain opens it again and the
   model is told nothing. If the recognizer changed its mind and the request no longer begins
   with it, nothing is undone and nothing is said: the model sees the screen.
-- **The first model turn goes out on a pause.** A stable draft that is not a quick request
-  sends the request's first actor turn with the draft as its text: picture, element list,
+- **The first model turn goes out on a pause.** A stable draft that is not a quick request the
+  loop could run now (`quickResolvesNow`: a quick request by its words whose apps are found, a
+  first click that finds exactly one listed element by the quick path's own matching, the list
+  read once, and a first `type` whose focus takes typing; a click or `type` after another part
+  is counted as running) sends the request's first actor turn with the draft as its text: picture, element list,
   focus line and the notes that turn would carry (`.nextRequest`, the early `open-app`'s note,
   the quick requests the actor never saw), after the early `open-app` if one runs: then with a
   picture taken after that open ended and the screen settled (`settleAfterTurn`, not counted in

@@ -115,7 +115,7 @@ the recognizer for its final text now (`LiveTranscription.finalize()`).
 |---|---|
 | Speech starts with the first result that has letters or digits. | |
 | The draft is every final result of the utterance plus the newest volatile one. Punctuation a segment starts with (`..`, `, ..`, for the silence before it) is dropped. | |
-| The end pause depends on the words so far (`shape`, see below): `shortPauseMs` (at most `endSilenceMs`) when they look finished, `endSilenceMs` (the user's setting) when it cannot tell, `endSilenceMs + unfinishedExtraMs` (the extra at most `resultGapMs`) when they clearly go on. | 300 ms, the setting, + 700 ms |
+| The end pause depends on the words so far (`shape`, see below): `shortPauseMs` (at most `endSilenceMs`) when they look finished, `endSilenceMs` (the user's setting) when it cannot tell, `endSilenceMs + unfinishedExtraMs` (the extra at most `resultGapMs`) when they clearly go on. | 350 ms, the setting, + 700 ms |
 | Audio pause: the silence since speech last ended in the raw audio (`VoiceActivityDetector`). When it reaches the end pause less `finalizeLeadMs`, the recognizer is asked for its final text at once (once per pause). The utterance ends when the silence has reached the end pause and the final text covers the speech. | lead 0 ms |
 | Without that final text `finalGraceMs` after the pause, the utterance ends on a volatile result that covers the speech by 0.25 s or more, never on an older one; failing that, the recognizer is asked once more and the rules below decide. | 300 ms |
 | The audio pause counts only for speech the detector heard after the last utterance ended, and not for an utterance whose final text has a word that starts more than 0.2 s after the detected end of speech (the detector missed quiet speech). `audioPause` turns it off. | on |
@@ -134,6 +134,21 @@ the recognizer for its final text now (`LiveTranscription.finalize()`).
 "uh", "like", "that", and `.unknown` otherwise; it never says `.complete`. A grammar that
 knows when a request is finished plugs in here (`Settings.shape`); `Settings` equality
 ignores it.
+
+The app plugs in `QuickSpeechShape` (SecondHandRuntime, so this module never imports the
+agent): every voice source it builds takes its settings from `VoiceSettings.tracker`, which
+carries it. It says `.complete` only for a whole quick request (`QuickRequests.looksComplete`:
+"open Slack", "scroll down", "press command k", "copy that") with no `type` part (people pause
+while they dictate) and no click by label (the label may go on, and nothing here knows the
+screen), and only when every app it opens is exactly one installed app by that name with no
+longer installed name that begins with it ("open Safari" is not finished while "Safari
+Technology Preview" is installed: `EarlyStart.isNamePrefixOfLonger`). Anything else gets the
+default above, so "open Slack and" waits longer and a sentence that is not a quick request
+waits the user's pause. The installed names come from a lock-protected snapshot the audio side
+reads from any thread (`InstalledAppNames.shared`), filled when the command bar opens or
+listening starts and whenever a session's app lookups read the Applications folders afresh;
+while it is empty, a request that opens an app never ends early. The command line tool has no
+utterance tracking (its `transcribe` prints the recognizer's results), so it has no shape.
 
 Neither pause is measured on the wall clock: the recognizer's results come in bursts
 about a second apart, so a wall-clock "no result for 800 ms" rule ended utterances between
@@ -299,9 +314,12 @@ it. The agent loop then may (docs/agent-loop.md, "Starting while the user talks"
   Preview" is installed: `EarlyStart.isNamePrefixOfLonger`, which the speech module may use to
   judge whether such words end a sentence); only `open-app`, through the same safety review and
   protected-app block, never a key, a scroll, a click or typing;
-- on a stable draft that is not a quick request, send the request's first model turn with the
+- on a stable draft that is not a quick request the loop can run now (a quick request whose
+  app is not found, whose click finds no one element by its label, or whose `type` meets a
+  focus that takes no typing counts as not one), send the request's first model turn with the
   draft as its text and hold its reply; when the utterance ends with the same words (ignoring
-  case, spaces and punctuation) the held commands run at once, with no second call. Other
+  case, spaces, and the marks a recognizer adds or moves) the held commands run at once, with
+  no second call. Other
   words, newer words, a stop, closing the bar or the end of the conversation take the call
   back, and it leaves nothing in the model's history. Only for a session that can take a turn
   back, and not in a setup with a planner: there `AgentLoop.prepare(draft:)` starts the planner
@@ -316,7 +334,8 @@ mid-sentence runs nothing more.
 
 Cost: a pause of 0.4 s or more in the middle of a sentence can spend one extra model call (or
 planner call), taken back when the words go on. A two-word "open Slack" never makes a stable
-draft (the tracker needs three words), so it opens when the utterance ends, as a quick request.
+draft (the tracker needs three words); it ends after the short pause for a finished quick
+request (350 ms, `QuickSpeechShape`) and runs as one.
 With the setting off, the words in progress do nothing: no warm session, no capture, no app
 opened, no model or planner call.
 
@@ -332,10 +351,12 @@ records `pushedAudio`. The realtime providers come next (docs/ROADMAP.md).
 ## Privacy
 
 Speech is turned into text on the Mac. Audio never leaves it unless the actor is a
-live session that takes audio (none yet), and it is never written to disk. With "Plan
-while I talk" on, screen frames can reach the planner's provider before you finish
-speaking (a pause starts the plan); turn it off in Settings > General > Voice to send
-nothing until the task is committed. Neither the
+live session that takes audio (none yet), and it is never written to disk. With "Start
+while I'm still talking" on, screen frames can reach the actor's provider (or, with a
+planner, the planner's) before you finish speaking: a pause sends the request's first model
+turn or starts the plan. The setup's screen line says so ("... while a task runs and while
+you talk", `ScreenDestination.sendsWhileTalking`). Turn it off in Settings > General > Voice to
+send nothing until the task is committed. Neither the
 source, the controller nor the session logs audio or recognized text; logs say only
 "Listening" and "Stopped listening". Transcripts reach a model provider only as the
 user's message, as typed text would.

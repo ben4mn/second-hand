@@ -96,7 +96,7 @@ Its speed comes from client plumbing rather than a special model:
 - It ties every command to the captured frame it was written for, and drops a click if the target changed since ([agent loop](docs/agent-loop.md)).
 - It sends small frames.
 - Synthetic input carries a tag, so your real input always wins ([hands](docs/hands.md)).
-- While you are still talking, it opens the app your request starts with, and on a pause it sends the request's first model turn (a setup with a planner starts planning instead) ("Start while I'm still talking", [ears](docs/ears.md)).
+- While you are still talking, it opens the app your request starts with, and on a pause it sends the request's first model turn (a setup with a planner starts planning instead) ("Start while I'm still talking", [ears](docs/ears.md)). A finished quick request such as "open Slack" or "scroll down" ends after a shorter pause.
 - Short requests such as "open Slack", "click send", "type hello" or "copy" run with no model call at all ([agent loop](docs/agent-loop.md), "Quick requests").
 
 Modules and boundaries are in [AGENTS.md](AGENTS.md) and [docs/adr/0001-architecture.md](docs/adr/0001-architecture.md). Tests run against fakes, against a deterministic test app called [Proving Ground](Tools/ProvingGround/README.md), and inside a disposable macOS VM ([scripts/vm/README.md](scripts/vm/README.md)). Common questions: [docs/faq.md](docs/faq.md).

@@ -104,7 +104,8 @@ Its speed comes from client plumbing rather than a special model:
 - It ties every command to the captured frame it was written for, and drops a click if the target changed since ([agent loop](docs/agent-loop.md)).
 - It sends small frames.
 - Synthetic input carries a tag, so your real input always wins ([hands](docs/hands.md)).
-- When you pause while talking, a setup with a planner starts planning before you finish ("Plan while I talk", [ears](docs/ears.md)).
+- While you are still talking, it opens the app your request starts with, and on a pause it sends the request's first model turn (a setup with a planner starts planning instead) ("Start while I'm still talking", [ears](docs/ears.md)). A finished quick request such as "open Slack" or "scroll down" ends after a shorter pause.
+- Short requests such as "open Slack", "click send", "type hello" or "copy" run with no model call at all ([agent loop](docs/agent-loop.md), "Quick requests").
 
 Modules and boundaries are in [AGENTS.md](AGENTS.md) and [docs/adr/0001-architecture.md](docs/adr/0001-architecture.md). Tests run against fakes, against a deterministic test app called [Proving Ground](Tools/ProvingGround/README.md), and inside a disposable macOS VM ([scripts/vm/README.md](scripts/vm/README.md)). Common questions: [docs/faq.md](docs/faq.md).
 
@@ -1246,7 +1247,7 @@ Cost, in actor turns, for a model that looks:
 
 | Flow | Turns |
 |---|---|
-| A quick request ("open Slack", "press command k", "scroll down"; "Quick requests") | 0 |
+| A quick request ("open Slack", "press command k", "scroll down", "click send", "type hello", "copy"; "Quick requests") | 0 |
 | `open-app` and `done` in one reply, when opening the app is the whole request | 1 |
 | `open-app`, a shortcut, the text and Return (Safari: Command-L, an address) | 1 |
 | Open an app with `open-app`, then type where its focus takes typing | 1 |
@@ -1461,10 +1462,12 @@ workspace: `AppOpener`).
 Every model call costs 0.7 to 1.3 s before its first token, so requests that need no model
 are run by the loop itself (`AgentSettings.quickRequests`, on; `secondhand run --no-quick`
 and the settings file's hidden `quickRequests` turn it off). When the whole request, once
-normalized, matches a small strict grammar (`QuickRequests`, version 1), the loop runs it as
+normalized, matches a small strict grammar (`QuickRequests`, version 2), the loop runs it as
 one local step with no model call and finishes the request. Anything else goes to the model
 exactly as before: the check runs before the planner and the first turn, and when it does not
-match nothing has run and nothing is logged.
+match nothing has run and nothing is logged. The grammar reads only the words; a click's label
+is looked up in the element list when the click is next, and an app by its name before the
+step starts.
 
 - **Normalizing.** Lower case, single spaces, no punctuation at either end, and none of the
   polite words at the start ("please", "can you", "could you", "would you", "hey", "ok",
@@ -1486,8 +1489,52 @@ match nothing has run and nothing is logged.
   `command-l`), then exactly one key ("k", "1" or "one", "enter" or "return", "escape", "tab",
   "space", "delete", "forward delete", "up arrow" or "arrow up" and the other arrows, "page up",
   "page down", "home", "end", "f5", "plus", "comma"...), with "the" before it and "key" after
-  it dropped, read by the action language's own key parser (`KeyNames.chord`). "press the blue
-  button" and "press enter twice" go to the model.
+  it dropped, read by the action language's own key parser (`KeyNames.chord`). When the rest is
+  not one chord, "press", "hit" and "tap" click by label (below): "press send" clicks, "press
+  return" and "press 7" stay keys.
+- **Named shortcuts.** These whole parts, exactly, each with an optional "that", "this" or "it"
+  after it ("copy that"): "copy" (`cmd+c`), "paste" (`cmd+v`), "cut" (`cmd+x`), "undo"
+  (`cmd+z`), "redo" (`cmd+shift+z`), "select all" (`cmd+a`), "save" (`cmd+s`), "new tab"
+  (`cmd+t`), "close tab", "close window", "close this window" and "close the window"
+  (`cmd+w`), "new window" (`cmd+n`), "zoom in" (`cmd+plus`), "zoom out" (`cmd+minus`),
+  "minimize" or "minimise" (`cmd+m`), "full screen" (`ctrl+cmd+f`); and a bare key name,
+  without "that": "enter", "return", "escape", "tab", "space", "delete", "backspace", as after
+  "press". They run as `key` commands. "quit", "reload", "refresh", "find", "go back", "cancel"
+  and "stop" are not among them ("cancel" and "stop" end a session), and "delete that" goes to
+  the model.
+- **Click by label.** `(click|tap|select|choose|press|hit) [on] [the] <label> [role word]`,
+  with a role word of `button` or `icon` (buttons), `tab`, `link`, `menu` (menu buttons and
+  pop-up buttons), `checkbox` or `check box`, `item` (menu items and rows), `menu item`, `field`
+  (fields and search fields), `text field` or `search field`; a role word alone is the label
+  ("click the menu"). The label is at most 40 characters and does not end in "the", "a", "an",
+  "my", "your", "this", "that", "and" or "then". When the click is next, the loop reads the
+  element list (as for a turn: `elementList`, the same budget and cap) and looks for the
+  listed elements with that label (`QuickRequests.matches`): the element list's own comparison
+  (`ElementLabel.key`: case, spaces, `…` as `...`), with a shortcut hint in round or square
+  brackets at the end left out ("Bold (⌘B)", "Undo [Ctrl+Z]"; "Inbox (3)" keeps its count), a
+  trailing ellipsis left out ("Save…" is "save"), and for a one-word label a number word as its
+  digit ("seven" is "7", zero to twenty). With a role word only elements of those roles count.
+  No partial or fuzzy match. Exactly one element must match; it is clicked with the command a
+  model would write, `click "Save…"` (`click e2 "Send"` when another listed element has the
+  same label and the role word ruled it out), so the pick, the find at click time, the review
+  and the click are those of a model's click by label.
+- **Type.** `type <text>` (only "type": "write Clay a message" goes to the model): `type "<text>"` where the keyboard focus is, only when the
+  focus is read to take typing (`TargetIdentity.takesText`; checked right before the text is
+  posted, after a click in the chain too; without element identities it never runs). The text
+  is the user's own words after the verb, as said, from the original request (capitals and
+  inner punctuation kept, and polite words at its end too: "type hello for me" types "hello for
+  me"), with a comma at its end dropped, one pair of surrounding quotes stripped, one full stop
+  at its end dropped unless another sentence ends inside it ("Hi there. How are you." keeps
+  it; an ellipsis stays), and, when the request asks ("can you type hello?"), its question mark
+  dropped. Not quick, so the model takes it, unless the text is in quotes: text that ends in a
+  joiner, a preposition ("in", "into", "to", "on", "at", "for", "with", "from", "of", "by",
+  "onto", "about") or "the", "a", "an", "my", "your", "this", "that"; text that ends with a
+  place ("in", "into", "to", "on" or "at", then "the", "my", "this", "that" or "a", then one to
+  four words: "type hello in the message box"); and text whose first word makes it read as an
+  instruction ("the", "a", "an", "my", "your", "his", "her", "our", "their", "its", "this",
+  "that", "these", "those", "some", "any", "it", "them", "him", "me", "us", "something",
+  "anything", "everything", "what", "whatever", "and", "then", "in", "into", "out", "up",
+  "down", "back", "to", "on": "type the date", "type a reply", "type it again").
 - **Scroll.** `scroll (up|down|left|right)` with an optional amount, and `page up` / `page
   down`: `scroll`'s own default of 3 notches with no amount or "more", 1 for "a bit" or "a
   little", 12 for "a page" or "one page" (and `page up` / `page down`), 20 for "a lot". It
@@ -1497,31 +1544,55 @@ match nothing has run and nothing is logged.
   the focus, or with no focused window, there is no sound target: the scroll does not run
   (`not run: Second Hand found no front window to scroll in`) and the model takes the request.
 - **Chains.** Two to four parts joined by "and then", "then" or "and", each normalized, only
-  when every part is itself a quick request ("open Slack and press command k"). "open Slack and
-  message Clay" goes to the model whole.
+  when every part is itself a quick request ("open Slack and press command k", "open Slack and
+  click the message field and type hello and press return"); the kinds mix. "open Slack and
+  message Clay" goes to the model whole. A `type` part takes the rest of the request as its
+  text, except that the words after the last joiner split off when they are a whole quick part
+  on their own, and again for the words before that joiner: "type salt and pepper" types "salt
+  and pepper", "type hello and press return" types "hello" and then presses Return, "type cats
+  and dogs and select all" types "cats and dogs". A joiner inside quotes never splits. Every
+  other part ends at the next joiner, so a label with "and" in it ("Save and Close") sends the
+  request to the model.
 - **Running it.** The parts become the commands a model would write (`open-app "Slack"`, `key
-  cmd+k`, `scroll 12 at 600,400`), bound to the newest frame, and go through `process` as a
-  model's commands do: the same safety review and protected-app blocks, confirmations, focus
-  checks (keys read the focus first, as at the start of a model's turn, marked seen; after
-  `open-app`, rule 3 holds), user input wins, receipts and audit lines. The review gets the
-  request's own words, as for a model's commands (`requestCanApprove`, docs/brain.md "The
-  request can approve"): no word of "press return" asks for a send, so a quick "press return"
-  in a chat composer still asks. A quick request can never do what a model-written command
-  could not. The parts run in order; one that does not work ends the chain.
+  cmd+k`, `scroll 12 at 600,400`, `click "Send"`, `type "hello"`), bound to the newest frame,
+  and go through `process` as a model's commands do: the same safety review and protected-app
+  blocks, confirmations, focus checks (keys and typing read the focus first, as at the start of
+  a model's turn, marked seen; after `open-app`, rule 3 holds), user input wins, receipts and
+  audit lines. The review gets the request's own words, as for a model's commands
+  (`requestCanApprove`, docs/brain.md "The request can approve"): no word of "press return"
+  asks for a send, so a quick "press return" in a chat composer still asks, and "click send"
+  on a Send button is approved by its words as a model's `click "Send"` for that request is. A
+  quick request can never do what a model-written command could not. The parts run in order;
+  one that does not work ends the chain. A click after a part that ran input (an `open-app`, a
+  click, a key, typing) waits for the screen to settle as a model's next turn would
+  (`settleAfterTurn`), then takes a new picture and reads its element list for it.
 - **The result.** The request finishes with a short local summary ("Opened Slack.", "Pressed
-  Command-K.", "Scrolled down a page.", or the parts' summaries in order), as a taken `done`
-  would: `RunOutcome.done`, or `requestFinished` in a session that stays open. `verified` is
-  true when every part was `open-app` (the loop saw each app in front) and nil (not checked)
-  when a part pressed a key or scrolled.
+  Command-K.", "Scrolled down a page.", "Clicked Send." with the element's label as listed,
+  without a shortcut hint or an ellipsis, "Typed 5 characters." with a count and never the
+  text, or the parts' summaries in order), as a taken `done` would: `RunOutcome.done`, or
+  `requestFinished` in a session that stays open. `verified` is true when every part was
+  `open-app` (the loop saw each app in front) and nil (not checked) when a part pressed a key,
+  scrolled, clicked or typed.
 - **Failures.** A safety block (the policy's, the safety model's, Hands' own) ends the request
   as failed with the block's reason (`paused(.error)`, as a failed request ends) and no model
   call. Anything else (the app did not come to the front, a key held back because the focus
-  moved, a stale scroll, a declined confirmation, no window to scroll in) hands the request to
-  the model as a normal turn: the same `User:` text, the step's receipts, and the note
-  "Second Hand ran this request itself first, without asking you: #1 open-app "Slack". The
-  receipts say how far it got. Look at the new picture and finish the request." after the
-  usual settle. A takeover or a stop ends it as it ends a model's turn; talking over it goes
-  to the model with the words, as after a turn.
+  moved, a stale scroll, a declined confirmation, no window to scroll in, no element list or
+  no one element with the label: `not run: Second Hand found no one element labelled "send"`,
+  an element that is gone, disabled or covered at click time, no focus that takes typing: `not
+  run: nothing that takes typing had keyboard focus; ...`) hands the request to the model as a
+  normal turn: the same `User:` text, the step's receipts, and the note "Second Hand ran this
+  request itself first, without asking you: #1 open-app "Slack". The receipts say how far it
+  got. Look at the new picture and finish the request." after the usual settle. A takeover or
+  a stop ends it as it ends a model's turn; talking over it goes to the model with the words,
+  as after a turn.
+- **Known edges.** A quick click reads the element list once more than a model's turn would
+  have (the model's turn after a hand-over reads its own), and a draft that is a quick click
+  gets no early model call (below), so a click whose label finds no one element costs a little
+  more than before. The determiner rule of the request words applies: "click the send button"
+  does not approve a send ("the send" is a noun), "click send" does. "write Clay a message"
+  types "Clay a message"; "type hello please" types "hello please". The instruction openers
+  send some dictation to the model ("type this is a test"), and a trailing place sends "type
+  I'll see you at the station" to it; both are slower, not wrong.
 - **A session that stays open** stays open after a quick request, and the next request, quick
   or not, works. Quick requests are in the roles' record of finished requests like any other
   (`Earlier request (finished): open Slack`), and since the actor never saw them, its next turn
@@ -1530,10 +1601,96 @@ match nothing has run and nothing is logged.
   record is ever request words for the safety policy: only the request that runs can approve
   what it asked for. A quick request needs no new picture before it runs (the next model turn
   still waits for one).
+- **Spoken.** A spoken quick request ends after a shorter pause (350 ms instead of the user's
+  "End-of-speech pause") when its words are finished and nothing about it is in doubt: no
+  `type` part, no click by label, every app exactly one installed app with no longer name that
+  begins with it (`QuickSpeechShape`, docs/ears.md). While the user still speaks, its first app
+  may open early ("Starting while the user talks").
 - **Traces.** `AgentUpdate.quickRequest(turn:)` (`SessionEvent.quickRequest`) comes in place of
   `turnStarted` for the step, which counts as a turn of the request; the CLI prints `turn 1
   (quick request, no model call)` and the commands and receipts as usual. The step has its own
   timing line, with `local` 1 and `requestsSent` 0 (below).
+
+## Starting while the user talks
+
+A model call costs 0.7 to 1.3 s before its first token, and a spoken request used to start only
+once the tracker judged the sentence finished. With "Start while I'm still talking" on (the
+app's `VoiceSettings.planWhileTalking`, `VoiceOptions.planAhead`; on by default) the words of the
+request still being spoken reach the session that will run it (`VoiceAction.earlyWords`,
+`Session.hear(draft:stable:)`, `AgentLoop.hearDraft(_:stable:)`): every `VoiceEvent.draft`, and
+each stable draft. That is before the first request of a warm session (for the first request
+only with "Run when I stop talking" on: a request that waits for Run opens nothing), and while
+a session that stays open waits for the next request; never in another state, and never for a
+live audio session, which hears the speech itself. The speech still going on is never a
+barge-in: the first request's session is not running yet, and a waiting session holds its idle
+limit as before. Two things may start:
+
+- **The app the request begins with opens.** When the words so far begin with a clause that is
+  a complete quick `open-app` request ("open Slack", "switch to Safari", Quick requests above)
+  and either a joiner ("and", "then", "and then") with at least one more word follows it, or the
+  draft is stable (`EarlyStart.openClauseParts`), the loop opens that app at once, when the name
+  is exactly one app (`QuickRequests.resolvePlan`). After a pause with no joiner it opens only
+  when no installed app's name goes on from the spoken one: "open Safari" (pause) does not open
+  Safari while "Safari Technology Preview" is installed (`EarlyStart.isNamePrefixOfLonger`, over
+  `AppLauncher.installedAppNames()`, which the app's launcher reads from its installed-app
+  cache, `LiveContext` and `ObservingLauncher`); when a launcher does not know the installed
+  names (nil, the protocol's default), a pause with no joiner opens nothing. One open per utterance, whatever comes of
+  it (in front, blocked, timed out, waiting for an OK): a later draft that names another app
+  opens nothing. It runs as a model's `open-app` does (`process`, `runOpenApp`): the same lookup,
+  safety review, protected-app and own-app blocks and audit line, in a step of its own that
+  shows no receipt, never asks for an OK (one that would need it does not run early) and leaves
+  no note; Hands stops watching when it ends (`earlyStepReason`). The user's own mouse or
+  keyboard input during it ends it, as for any command (the interrupt monitor runs from the
+  step on, also before the first request). Only `open-app`, only with `quickRequests`: a key, a
+  scroll, a click or typing never runs on a partial sentence. The request waits for that step to
+  end once it has started (the state is `thinking`), so a stop then stops the request and the
+  open; anything that ends the words without a request (the end words, a double Escape, nothing
+  said, `maxSpeechWaitMs`, the idle limit, a stop or Close) ends a running open where it is, and
+  nothing more of that utterance runs. If the request still begins with that clause and the app
+  is still in front, a quick chain runs only its other parts ("open Slack and press command k"
+  presses the key, its focus read as after an `open-app` in the chain, rule 3; "open Slack" alone
+  finishes with the step's summary), and a request for the model has the note "While the user
+  was still speaking, Second Hand ran the start of this request itself, without asking you:
+  Opened Slack. Do not open that app again. Look at the picture and do the rest of the request."
+  (`EarlyStart.openedNote`). If the app is no longer in front, a chain opens it again and the
+  model is told nothing. If the recognizer changed its mind and the request no longer begins
+  with it, nothing is undone and nothing is said: the model sees the screen.
+- **The first model turn goes out on a pause.** A stable draft that is not a quick request the
+  loop could run now (`quickResolvesNow`: a quick request by its words whose apps are found, a
+  first click that finds exactly one listed element by the quick path's own matching, the list
+  read once, and a first `type` whose focus takes typing; a click or `type` after another part
+  is counted as running) sends the request's first actor turn with the draft as its text: picture, element list,
+  focus line and the notes that turn would carry (`.nextRequest`, the early `open-app`'s note,
+  the quick requests the actor never saw), after the early `open-app` if one runs: then with a
+  picture taken after that open ended and the screen settled (`settleAfterTurn`, not counted in
+  the request's `settleMs`); otherwise, while a session waits, a picture taken then
+  (`waitForPicture`). Its reply is read as it streams
+  (`sendTurn`, `SentTurn`) but nothing of it is taken: no command runs, no `say`, question,
+  confirmation or `done` shows, no receipt, audit line, thought or `turnStarted`, no state
+  change. When the request starts (`takeEarlyStart`) and its words equal the draft's
+  (`EarlyStart.normalized`: case and spaces, and only `. , ! ? ; :` and quotation marks outside a
+  word; every other mark counts, so "by 50" is not "by 50%" and "to 5" is not "to -5"), that turn
+  is the request's first: its held commands run at once and it goes on as a
+  normal turn, numbered 1 when the request starts, its settle wait the request's. It is still
+  checked when the turn begins: the same text, receipts and notes as the turn would send, and
+  the same app and window in front (`TargetIdentifying`); otherwise it is taken back and the
+  turn is sent as usual. Other words, newer words (a draft whose words differ), a quick request
+  after all, a stop (`stop()`, `Session.discard()` when the bar closes mid-sentence), the end of
+  the conversation (the end words, nothing said, `maxSpeechWaitMs`, the idle limit, a stop while
+  waiting) take it back (`TurnRetracting.retractTurn`): it leaves nothing in the actor
+  session's history and nothing in the record of requests, and every later request waits until
+  it is taken back (`settleDroppedCalls`). Only when the actor session can take a turn back
+  (`TurnRetracting.canRetract`), and only without a planner: a setup with a planner keeps the
+  planner path ("Voice" below), because its plan belongs in the first turn, and a first turn
+  sent before the plan would either go without it or be paid for twice; with `planFirst` (and
+  planning on) the first turn waits for a plan anyway. The request's limits and timing count
+  from its start, not from the early send; approval by the request's words reads the final
+  utterance, never the draft (`requestWords`). The cost: a pause in the middle of a sentence
+  can spend one extra model call, taken back when the words go on.
+
+`TurnRetracting` (docs/model-setups.md) is the session's half: every HTTP session takes back
+the turn of its newest `send`, open or finished, and restores its history exactly as it was
+before that send; tokens already reported stay counted.
 
 ## Held input
 
@@ -1608,8 +1765,9 @@ or more requests. Off, every behaviour, every prompt byte and every timing line 
   and no talk-over the questions are byte for byte as before.
 - **The timing log** numbers each turn's request (`request`, below). A spoken request's
   first line says how long after its last recognised words it started
-  (`lastSpeechToRequestMs`) and the end pause in force (`speechEndPauseMs`); the utterance
-  carries both (`Utterance.lastWordsAt`, `Utterance.endPauseMs`, docs/ears.md).
+  (`lastSpeechToRequestMs`), the end pause in force (`speechEndPauseMs`), the silence measured
+  and the rule that ended it (`speechSilenceMs`, `speechEndedBy`); the utterance carries them
+  (`Utterance.lastWordsAt`, `.endPauseMs`, `.silenceMs`, `.endedBy`, docs/ears.md).
 
 ## Voice (docs/ears.md)
 
@@ -1628,7 +1786,9 @@ or more requests. Off, every behaviour, every prompt byte and every timing line 
   it is finished when the run starts. It never waits for it: a call still in flight is
   interrupted and dropped. Only with `planFirst` does the run wait for it, and plan
   afresh for a task that does not match. The question is the same one `run` would ask.
-  Nothing is sent to the screen before the run starts.
+  No input is sent before the run starts. In a setup with a planner this is how a pause
+  starts work early; without one, the first actor turn goes out instead ("Starting while the
+  user talks").
 
 Commands run strictly in `seq` order, one at a time. Parsing never waits for
 execution: the parser buffers, the executor drains. Receipts accumulate and go
@@ -1735,9 +1895,13 @@ empty reply, a retryable error) has a line for each try.
 | `elementsSeen`, `elementsDropped` | elements the read found that the list could show, before the cut, and of them those the cut left out (the element cap, rows over the row cap; `ElementSnapshot.seen`, `.dropped`, docs/hands.md "When the list is cut"); counted before the picture filter, so `elementsSeen` minus `elementsDropped` can exceed `elementsCount`; absent when no snapshot came; in the timing log only, not in `--latency-json` |
 | `elementClicks`, `pointClicks` | clicks that ran with an `ok` receipt: on listed elements (found and clicked), and by coordinates or where the pointer is |
 | `labelClicks` | of `elementClicks`, those whose element was picked by its label (`click "4"`, `click e2 "4"`); never the label itself |
-| `local` | 1 on the line of a quick request's local step: the loop ran the request itself, `requestsSent` is 0, and there is no picture sent and no element list; absent on a model's turn |
+| `local` | 1 on the line of a quick request's local step: the loop ran the request itself, `requestsSent` is 0, and there is no picture sent and no element list sent (a quick click reads one, and its numbers are not on the line); absent on a model's turn |
 | `lastSpeechToRequestMs` | on the first line of a spoken request: from the arrival of its last recognised words to the start of the request (a next request: when the loop takes it; the first: when the session was asked to run it, through `VoiceHooks.commitSpoken` and `Session.run(task:spoken:)`, before its components are built); absent for a typed request |
-| `speechEndPauseMs` | with it: the pause that ended the utterance, as the tracker had it then (`UtteranceTracker.Settings.endSilenceMs`) |
+| `speechEndPauseMs` | with it: the pause that ended the utterance, as the tracker had it then (`Utterance.endPauseMs`: the user's "End-of-speech pause" adjusted for the words, `UtteranceTracker.Settings.endPause(for:)`: 350 ms for words that look finished, the setting when it cannot tell, the setting plus 700 ms for words that clearly go on) |
+| `speechSilenceMs`, `speechEndedBy` | with it: the silence measured when the utterance ended (`Utterance.silenceMs`: in the raw audio for the audio pause, on the recognizer's clock otherwise), and the rule that ended it (`Utterance.endedBy`, `UtteranceEndRule.rawValue`: 1 the pause in the audio, 2 the recognizer's pause, 3 the backstop, 4 listening stopped); absent when the source does not say |
+| `earlyRequest`, `earlyRequestMs` | on the first line of a request: 1, and how many ms before the request started (the end of the utterance) its first model turn went out, when that turn was sent while the user was still speaking and used ("Starting while the user talks"); absent otherwise |
+| `earlyCallsCancelled` | on the first line of a request: the model calls started early for it and taken back (newer words, other final words, another app in front); absent when none was |
+| `appOpenedEarly` | 1 on the first line of a request whose first app was opened while the user was still speaking, and that still begins with it; absent otherwise |
 
 Numbers, booleans and those words only: never the task, a command, a receipt, an element's
 label, an app's name or any text from a model.
@@ -1787,8 +1951,9 @@ radius 48 pt, JPEG quality 0.7, longest wait for a barged-in utterance to end
 has seen a picture after the last input that ran: one in the same reply as input waits for the
 next turn's picture (`doneUnseen` false; `--done-unseen` takes it at once after keys and clicks
 on listed elements; a `done` after `open-app` alone that came to the front is taken at once).
-A request that is only opening an app, pressing a key or scrolling runs with no model call
-(`quickRequests` true; `--no-quick` off; "Quick requests"). The request's own words may approve
+A request that is only opening an app, pressing a key or a named shortcut, scrolling, clicking
+an element by its label or typing runs with no model call (`quickRequests` true; `--no-quick`
+off; "Quick requests"). The request's own words may approve
 a send, a delete or a publish it asked for (`requestCanApprove` true; `--ask-always` off).
 Every actor turn carries the element list (`elementList` true; `--no-elements` off), read
 within `elementListBudgetMs` (80 ms) and `elementListMaxElements` (150), and waited for at
@@ -1848,6 +2013,21 @@ Code: `SecondHandProtocol` (`ModelRole`, `ModelChoice`, `ModelSetup`,
 `ModelSetup` maps roles to `ModelChoice{provider, modelID}`. An unset role falls
 back to the actor (`setup.choice(for:)`). `SessionConfig.role` tells a session
 which job it does. Where each role runs and what it costs: docs/agent-loop.md.
+
+A model session may also take back its newest turn (`TurnRetracting`, additive to
+`ModelSession`): `retractTurn()` ends that turn if it is still open, as `interrupt()` does,
+cancels every copy of its request (hedged copies included, so no late reply arrives), and
+restores the session's history exactly as it was before that turn's `send`, so the next
+request repeats it byte for byte. Open or finished, only the newest `send`'s turn: with
+nothing sent since the last retraction it does nothing, so a second call is safe. Tokens the
+provider already reported stay counted. The three HTTP sessions conform (Anthropic, OpenAI
+Responses, and the OpenAI-compatible one that Gemini and local servers use); a session that
+does not, or a wrapper around one (`canRetract` false), gets no model call before the user
+has finished speaking (docs/agent-loop.md, "Starting while the user talks"). The screen line
+("Screen is sent to ... while a task runs and while you talk", `ScreenDestination`) says "and
+while you talk" exactly when "Start while I'm still talking" is on and either a planner is set,
+or the actor's session can take a turn back and a request can start while spoken ("Run when I
+stop talking" for the first, "Keep the session open after a task" for the next).
 
 ## Catalog
 
@@ -2696,12 +2876,27 @@ ignoring case, diacritics and width; each part of the request is read on its own
   inside, does not count: "ask me before you send it", "let me know when it is done",
   "message from Clay".
 
+- A click on a control the words name by its title is approved too
+  (`RequestApprovalMatcher.approvesClick`, `RequestApprovalLanguage.namesControl`): a click verb
+  (click, tap, press, hit, select, choose), optionally "on", optionally "the", then the
+  control's exact title (ignoring case), then the end of the clause, "and", "then" or one role
+  word (button, link, tab, icon, menu, item, option, checkbox, field), with no negation among
+  the three words before the verb. "click the Send button" and "press the Delete button"
+  approve a click on Send and on Delete; "don't click the send button", "click the blue
+  button" (on Send) and "click the sender button" do not. Only for a click, and only for the
+  kinds a request can approve: every risky word of the title must be of those kinds, so "click
+  the Send money button" still asks (a transfer).
+
 The words are all of the request, an app's name too: "open Send Files and press return"
 holds "send", so it approves the Return.
 
 A quick request (the loop runs it with no model call; docs/agent-loop.md, "Quick requests")
 is reviewed with its own words like any request: a quick "press return" in a chat composer
-asks. Only the request that runs counts: the record of finished requests that the roles and
+asks. A quick click is the model's `click "Label"` and a quick `type` is the model's `type`, so
+"click send" on a Send button is approved by "send" as it would be for the model's click, and
+"click the send button" by the named-control rule above; with `requestCanApprove` off both
+ask. "type hello and press return" in a composer asks before the Return, as any Return
+there does. Only the request that runs counts: the record of finished requests that the roles and
 the actor are given (`Earlier request (finished): ...`, a quick request's finished note) is
 never read as request words.
 
@@ -3431,17 +3626,20 @@ Voice input: the microphone, on-device speech to text, and utterance tracking.
 (`Sources/SecondHandProtocol/Voice.swift`, next to `AudioChunk`, because a source also
 hands raw microphone audio to live model sessions). The runtime routes what the user
 says (`Sources/SecondHandRuntime/Voice.swift`) and the agent loop handles barge-in and
-speculative planning (docs/agent-loop.md).
+starting while the user talks (docs/agent-loop.md).
 
 On-device speech needs macOS 26. On macOS 15 the source reports "Needs macOS 26", the
 app disables its voice controls with that reason, and the microphone never turns on.
 
 ```
-microphone (AVAudioEngine input tap, 1024-frame buffers, hardware format)
+microphone (AVAudioEngine input tap, 1024-frame buffers, hardware format) ─► AudioInputPath
   ├─ AudioLevel (RMS, -55...-10 dBFS) ─────────────────────────► .level, 15 a second
   ├─ AVAudioConverter ─► SpeechAnalyzer.bestAvailableAudioFormat (16 kHz Int16 mono here)
-  │     └─ SpeechAnalyzer + SpeechTranscriber ─► volatile and final results
-  │           └─ UtteranceTracker ─► .speechStarted, .draft, .stableDraft, .utteranceEnded
+  │     └─ SpeechAnalyzer + SpeechTranscriber ─► volatile and final results ─┐
+  ├─ VoiceActivityDetector ─► VoiceActivity (speech ended at, audio heard through) ─┤
+  │                                                                                 ▼
+  │     UtteranceTracker ─► .speechStarted, .draft, .stableDraft, .utteranceEnded
+  │                     └─► finalize request ─► SpeechAnalyzer.finalize(through: nil)
   └─ rawAudio on: AVAudioConverter ─► 16 kHz Float32 mono ─► PCM Int16 ─► .audio(AudioChunk)
 ```
 
@@ -3460,7 +3658,7 @@ One single-consumer `events` stream of `VoiceEvent`:
 | `speechStarted` | The first words of an utterance were recognized. |
 | `draft(VoiceDraft)` | The utterance so far: `finalized` text plus the `volatile` tail. |
 | `stableDraft(String)` | The words have not changed for a while: a good moment to plan ahead. |
-| `utteranceEnded(Utterance)` | The user paused: `text` (empty for noise) and `isStopCommand`; for the timing log, `lastWordsAt` (when its last new words were recognised) and `endPauseMs` (the end pause in force), nil when a source does not say. Two utterances are equal when `text` and `isStopCommand` are. |
+| `utteranceEnded(Utterance)` | The user paused: `text` (empty for noise) and `isStopCommand`; for the timing log, `lastWordsAt` (when its last new words were recognised), `endPauseMs` (the end pause in force), `silenceMs` (the silence measured) and `endedBy` (`UtteranceEndRule`, a number), nil when a source does not say. Two utterances are equal when `text` and `isStopCommand` are. |
 | `audio(AudioChunk)` | Raw 16-bit mono PCM, only while `rawAudio` is on. |
 | `error(String)` | Safe to show; never contains audio or recognized text. |
 
@@ -3479,8 +3677,12 @@ One single-consumer `events` stream of `VoiceEvent`:
   `SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith:)` and fed as
   `AnalyzerInput`; a format the analyzer does not expect gives no error and no text.
   `stopListening` calls `finalizeAndFinishThroughEndOfInput()` (at most 2 s) so the last
-  volatile words are finalized. File: `analyzeSequence(from:)` then
-  `finalizeAndFinish(through:)`.
+  volatile words are finalized. While listening, `LiveTranscription.finalize()` calls
+  `finalize(through: nil)` when the tracker asks (the end pause is over). File:
+  `analyzeSequence(from:)` then `finalizeAndFinish(through:)`.
+- Final results carry a time range per word (`audioTimeRange` on each run); the tracker
+  reads the start of the last word (`TranscriptResult.lastWordStart`). Volatile results give
+  every run the whole range, and the last word's range runs on to the end of the result.
 - Only macOS 26.0 symbols are used (checked against the 26.5 SDK interface, which
   annotates nothing newer). `AnalyzerInputConverter` and `CaptureInputSequenceProvider`
   are macOS 27 and are not used.
@@ -3497,6 +3699,25 @@ Measured on macOS 26.7 (Apple silicon), speech made with `say` and fed at real s
 - When the user stops, the next burst repeats the words over a longer range
   (`0.00-6.69` after `0.00-5.89`), then the final result follows within about 50 ms,
   with per-word time ranges and corrections ("endty Hello" became "end type hello.").
+- The recognizer sends nothing while the words do not change. After the last new words,
+  a further result comes only if the next burst changes something (often just a full
+  stop); otherwise nothing comes and only the backstop ends the utterance (3.3 s and 3.8 s
+  after the speech in the measurements below).
+- `finalize(through: nil)` gives the final text 30 to 120 ms after the call (median about
+  60 ms on the ten test sentences). It splits the recognizer's segment: words said after
+  the split are recognized without the words before them, and worse. Measured on "Open
+  the notes app [700 ms] and type hello world" finalized in the pause: "And Taipello
+  World", and in two of six runs a final of "...." in place of the words; "Open Safari
+  and [1 s] ..." finalized after "and" gave "Open Safari in." The next segment also tends
+  to start with punctuation for the silence before it (`..`, `, ..`).
+- Other options, on the ten test sentences (`say`, fed at real speed): smaller buffers
+  (256 frames) and the `progressiveTranscription` preset change nothing (bursts 920 to
+  1030 ms apart); without `.fastResults` there are no volatile results until the end.
+  `DictationTranscriber` with `progressiveShortDictation` sends results 240 to 480 ms
+  apart (median), the full text 70 to 350 ms after the speech, with the same words on all
+  ten but no punctuation and other formatting ("58×37", "Press command, K"); its own
+  final comes about 2 s after the speech. Not used yet: it is a different model with its
+  own asset, and the change needs its own live check.
 - After a final result, the next volatile range starts where that final ended (1.32 s),
   before the new speech (about 2.9 s).
 - The default system voice transcribes well; the compact `Samantha` voice did not
@@ -3506,29 +3727,129 @@ Measured on macOS 26.7 (Apple silicon), speech made with `say` and fed at real s
 
 Pure and clock-driven: the caller passes the time in and calls `advance(to:)` at
 `nextDeadline`, so the rules are unit-tested on explicit instants (including replays of
-the measured bursts above).
+the measured bursts above). Two inputs: recognizer results (`receive(_: TranscriptResult, at:)`)
+and the voice-activity detector's view of the raw audio (`receive(_: VoiceActivity, at:)`).
+One output besides events: `takeFinalizeRequest()`, true once when the source should ask
+the recognizer for its final text now (`LiveTranscription.finalize()`).
 
 | Rule | Default |
 |---|---|
 | Speech starts with the first result that has letters or digits. | |
-| The draft is every final result of the utterance plus the newest volatile one. | |
-| Stable draft: the recognizer has processed `stableMs` of audio past the last change of words (case and punctuation ignored), with at least `minStableWords`; confirmed `stableGraceMs` later (new words in that time cancel it); once per set of words, so a pause that goes on does not send it again. | 400 ms, 3 words, 100 ms |
-| End: the recognizer has processed `endSilenceMs` of audio past the last change of words, and the final text is in. | 800 ms |
-| After that pause, wait up to `finalGraceMs` for the final result; new words in that time keep the utterance going. | 300 ms |
+| The draft is every final result of the utterance plus the newest volatile one. Punctuation a segment starts with (`..`, `, ..`, for the silence before it) is dropped. | |
+| The end pause depends on the words so far (`shape`, see below): `shortPauseMs` (at most `endSilenceMs`) when they look finished, `endSilenceMs` (the user's setting) when it cannot tell, `endSilenceMs + unfinishedExtraMs` (the extra at most `resultGapMs`) when they clearly go on. | 350 ms, the setting, + 700 ms |
+| Audio pause: the silence since speech last ended in the raw audio (`VoiceActivityDetector`). When it reaches the end pause less `finalizeLeadMs`, the recognizer is asked for its final text at once (once per pause). The utterance ends when the silence has reached the end pause and the final text covers the speech. | lead 0 ms |
+| Without that final text `finalGraceMs` after the pause, the utterance ends on a volatile result that covers the speech by 0.25 s or more, never on an older one; failing that, the recognizer is asked once more and the rules below decide. | 300 ms |
+| The audio pause counts only for speech the detector heard after the last utterance ended, and not for an utterance whose final text has a word that starts more than 0.2 s after the detected end of speech (the detector missed quiet speech). `audioPause` turns it off. | on |
+| Recognizer pause: the recognizer has processed the end pause of audio past the last change of words, and the final text is in (or `finalGraceMs` has passed). It does not end an utterance while the audio shows a pause that is still shorter than the end pause, and speech in the audio cancels it. | |
 | A final result that only corrects words already heard (no new audio) is not new speech. | |
+| Stable draft, once per set of words, with at least `minStableWords`: the audio has been silent for `stableMs` and the text covers the speech (a final, or a volatile result past it); or, on the recognizer's clock, `stableMs` of audio past the last change of words, confirmed `stableGraceMs` later (new words in that time cancel it). An end due at the same time sends only the end. | 400 ms, 3 words, 100 ms |
 | Backstop: no result at all for `endSilenceMs + resultGapMs` of wall time. | 2.3 s |
 | Results inside the audio of the last ended utterance are late corrections and are ignored; a result that repeats it from its start loses those words. | |
 | An utterance of only "stop" or "cancel" (up to three times, any case and punctuation) is a stop command. | |
-| The utterance carries when the result that last changed its words arrived (`lastWordsAt`) and `endSilenceMs` (`endPauseMs`). A spoken request writes them to the timing log as `lastSpeechToRequestMs` and `speechEndPauseMs` (docs/agent-loop.md): a next request in a session that stays open through `userFinishedSpeaking`, the first one through `VoiceHooks.commitSpoken` (the app passes the utterance to `Session.run(task:spoken:)`). Numbers only, never the words. | |
+| The utterance carries when the result that last changed its words arrived (`lastWordsAt`), the end pause in force (`endPauseMs`, shape included), the silence measured when it ended (`silenceMs`, in the audio for the audio pause) and the rule that ended it (`endedBy`: 1 audio pause, 2 recognizer pause, 3 backstop, 4 stopped). A spoken request writes them to the timing log as `lastSpeechToRequestMs`, `speechEndPauseMs`, `speechSilenceMs` and `speechEndedBy` (docs/agent-loop.md): a next request in a session that stays open through `userFinishedSpeaking`, the first one through `VoiceHooks.commitSpoken` (the app passes the utterance to `Session.run(task:spoken:)`). Numbers only, never the words. | |
 
-Both pauses are measured on the recognizer's audio clock because of the bursts: a
-wall-clock "no result for 800 ms" rule ended utterances between two bursts, in the
-middle of a sentence (seen in the live test), and a wall-clock stable rule fired on
-almost every burst, each time a new planner call with a screenshot. Now a 10-second
-request spoken without a pause makes no stable draft, and a stable draft comes only
-from a real pause of 0.4 s or more. An utterance ends about one burst (roughly a second)
-after the last word; when the pause and the final text arrive together it ends without
-a stable draft. The user setting "End-of-speech pause" is `endSilenceMs`.
+`shape` is a hook, `@Sendable (String) -> SpeechShape` (`.complete`, `.unfinished`,
+`.unknown`), called with the draft's text and never logged. The default,
+`SpeechShape.trailingConnective`, says `.unfinished` when the last word is one of "and",
+"then", "to", "the", "a", "an", "in", "on", "for", "with", "of", "so", "but", "or", "um",
+"uh", "like", "that", and `.unknown` otherwise; it never says `.complete`. A grammar that
+knows when a request is finished plugs in here (`Settings.shape`); `Settings` equality
+ignores it.
+
+The app plugs in `QuickSpeechShape` (SecondHandRuntime, so this module never imports the
+agent): every voice source it builds takes its settings from `VoiceSettings.tracker`, which
+carries it. It says `.complete` only for a whole quick request (`QuickRequests.looksComplete`:
+"open Slack", "scroll down", "press command k", "copy that") with no `type` part (people pause
+while they dictate) and no click by label (the label may go on, and nothing here knows the
+screen), and only when every app it opens is exactly one installed app by that name with no
+longer installed name that begins with it ("open Safari" is not finished while "Safari
+Technology Preview" is installed: `EarlyStart.isNamePrefixOfLonger`). Anything else gets the
+default above, so "open Slack and" waits longer and a sentence that is not a quick request
+waits the user's pause. The installed names come from a lock-protected snapshot the audio side
+reads from any thread (`InstalledAppNames.shared`), filled when the command bar opens or
+listening starts and whenever a session's app lookups read the Applications folders afresh;
+while it is empty, a request that opens an app never ends early. The command line tool has no
+utterance tracking (its `transcribe` prints the recognizer's results), so it has no shape.
+
+Neither pause is measured on the wall clock: the recognizer's results come in bursts
+about a second apart, so a wall-clock "no result for 800 ms" rule ended utterances between
+two bursts, in the middle of a sentence, and a wall-clock stable rule fired on almost every
+burst (each time a planner call with a screenshot). A 10-second request spoken without a
+pause makes no stable draft. The user setting "End-of-speech pause" is `endSilenceMs`.
+
+## Voice activity (`VoiceActivityDetector`)
+
+A small detector on the raw samples of each microphone buffer (channel 0, hardware rate),
+in `AudioInputPath` next to the level meter, after the buffer is fed to the analyzer (so a
+finalize it leads to covers that buffer). Pure: samples in, `VoiceActivity` out
+(`through`, the audio processed; `speechEnd`, where the newest speech ended). The clock is
+samples counted, the same audio clock the recognizer's ranges use.
+
+| Rule | Default |
+|---|---|
+| Frames of `frameMs`; a frame is loud when its level is `thresholdDB` above the noise floor and above `minimumDB`. | 10 ms, 10 dB, -62 dBFS |
+| The floor falls to quieter frames at once (half the gap a frame) and rises slowly through frames that are not loud (2 % of the gap a frame). | |
+| Loud audio that stays within `steadyRangeDB` for `steadyMs` is noise (a fan, a hum): it becomes the floor, and the speech end goes back to where it was before it began. Speech always rises and falls between syllables. | 6 dB, 1 s |
+| After `onsetGapMs` of silence, speech starts again only with `onsetMs` of loud frames in a row, so a click does not restart the silence. Inside speech every loud frame counts. | 150 ms, 30 ms |
+| Updates: the first of each stretch of speech, then one per buffer of silence for up to 10 s. | |
+
+Tested on synthetic buffers: silence, tone bursts standing in for syllables, steady noise
+under them (-42 dBFS), a fan that starts after the speech, a 60 Hz hum, a 5 ms click,
+quiet speech (-45 dBFS over a -65 dBFS floor), and any buffer size. Not tested on a real
+microphone: its floor, its tap's real buffer size (the end is as late as one buffer) and
+non-steady noise (music, other voices, which count as speech, so the recognizer's own
+pause ends the utterance as before).
+
+## The end of speech, measured
+
+`SH_EARS_TIMING=1 swift test --filter EarsTimingTests` plays ten sentences made with `say`
+through the microphone's own path (`AudioInputPath`, 21 ms buffers), the on-device
+transcriber and `LiveVoiceSource` on its real timers, at real speed, then 4.5 s of silence,
+with no microphone and no sound. It prints one table per variant and end pause
+(`SH_EARS_VARIANTS`, `SH_EARS_PAUSES`; `SH_EARS_TRACE=1` prints every result and event).
+Times are ms after the true end of speech, measured from the samples (the last 10 ms frame
+above -50 dBFS); a negative end means the utterance ended inside the sentence. s08 has a 700 ms pause in the middle, s09 stops on "and" for 1 s, s10 is
+20 words with a 340 ms pause at its comma.
+
+| Sentence | Before, 800: full text / stable / end | Before, 500: end | After, 800: full text / stable / end | After, 500: end |
+|---|---|---|---|---|
+| s01 Open Slack. | +318 / - / +1311 | +1293 | +335 / - / +866 | +582 |
+| s02 Open Slack and search for Clay. | +102 / - / +1094 | +1091 | +101 / - / +903 | +577 |
+| s03 Scroll down. | +251 / - / +1241 | +1237 | +255 / - / +837 | +539 |
+| s04 Press command K. | +163 / - / +1143 | +1146 | +156 / - / +862 | +555 |
+| s05 Send Clay a message saying I am running late. | +708 / - / +1713 | +1713 | +713 / +713 / +881 | +577 |
+| s06 Now make it bold. | +122 / - / +1100 | +1107 | +115 / - / +889 | +558 |
+| s07 Work out fifty eight times thirty seven. | +920 / - / +3314 (backstop) | +2943 | +839 / - / +870 | +553 |
+| s08 ... notes app [700 ms] and type hello world. | +260 / - / +1261 | +1261 | +258 / +395 / +875 | split: -1275 |
+| s09 Open Safari and [1 s] go to the weather page. | split: -292 | split: -310 | +642 / +642 / +860 | +667 |
+| s10 (20 words) | +349 / - / +3763 (backstop) | +3435 | +345 / +413 / +904 | +587 |
+| Median end (worst) | +1261 (+3763) | +1261 (+3435) | +875 (+904) | +577 (+667) |
+
+Before: the rules of the previous release (variant `old`, the same numbers as the code
+before the change). After: the defaults. Full text is the first result whose words are
+the utterance's words; stable is the last stable draft before the end. Recognizer results
+came about 950 ms apart during speech (890 to 1060) in both. Before, a stable draft never
+fired on these sentences; after, it fires at +400 to +710 at 800 and rarely at 500, where
+the end comes first.
+
+- s08 at 800 is one utterance; at 500 the 700 ms pause ends it (the words give no reason
+  to wait), and the rest comes out as "And Taipello World." (the finalize split, above).
+- s09 is one utterance at both settings ("Open Safari in. Go to the weather page."):
+  the trailing connective gives 1500 / 1200 ms. Before, it was two utterances at both.
+- What gave the gain, measured the same way: the audio pause alone (variant `audio`, no
+  finalize) only ends when a burst covers the speech (median +1110 at 800, +936 at 500);
+  asking for the final text at the pause is what removes the wait for the next burst. An
+  early finalize after 200 ms of silence (`early200`) ends about 70 ms sooner but splits
+  the segment at every short pause: s08 lost its second half and s10 became "Open the
+  calendar. Find my meeting..."; dropped.
+- With a grammar that says when a request is complete (variant `grammar`, which knows each
+  full sentence), the five short commands end +402 to +435 ms after the speech at either
+  setting; longer ones only once the recognizer's text is complete (s05 +736 at 800), since
+  the grammar sees the words so far, which lag up to a burst. A grammar that calls any
+  finished-looking words complete (`naive`) ends everything at about +420 but cuts s08 at
+  its 700 ms pause ("Open the notes app" is a request on its own); with a 300 ms short
+  pause it also cut s10 at its 340 ms comma, with 350 ms it does not. Hence 350 ms, which a
+  real voice's pauses must confirm.
 
 ## Routing (`VoiceRouting`, `VoiceController`)
 
@@ -3539,7 +3860,8 @@ implements):
 | Voice event | No task | Agent thinking or acting | Waiting for speech | Question | Confirmation | Paused |
 |---|---|---|---|---|---|---|
 | `speechStarted` | - | barge in | - | - | - | - |
-| `stableDraft` | plan ahead | - | - | - | - | - |
+| `draft` | the words so far to the session (`earlyWords`; "Start while I'm still talking" and "Run when I stop talking") | caption | caption | caption | caption | caption |
+| `stableDraft` | to the session too (`earlyWords`, stable); only plan ahead without "Run when I stop talking" | - | - | - | - | - |
 | `utteranceEnded`, text | start the task (if "Run when I stop talking") | to the agent | to the agent | answer it | - (never by voice) | - |
 | `utteranceEnded`, noise | - | to the agent (it resumes) | to the agent | - | - | - |
 | `utteranceEnded`, stop | forget the draft | stop | stop | stop | stop | stop |
@@ -3555,7 +3877,7 @@ A session that stays open after `done` (`AgentSettings.staysOpenAfterDone`, docs
 | Voice event | Waiting for the next request | Paused after the user took over (mouse or keyboard) |
 |---|---|---|
 | `speechStarted` | to the agent: the idle limit holds (`listenForRequest`; not a barge-in) | - |
-| `stableDraft` | - | - |
+| `draft`, `stableDraft` | to the agent (`earlyWords`; "Start while I'm still talking", not for a live audio session) | - |
 | `utteranceEnded`, text | to the agent: the next request | resume, with the words as the user's new instruction (`resumeWith`) |
 | `utteranceEnded`, noise | to the agent: the idle limit starts again | - |
 | `utteranceEnded`, stop or "that's all", "that is all", "all done" | end the conversation, as done (`endConversation`) | stop |
@@ -3594,24 +3916,49 @@ starts before the first turn goes out keeps the task text, and speech during the
 of `done` continues the task. The transcript becomes part of the task the watcher, planner
 and safety model read (`The user added: ...`).
 
-## Speculative planning
+## Starting while the user talks
 
-A stable draft while nothing runs plans ahead, if "Plan while I talk" is on (the
-default; Settings > General > Voice). The app builds a session early
-(`Session.warmUp()`: readiness gate, components, model sessions, capture, the agent
-loop, no task) for setups with a planner, and `AgentLoop.prepare(draft:)` starts the
-planner call with the same question a run would ask. A newer draft interrupts the older
-call. When the utterance ends, `run(task:)` reuses the plan (or waits for it) if the
-task matches the draft after lowercasing, collapsing whitespace and dropping trailing
-punctuation; otherwise it plans afresh. No input is sent before the run starts. An
-unused warm session is torn down (`discard()`) when the draft is cancelled or the
-command bar closes, or when the settings change.
-Voice starts a task only while the command bar is open, so closing it mid-sentence runs
-nothing.
+With "Start while I'm still talking" on (the default; Settings > General > Voice; the saved
+key is still `planWhileTalking`, so an earlier choice carries over), the words of a request
+still being spoken go to the session that will run it: every `.draft` and each `.stableDraft`
+(`VoiceAction.earlyWords`, `VoiceTarget.hear(draft:stable:)`). While nothing runs that is a
+session built early (`Session.warmUp()`: readiness gate, components, model sessions, capture,
+the agent loop, no task) for any setup that may run now, as soon as a stable draft arrives or
+the words begin with a verb that opens an app ("open", "switch to", ...); only with "Run when
+I stop talking" on (a request that waits for Run opens nothing; a stable draft then only plans,
+with a planner). While a session that stays open waits for the next request, the words go to
+it. The agent loop then may (docs/agent-loop.md, "Starting while the user talks"):
 
-Cost: one planner call per real pause of 0.4 s or more, each interrupting the one
-before. Only setups with a planner role plan ahead. With "Plan while I talk" off, a
-stable draft does nothing: no warm session, no capture, no planner call.
+- open the app the words begin with, once per utterance, as soon as a complete "open <app>"
+  clause is followed by "and" or "then" and one more word, or the draft is stable and no
+  installed app's name goes on from the spoken one ("open Safari" waits while "Safari Technology
+  Preview" is installed: `EarlyStart.isNamePrefixOfLonger`, which the speech module may use to
+  judge whether such words end a sentence); only `open-app`, through the same safety review and
+  protected-app block, never a key, a scroll, a click or typing;
+- on a stable draft that is not a quick request the loop can run now (a quick request whose
+  app is not found, whose click finds no one element by its label, or whose `type` meets a
+  focus that takes no typing counts as not one), send the request's first model turn with the
+  draft as its text and hold its reply; when the utterance ends with the same words (ignoring
+  case, spaces, and the marks a recognizer adds or moves) the held commands run at once, with
+  no second call. Other
+  words, newer words, a stop, closing the bar or the end of the conversation take the call
+  back, and it leaves nothing in the model's history. Only for a session that can take a turn
+  back, and not in a setup with a planner: there `AgentLoop.prepare(draft:)` starts the planner
+  call as before, and `run(task:)` reuses the plan if the task matches the draft after
+  lowercasing, collapsing whitespace and dropping trailing punctuation.
+
+No prompt, receipt or pill change comes from the held reply before the utterance ends; the
+speech still going on is never a barge-in. An unused warm session is torn down (`discard()`,
+which takes an early call back) when the draft is cancelled or the command bar closes, or when
+the settings change. Voice starts a task only while the command bar is open, so closing it
+mid-sentence runs nothing more.
+
+Cost: a pause of 0.4 s or more in the middle of a sentence can spend one extra model call (or
+planner call), taken back when the words go on. A two-word "open Slack" never makes a stable
+draft (the tracker needs three words); it ends after the short pause for a finished quick
+request (350 ms, `QuickSpeechShape`) and runs as one.
+With the setting off, the words in progress do nothing: no warm session, no capture, no app
+opened, no model or planner call.
 
 ## Live-session seam
 
@@ -3625,10 +3972,12 @@ records `pushedAudio`. The realtime providers come next (docs/ROADMAP.md).
 ## Privacy
 
 Speech is turned into text on the Mac. Audio never leaves it unless the actor is a
-live session that takes audio (none yet), and it is never written to disk. With "Plan
-while I talk" on, screen frames can reach the planner's provider before you finish
-speaking (a pause starts the plan); turn it off in Settings > General > Voice to send
-nothing until the task is committed. Neither the
+live session that takes audio (none yet), and it is never written to disk. With "Start
+while I'm still talking" on, screen frames can reach the actor's provider (or, with a
+planner, the planner's) before you finish speaking: a pause sends the request's first model
+turn or starts the plan. The setup's screen line says so ("... while a task runs and while
+you talk", `ScreenDestination.sendsWhileTalking`). Turn it off in Settings > General > Voice to
+send nothing until the task is committed. Neither the
 source, the controller nor the session logs audio or recognized text; logs say only
 "Listening" and "Stopped listening". Transcripts reach a model provider only as the
 user's message, as typed text would.
@@ -3652,8 +4001,9 @@ arguments. It downloads the speech model first if needed. It needs no microphone
 ## Tests
 
 ```sh
-swift test --filter SecondHandVoiceTests                        # tracker, audio helpers, LiveVoiceSource on a fake backend
+swift test --filter SecondHandVoiceTests                        # tracker, voice activity, audio helpers, LiveVoiceSource on a fake backend
 SH_LIVE_SPEECH=1 swift test --filter LiveSpeechTests            # the real transcriber (macOS 26)
+SH_EARS_TIMING=1 swift test --filter EarsTimingTests            # the end of speech, timed (about 2.5 min per variant)
 ```
 
 The live tests make their audio at test time with `/usr/bin/say` (no audio is stored in
@@ -3665,7 +4015,9 @@ and the speech model downloads once.
 ## Not covered yet
 
 - The real microphone path and the app's voice UI have been built and compiled but not
-  exercised by a person here.
+  exercised by a person here. The end-of-speech timings above are on synthetic speech
+  with digital silence between words; a real voice, room noise and the microphone's own
+  buffer size can only be judged live.
 - An AVAudioEngine tap may never fire with some Bluetooth microphones (one forum
   report); not worked around.
 - `DictationTranscriber`, Apple's fallback for languages `SpeechTranscriber` lacks, is
@@ -3734,8 +4086,11 @@ mapped to exit codes 0, 1, 2, 3, 4.
 
 Voice (docs/ears.md): `VoiceController` owns the `VoiceSource` and routes each event
 with `VoiceRouting` (pure): an utterance starts a task when none runs, speech barges in
-while the agent thinks or acts, an utterance answers a question, "stop" stops, a stable
-draft plans ahead in a warm session, and raw audio goes to a live actor session.
+while the agent thinks or acts, an utterance answers a question, "stop" stops, the words of
+a request still being spoken go to the session that will run it ("Start while I'm still
+talking": an early `open-app`, an early first model turn, or a plan ahead with a planner;
+docs/agent-loop.md), and raw audio goes to a live actor session. The voice source's tracker
+ends a finished quick request after a short pause (`QuickSpeechShape`, docs/ears.md).
 `Session` is its `VoiceTarget`; voice state reaches the HUD as `SessionEvent.voice`. A
 spoken answer goes to the question that was pending when the user began to speak, by its
 id (`pendingQuestionID()`, then `answer(id:text:source: .voice)`), never to a
@@ -3755,7 +4110,7 @@ Also in the runtime:
 - `AppSettings` (+ `UserDefaultsSettingsStore`): preset, per-role overrides,
   compatible-server URL, hotkey, cursor speed, blocked apps, audit location,
   overlay on/off, measured checks, voice (`VoiceSettings`: listen when the bar opens,
-  run when I stop talking, end-of-speech pause, plan while I talk), plan before acting
+  run when I stop talking, end-of-speech pause, start while I'm still talking), plan before acting
   (`planFirst`), key commands per server, and two hidden settings with no UI, both on:
   `elementList` (each actor turn carries the element list and the model may click listed
   elements by label; `AgentSettings.elementList`) and `askAppsForAccessibility` (the element
@@ -4030,8 +4385,10 @@ while the page is longer than the window.
   the result, or after the silence below. With the microphone off, it ends when the result
   goes away.") and "End after silence of" (30 seconds, 1 minute, 2 minutes, 5 minutes; off
   while the switch is off); turning the switch off ends a session that waits; Voice
-  (listen when the bar opens, run when I stop talking, plan while I talk, end-of-speech
-  pause, and a status line such as "Needs macOS 26"; where voice cannot be used the voice
+  (listen when the bar opens, run when I stop talking, "Start while I'm still talking"
+  ("Opens the app you name and prepares the first step before you finish the sentence. A pause
+  in the middle of a sentence can cost one extra model call."), end-of-speech pause, and a
+  status line such as "Needs macOS 26"; where voice cannot be used the voice
   controls are off and dimmed, and how to talk is not shown); cursor speed, overlay; Asking
   first: "Skip the OK when I asked for it" (on; "If your request says to send, post or delete
   something, Second Hand does it without asking. It still asks before a payment, and before
@@ -4204,8 +4561,8 @@ secrets, off the main thread, when a screen that shows keys opens. A secret is r
 when a run or a check is about to send it (`SavedKeyReader`), and only for a key that is
 saved: a setup that takes its key from a command, or a server on this Mac with no saved
 key, never touches the Keychain. Saving and removing a key happen off the main thread.
-"Plan while I talk" reads and sends the bound key while the person speaks a task: that is
-use at the person's request, not launch.
+"Start while I'm still talking" reads and sends the bound key while the person speaks a
+task: that is use at the person's request, not launch.
 
 ## CLI
 
@@ -4283,10 +4640,12 @@ secondhand permissions
   and `--audit` cover the whole session. Without `--then`, `run` is one task, as before.
 - `--no-quick`: every request goes to the model, also one the loop would run itself
   (`AgentSettings.quickRequests` off), for measuring. By default a request that is only
-  opening an app, pressing a key or scrolling ("open Slack", "press command k", "scroll down
-  a page", up to four of them joined by "and" or "then") runs with no model call, through the
-  same safety review, focus checks, receipts and audit as a model's commands; the trace shows
-  its step as `turn 1 (quick request, no model call)` (docs/agent-loop.md, "Quick requests").
+  opening an app, pressing a key or a named shortcut, scrolling, clicking an element by its
+  label or typing ("open Slack", "press command k", "copy", "scroll down a page", "click
+  send", "type hello", up to four of them joined by "and" or "then") runs with no model call,
+  through the same safety review, focus checks, receipts and audit as a model's commands; the
+  trace shows its step as `turn 1 (quick request, no model call)` (docs/agent-loop.md, "Quick
+  requests").
 - `--no-elements`: the actor's turns carry no element list and `click "Label"` and
   `click eN` are not run (`AgentSettings.elementList` off). By default every turn has one (docs/agent-loop.md, "The
   element list in a turn").
@@ -4344,12 +4703,14 @@ Landed (Ears, docs/ears.md):
 - `SecondHandVoice`: the microphone (AVAudioEngine), on-device speech with SpeechAnalyzer
   and SpeechTranscriber on macOS 26 (volatile and final results, the speech model through
   AssetInventory), and an utterance tracker: speech start, a stable draft, the end of an
-  utterance after a pause measured on the recognizer's audio clock, "stop" and "cancel".
+  utterance after a pause measured in the raw audio (a voice-activity detector) and on the
+  recognizer's audio clock, shorter for a finished quick request, "stop" and "cancel".
 - Barge-in: talking over the agent stops its input at once; the same task continues with
   what the user said, "stop" ends it, noise resumes it.
-- Speculative planning: a pause starts the planner while the user is still talking, in
-  a session built ahead; the run reuses the plan when the task matches. "Plan while I
-  talk" turns it off.
+- Starting while the user talks: the app a request begins with opens before the sentence
+  ends, and a pause sends the request's first model turn (with a planner, the planner call),
+  in a session built ahead; the request takes it when its words match, else it is taken back.
+  "Start while I'm still talking" turns it off.
 - The live-session seam: raw 16-bit PCM goes to `LiveModelSession.pushAudio` when the
   actor takes audio, and the transcript is then for captions only.
 - The app: a mic button and Command-L in the command bar, the live transcript and a

@@ -57,8 +57,11 @@ mapped to exit codes 0, 1, 2, 3, 4.
 
 Voice (docs/ears.md): `VoiceController` owns the `VoiceSource` and routes each event
 with `VoiceRouting` (pure): an utterance starts a task when none runs, speech barges in
-while the agent thinks or acts, an utterance answers a question, "stop" stops, a stable
-draft plans ahead in a warm session, and raw audio goes to a live actor session.
+while the agent thinks or acts, an utterance answers a question, "stop" stops, the words of
+a request still being spoken go to the session that will run it ("Start while I'm still
+talking": an early `open-app`, an early first model turn, or a plan ahead with a planner;
+docs/agent-loop.md), and raw audio goes to a live actor session. The voice source's tracker
+ends a finished quick request after a short pause (`QuickSpeechShape`, docs/ears.md).
 `Session` is its `VoiceTarget`; voice state reaches the HUD as `SessionEvent.voice`. A
 spoken answer goes to the question that was pending when the user began to speak, by its
 id (`pendingQuestionID()`, then `answer(id:text:source: .voice)`), never to a

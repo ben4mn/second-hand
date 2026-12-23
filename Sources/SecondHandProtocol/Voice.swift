@@ -65,6 +65,18 @@ public struct VoiceDraft: Hashable, Sendable {
     public var isEmpty: Bool { text.isEmpty }
 }
 
+/// Which rule ended an utterance, for the timing log (a number: `rawValue`).
+public enum UtteranceEndRule: Int, Hashable, Sendable, CaseIterable {
+    /// Silence in the raw audio, measured as it arrives.
+    case audioPause = 1
+    /// No new words for the pause on the recognizer's audio clock.
+    case recognizerPause = 2
+    /// No recognizer result at all for a long time.
+    case backstop = 3
+    /// Listening stopped.
+    case stopped = 4
+}
+
 /// A finished utterance: the user spoke, then paused long enough.
 ///
 /// Two utterances are equal when they say the same (`text`, `isStopCommand`): the timing
@@ -77,15 +89,24 @@ public struct Utterance: Hashable, Sendable {
     /// When the utterance's last new words were recognised (the monotonic clock). Nil when the
     /// source does not say.
     public var lastWordsAt: MonotonicInstant?
-    /// The pause that ended the utterance, in force when it ended
-    /// (`UtteranceTracker.Settings.endSilenceMs`). Nil when the source does not say.
+    /// The pause that ended the utterance, in force when it ended: the user's setting
+    /// (`UtteranceTracker.Settings.endSilenceMs`), shorter or longer for words that look
+    /// finished or not (`UtteranceTracker.Settings.endPause(for:)`). Nil when the source does not say.
     public var endPauseMs: Int?
+    /// The silence measured when it ended, in ms: in the raw audio for `.audioPause`, on the
+    /// recognizer's clock otherwise. Nil when the source does not say.
+    public var silenceMs: Int?
+    /// Which rule ended it. Nil when the source does not say.
+    public var endedBy: UtteranceEndRule?
 
-    public init(text: String, isStopCommand: Bool = false, lastWordsAt: MonotonicInstant? = nil, endPauseMs: Int? = nil) {
+    public init(text: String, isStopCommand: Bool = false, lastWordsAt: MonotonicInstant? = nil, endPauseMs: Int? = nil,
+                silenceMs: Int? = nil, endedBy: UtteranceEndRule? = nil) {
         self.text = text
         self.isStopCommand = isStopCommand
         self.lastWordsAt = lastWordsAt
         self.endPauseMs = endPauseMs
+        self.silenceMs = silenceMs
+        self.endedBy = endedBy
     }
 
     /// Nothing usable was said.

@@ -546,7 +546,7 @@ Cost, in actor turns, for a model that looks:
 
 | Flow | Turns |
 |---|---|
-| A quick request ("open Slack", "press command k", "scroll down"; "Quick requests") | 0 |
+| A quick request ("open Slack", "press command k", "scroll down", "click send", "type hello", "copy"; "Quick requests") | 0 |
 | `open-app` and `done` in one reply, when opening the app is the whole request | 1 |
 | `open-app`, a shortcut, the text and Return (Safari: Command-L, an address) | 1 |
 | Open an app with `open-app`, then type where its focus takes typing | 1 |
@@ -761,10 +761,12 @@ workspace: `AppOpener`).
 Every model call costs 0.7 to 1.3 s before its first token, so requests that need no model
 are run by the loop itself (`AgentSettings.quickRequests`, on; `secondhand run --no-quick`
 and the settings file's hidden `quickRequests` turn it off). When the whole request, once
-normalized, matches a small strict grammar (`QuickRequests`, version 1), the loop runs it as
+normalized, matches a small strict grammar (`QuickRequests`, version 2), the loop runs it as
 one local step with no model call and finishes the request. Anything else goes to the model
 exactly as before: the check runs before the planner and the first turn, and when it does not
-match nothing has run and nothing is logged.
+match nothing has run and nothing is logged. The grammar reads only the words; a click's label
+is looked up in the element list when the click is next, and an app by its name before the
+step starts.
 
 - **Normalizing.** Lower case, single spaces, no punctuation at either end, and none of the
   polite words at the start ("please", "can you", "could you", "would you", "hey", "ok",
@@ -786,8 +788,52 @@ match nothing has run and nothing is logged.
   `command-l`), then exactly one key ("k", "1" or "one", "enter" or "return", "escape", "tab",
   "space", "delete", "forward delete", "up arrow" or "arrow up" and the other arrows, "page up",
   "page down", "home", "end", "f5", "plus", "comma"...), with "the" before it and "key" after
-  it dropped, read by the action language's own key parser (`KeyNames.chord`). "press the blue
-  button" and "press enter twice" go to the model.
+  it dropped, read by the action language's own key parser (`KeyNames.chord`). When the rest is
+  not one chord, "press", "hit" and "tap" click by label (below): "press send" clicks, "press
+  return" and "press 7" stay keys.
+- **Named shortcuts.** These whole parts, exactly, each with an optional "that", "this" or "it"
+  after it ("copy that"): "copy" (`cmd+c`), "paste" (`cmd+v`), "cut" (`cmd+x`), "undo"
+  (`cmd+z`), "redo" (`cmd+shift+z`), "select all" (`cmd+a`), "save" (`cmd+s`), "new tab"
+  (`cmd+t`), "close tab", "close window", "close this window" and "close the window"
+  (`cmd+w`), "new window" (`cmd+n`), "zoom in" (`cmd+plus`), "zoom out" (`cmd+minus`),
+  "minimize" or "minimise" (`cmd+m`), "full screen" (`ctrl+cmd+f`); and a bare key name,
+  without "that": "enter", "return", "escape", "tab", "space", "delete", "backspace", as after
+  "press". They run as `key` commands. "quit", "reload", "refresh", "find", "go back", "cancel"
+  and "stop" are not among them ("cancel" and "stop" end a session), and "delete that" goes to
+  the model.
+- **Click by label.** `(click|tap|select|choose|press|hit) [on] [the] <label> [role word]`,
+  with a role word of `button` or `icon` (buttons), `tab`, `link`, `menu` (menu buttons and
+  pop-up buttons), `checkbox` or `check box`, `item` (menu items and rows), `menu item`, `field`
+  (fields and search fields), `text field` or `search field`; a role word alone is the label
+  ("click the menu"). The label is at most 40 characters and does not end in "the", "a", "an",
+  "my", "your", "this", "that", "and" or "then". When the click is next, the loop reads the
+  element list (as for a turn: `elementList`, the same budget and cap) and looks for the
+  listed elements with that label (`QuickRequests.matches`): the element list's own comparison
+  (`ElementLabel.key`: case, spaces, `…` as `...`), with a shortcut hint in round or square
+  brackets at the end left out ("Bold (⌘B)", "Undo [Ctrl+Z]"; "Inbox (3)" keeps its count), a
+  trailing ellipsis left out ("Save…" is "save"), and for a one-word label a number word as its
+  digit ("seven" is "7", zero to twenty). With a role word only elements of those roles count.
+  No partial or fuzzy match. Exactly one element must match; it is clicked with the command a
+  model would write, `click "Save…"` (`click e2 "Send"` when another listed element has the
+  same label and the role word ruled it out), so the pick, the find at click time, the review
+  and the click are those of a model's click by label.
+- **Type.** `(type|write) <text>`: `type "<text>"` where the keyboard focus is, only when the
+  focus is read to take typing (`TargetIdentity.takesText`; checked right before the text is
+  posted, after a click in the chain too; without element identities it never runs). The text
+  is the user's own words after the verb, as said, from the original request (capitals and
+  inner punctuation kept, and polite words at its end too: "type hello for me" types "hello for
+  me"), with a comma at its end dropped, one pair of surrounding quotes stripped, one full stop
+  at its end dropped unless another sentence ends inside it ("Hi there. How are you." keeps
+  it; an ellipsis stays), and, when the request asks ("can you type hello?"), its question mark
+  dropped. Not quick, so the model takes it, unless the text is in quotes: text that ends in a
+  joiner, a preposition ("in", "into", "to", "on", "at", "for", "with", "from", "of", "by",
+  "onto", "about") or "the", "a", "an", "my", "your", "this", "that"; text that ends with a
+  place ("in", "into", "to", "on" or "at", then "the", "my", "this", "that" or "a", then one to
+  four words: "type hello in the message box"); and text whose first word makes it read as an
+  instruction ("the", "a", "an", "my", "your", "his", "her", "our", "their", "its", "this",
+  "that", "these", "those", "some", "any", "it", "them", "him", "me", "us", "something",
+  "anything", "everything", "what", "whatever", "and", "then", "in", "into", "out", "up",
+  "down", "back", "to", "on": "type the date", "write a reply", "type it again").
 - **Scroll.** `scroll (up|down|left|right)` with an optional amount, and `page up` / `page
   down`: `scroll`'s own default of 3 notches with no amount or "more", 1 for "a bit" or "a
   little", 12 for "a page" or "one page" (and `page up` / `page down`), 20 for "a lot". It
@@ -797,31 +843,55 @@ match nothing has run and nothing is logged.
   the focus, or with no focused window, there is no sound target: the scroll does not run
   (`not run: Second Hand found no front window to scroll in`) and the model takes the request.
 - **Chains.** Two to four parts joined by "and then", "then" or "and", each normalized, only
-  when every part is itself a quick request ("open Slack and press command k"). "open Slack and
-  message Clay" goes to the model whole.
+  when every part is itself a quick request ("open Slack and press command k", "open Slack and
+  click the message field and type hello and press return"); the kinds mix. "open Slack and
+  message Clay" goes to the model whole. A `type` part takes the rest of the request as its
+  text, except that the words after the last joiner split off when they are a whole quick part
+  on their own, and again for the words before that joiner: "type salt and pepper" types "salt
+  and pepper", "type hello and press return" types "hello" and then presses Return, "type cats
+  and dogs and select all" types "cats and dogs". A joiner inside quotes never splits. Every
+  other part ends at the next joiner, so a label with "and" in it ("Save and Close") sends the
+  request to the model.
 - **Running it.** The parts become the commands a model would write (`open-app "Slack"`, `key
-  cmd+k`, `scroll 12 at 600,400`), bound to the newest frame, and go through `process` as a
-  model's commands do: the same safety review and protected-app blocks, confirmations, focus
-  checks (keys read the focus first, as at the start of a model's turn, marked seen; after
-  `open-app`, rule 3 holds), user input wins, receipts and audit lines. The review gets the
-  request's own words, as for a model's commands (`requestCanApprove`, docs/brain.md "The
-  request can approve"): no word of "press return" asks for a send, so a quick "press return"
-  in a chat composer still asks. A quick request can never do what a model-written command
-  could not. The parts run in order; one that does not work ends the chain.
+  cmd+k`, `scroll 12 at 600,400`, `click "Send"`, `type "hello"`), bound to the newest frame,
+  and go through `process` as a model's commands do: the same safety review and protected-app
+  blocks, confirmations, focus checks (keys and typing read the focus first, as at the start of
+  a model's turn, marked seen; after `open-app`, rule 3 holds), user input wins, receipts and
+  audit lines. The review gets the request's own words, as for a model's commands
+  (`requestCanApprove`, docs/brain.md "The request can approve"): no word of "press return"
+  asks for a send, so a quick "press return" in a chat composer still asks, and "click send"
+  on a Send button is approved by its words as a model's `click "Send"` for that request is. A
+  quick request can never do what a model-written command could not. The parts run in order;
+  one that does not work ends the chain. A click after a part that ran input (an `open-app`, a
+  click, a key, typing) waits for the screen to settle as a model's next turn would
+  (`settleAfterTurn`), then takes a new picture and reads its element list for it.
 - **The result.** The request finishes with a short local summary ("Opened Slack.", "Pressed
-  Command-K.", "Scrolled down a page.", or the parts' summaries in order), as a taken `done`
-  would: `RunOutcome.done`, or `requestFinished` in a session that stays open. `verified` is
-  true when every part was `open-app` (the loop saw each app in front) and nil (not checked)
-  when a part pressed a key or scrolled.
+  Command-K.", "Scrolled down a page.", "Clicked Send." with the element's label as listed,
+  without a shortcut hint or an ellipsis, "Typed 5 characters." with a count and never the
+  text, or the parts' summaries in order), as a taken `done` would: `RunOutcome.done`, or
+  `requestFinished` in a session that stays open. `verified` is true when every part was
+  `open-app` (the loop saw each app in front) and nil (not checked) when a part pressed a key,
+  scrolled, clicked or typed.
 - **Failures.** A safety block (the policy's, the safety model's, Hands' own) ends the request
   as failed with the block's reason (`paused(.error)`, as a failed request ends) and no model
   call. Anything else (the app did not come to the front, a key held back because the focus
-  moved, a stale scroll, a declined confirmation, no window to scroll in) hands the request to
-  the model as a normal turn: the same `User:` text, the step's receipts, and the note
-  "Second Hand ran this request itself first, without asking you: #1 open-app "Slack". The
-  receipts say how far it got. Look at the new picture and finish the request." after the
-  usual settle. A takeover or a stop ends it as it ends a model's turn; talking over it goes
-  to the model with the words, as after a turn.
+  moved, a stale scroll, a declined confirmation, no window to scroll in, no element list or
+  no one element with the label: `not run: Second Hand found no one element labelled "send"`,
+  an element that is gone, disabled or covered at click time, no focus that takes typing: `not
+  run: nothing that takes typing had keyboard focus; ...`) hands the request to the model as a
+  normal turn: the same `User:` text, the step's receipts, and the note "Second Hand ran this
+  request itself first, without asking you: #1 open-app "Slack". The receipts say how far it
+  got. Look at the new picture and finish the request." after the usual settle. A takeover or
+  a stop ends it as it ends a model's turn; talking over it goes to the model with the words,
+  as after a turn.
+- **Known edges.** A quick click reads the element list once more than a model's turn would
+  have (the model's turn after a hand-over reads its own), and a draft that is a quick click
+  gets no early model call (below), so a click whose label finds no one element costs a little
+  more than before. The determiner rule of the request words applies: "click the send button"
+  does not approve a send ("the send" is a noun), "click send" does. "write Clay a message"
+  types "Clay a message"; "type hello please" types "hello please". The instruction openers
+  send some dictation to the model ("type this is a test"), and a trailing place sends "type
+  I'll see you at the station" to it; both are slower, not wrong.
 - **A session that stays open** stays open after a quick request, and the next request, quick
   or not, works. Quick requests are in the roles' record of finished requests like any other
   (`Earlier request (finished): open Slack`), and since the actor never saw them, its next turn
@@ -1114,7 +1184,7 @@ empty reply, a retryable error) has a line for each try.
 | `elementsSeen`, `elementsDropped` | elements the read found that the list could show, before the cut, and of them those the cut left out (the element cap, rows over the row cap; `ElementSnapshot.seen`, `.dropped`, docs/hands.md "When the list is cut"); counted before the picture filter, so `elementsSeen` minus `elementsDropped` can exceed `elementsCount`; absent when no snapshot came; in the timing log only, not in `--latency-json` |
 | `elementClicks`, `pointClicks` | clicks that ran with an `ok` receipt: on listed elements (found and clicked), and by coordinates or where the pointer is |
 | `labelClicks` | of `elementClicks`, those whose element was picked by its label (`click "4"`, `click e2 "4"`); never the label itself |
-| `local` | 1 on the line of a quick request's local step: the loop ran the request itself, `requestsSent` is 0, and there is no picture sent and no element list; absent on a model's turn |
+| `local` | 1 on the line of a quick request's local step: the loop ran the request itself, `requestsSent` is 0, and there is no picture sent and no element list sent (a quick click reads one, and its numbers are not on the line); absent on a model's turn |
 | `lastSpeechToRequestMs` | on the first line of a spoken request: from the arrival of its last recognised words to the start of the request (a next request: when the loop takes it; the first: when the session was asked to run it, through `VoiceHooks.commitSpoken` and `Session.run(task:spoken:)`, before its components are built); absent for a typed request |
 | `speechEndPauseMs` | with it: the pause that ended the utterance, as the tracker had it then (`UtteranceTracker.Settings.endSilenceMs`) |
 | `earlyRequest`, `earlyRequestMs` | on the first line of a request: 1, and how many ms before the request started (the end of the utterance) its first model turn went out, when that turn was sent while the user was still speaking and used ("Starting while the user talks"); absent otherwise |
@@ -1169,8 +1239,9 @@ radius 48 pt, JPEG quality 0.7, longest wait for a barged-in utterance to end
 has seen a picture after the last input that ran: one in the same reply as input waits for the
 next turn's picture (`doneUnseen` false; `--done-unseen` takes it at once after keys and clicks
 on listed elements; a `done` after `open-app` alone that came to the front is taken at once).
-A request that is only opening an app, pressing a key or scrolling runs with no model call
-(`quickRequests` true; `--no-quick` off; "Quick requests"). The request's own words may approve
+A request that is only opening an app, pressing a key or a named shortcut, scrolling, clicking
+an element by its label or typing runs with no model call (`quickRequests` true; `--no-quick`
+off; "Quick requests"). The request's own words may approve
 a send, a delete or a publish it asked for (`requestCanApprove` true; `--ask-always` off).
 Every actor turn carries the element list (`elementList` true; `--no-elements` off), read
 within `elementListBudgetMs` (80 ms) and `elementListMaxElements` (150), and waited for at

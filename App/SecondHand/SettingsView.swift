@@ -507,9 +507,9 @@ private struct VoiceSection: View {
                 Toggle("Run when I stop talking", isOn: Binding(get: { available && model.settings.voice.runWhenUserStopsTalking },
                                                                set: { v in model.update { $0.voice.runWhenUserStopsTalking = v } }))
                 VStack(alignment: .leading, spacing: 2) {
-                    Toggle("Plan while I talk", isOn: Binding(get: { available && model.settings.voice.planWhileTalking },
-                                                              set: { v in model.update { $0.voice.planWhileTalking = v } }))
-                    Text("When you pause, Second Hand starts to look at the screen and plan before you finish. Needs a setup with a planner.")
+                    Toggle("Start while I'm still talking", isOn: Binding(get: { available && model.settings.voice.planWhileTalking },
+                                                                          set: { v in model.update { $0.voice.planWhileTalking = v } }))
+                    Text("Opens the app you name and prepares the first step before you finish the sentence. A pause in the middle of a sentence can cost one extra model call.")
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }

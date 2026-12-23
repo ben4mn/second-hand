@@ -85,7 +85,7 @@ private func gatewayCatalog(baseURL: String? = nil) -> ModelCatalog {
     #expect(s.liveConfiguration(catalog: cat).compatibleBaseURL?.absoluteString == "https://gateway.example.com/v1")
     let snap = SetupSnapshot(settings: s, catalog: cat)
     #expect(snap.server?.source == .setup && snap.serverProblem == nil)
-    #expect(snap.screenLine == "Screen is sent to gateway.example.com while a task runs")
+    #expect(snap.screenLine == "Screen is sent to gateway.example.com while a task runs and while you talk", "Start while I'm still talking is on")
 
     // Without its own address it uses the built-in default on this Mac, which needs no key.
     let plain = gatewayCatalog()

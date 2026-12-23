@@ -158,6 +158,7 @@ public actor Session {
         used = true
         if stopCause == nil { stopCause = .user }
         if let w = warming { _ = await w.value }
+        await loop?.abandonEarlyStart() // an early `open-app` stops; an early model call is taken back
         if warming != nil { await teardown() }
         _ = finish(.stopped)
     }
@@ -736,6 +737,16 @@ extension Session: VoiceTarget {
     public func prepare(draft: String) async {
         guard !used else { return }
         await loop?.prepare(draft: draft)
+    }
+
+    /// The words so far of a request still being spoken: a warm session's first one (a stable
+    /// draft also plans ahead), or the next one while the session waits for it. The loop may
+    /// open the app they name and send the request's first model turn early
+    /// (`AgentLoop.hearDraft`); it ignores them in any other state.
+    public func hear(draft: String, stable: Bool) async {
+        guard outcome == nil, !teardownDone, let loop else { return }
+        if stable, !used { await loop.prepare(draft: draft) }
+        await loop.hearDraft(draft, stable: stable)
     }
 
     public func noteVoice(_ event: VoiceEvent) async {

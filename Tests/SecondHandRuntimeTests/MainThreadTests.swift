@@ -19,7 +19,7 @@ import Testing
     #expect(snap.banner == ReadinessBanner(s.readiness(catalog: cat), catalog: cat, measuredAt: s.measured(for: snap.setup)?.measuredAt))
     #expect(snap.providersNeedingKeys == s.providersNeedingKeys(catalog: cat))
     #expect(snap.name == "Slow (custom)")
-    #expect(snap.screenLine == "Screen is sent to Anthropic while a task runs")
+    #expect(snap.screenLine == "Screen is sent to Anthropic while a task runs and while you talk", "Start while I'm still talking is on")
     #expect(!snap.usesCompatibleProvider)
     #expect(SetupSnapshot(settings: AppSettings(presetID: "fast"), catalog: cat).name == "Fast One")
 }

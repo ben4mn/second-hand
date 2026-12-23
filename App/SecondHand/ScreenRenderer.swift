@@ -411,6 +411,10 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
         add("settings-general-full", "Settings", "General, voice ready, whole page") {
             Self.settings(Fixtures.gatewayModel(), tab: .general, height: 1500)
         }
+        add("settings-general-voice-narrow", "Settings",
+            "General, narrowest window, whole page: Start while I'm still talking and its two-line caption fit beside the other voice choices") {
+            Self.settings(Fixtures.gatewayModel(), tab: .general, size: NSSize(width: WindowManager.settingsMinSize.width, height: 1500))
+        }
         add("settings-general-ask-always", "Settings",
             "General, default size, scrolled to the end: Skip the OK when I asked for it off, above Blocked apps",
             prepare: Self.scrollToEnd) {

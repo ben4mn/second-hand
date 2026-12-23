@@ -29,13 +29,23 @@ private let on = VoiceOptions()
     #expect(VoiceRouting.actions(for: .speechStarted, mode: .idle, liveAudio: false, options: on).isEmpty)
 }
 
-@Test func stableDraftsPlanAheadOnlyWhileIdle() {
+@Test func theWordsSoFarGoToTheSessionOnlyWhileIdle() {
     let stable = VoiceEvent.stableDraft("open notes and type")
-    #expect(VoiceRouting.actions(for: stable, mode: .idle, liveAudio: false, options: on) == [.planAhead("open notes and type")])
+    #expect(VoiceRouting.actions(for: stable, mode: .idle, liveAudio: false, options: on) == [.earlyWords("open notes and type", stable: true)])
+    let draft = VoiceEvent.draft(VoiceDraft(finalized: "open notes", volatile: "and type"))
+    #expect(VoiceRouting.actions(for: draft, mode: .idle, liveAudio: false, options: on) == [.earlyWords("open notes and type", stable: false)])
+    #expect(VoiceRouting.actions(for: .draft(VoiceDraft()), mode: .idle, liveAudio: false, options: on).isEmpty)
     #expect(VoiceRouting.actions(for: stable, mode: .running(.acting), liveAudio: false, options: on).isEmpty)
+    #expect(VoiceRouting.actions(for: draft, mode: .running(.acting), liveAudio: false, options: on).isEmpty)
     var off = on
     off.planAhead = false
-    #expect(VoiceRouting.actions(for: stable, mode: .idle, liveAudio: false, options: off).isEmpty)
+    #expect(VoiceRouting.actions(for: stable, mode: .idle, liveAudio: false, options: off).isEmpty, "the setting off: as before it existed")
+    #expect(VoiceRouting.actions(for: draft, mode: .idle, liveAudio: false, options: off).isEmpty)
+    var waitsForRun = on
+    waitsForRun.runWhenUserStopsTalking = false
+    #expect(VoiceRouting.actions(for: stable, mode: .idle, liveAudio: false, options: waitsForRun) == [.planAhead("open notes and type")],
+            "a request that waits for Run opens nothing early; a planner still plans")
+    #expect(VoiceRouting.actions(for: draft, mode: .idle, liveAudio: false, options: waitsForRun).isEmpty)
 }
 
 @Test(arguments: [AgentState.thinking, .acting])
@@ -74,7 +84,7 @@ func speechBargesInOnAWorkingAgent(state: AgentState) {
 }
 
 @Test func otherEventsDoNothing() {
-    for e in [VoiceEvent.level(0.5), .listening(true), .availability(.ready), .draft(VoiceDraft(volatile: "x")), .error("e")] {
+    for e in [VoiceEvent.level(0.5), .listening(true), .availability(.ready), .error("e")] {
         for mode in [VoiceMode.idle, .running(.acting)] {
             #expect(VoiceRouting.actions(for: e, mode: mode, liveAudio: false, options: on).isEmpty)
         }
@@ -103,6 +113,12 @@ actor FakeVoiceTarget: VoiceTarget {
     func userStartedSpeaking() { calls.append("started") }
     func userFinishedSpeaking(_ utterance: Utterance) { calls.append("finished:\(utterance.text)") }
     func prepare(draft: String) { calls.append("prepare:\(draft)") }
+    /// Off by default: the protocol's own `hear` (a stable draft plans ahead).
+    var recordsHearing = false
+    func setRecordsHearing(_ on: Bool) { recordsHearing = on }
+    func hear(draft: String, stable: Bool) async {
+        if recordsHearing { calls.append("hear:\(stable ? "stable" : "words"):\(draft)") } else if stable { prepare(draft: draft) }
+    }
     func answer(_ text: String) { calls.append("answer:\(text)") }
     var question: PromptID?
     func setQuestion(_ id: PromptID?) { question = id }
@@ -146,7 +162,7 @@ func idleCommitGoesToTheHook() async {
     await c.startListening()
     #expect(await source.isListening)
     await deliver([.speechStarted, .draft(VoiceDraft(volatile: "open notes")), .utteranceEnded(Utterance(text: "open notes"))], to: source, c)
-    #expect(log.all == ["commit:open notes"])
+    #expect(log.all == ["warm", "commit:open notes"], "words that open an app ask for a session to start in (here none)")
     await c.close()
 }
 
@@ -167,14 +183,48 @@ func planningAheadWarmsOneSessionAndReusesIt() async {
 }
 
 @Test(.timeLimit(.minutes(1)))
+func theWordsSoFarWarmASessionOnlyForAnAppToOpenOrAPause() async {
+    let source = FakeVoiceSource()
+    let log = HookLog()
+    let warm = FakeVoiceTarget(mode: .idle)
+    await warm.setRecordsHearing(true)
+    let c = controller(source, log: log, warm: warm)
+    await c.startListening()
+    await deliver([.speechStarted, .draft(VoiceDraft(volatile: "search for")), .draft(VoiceDraft(volatile: "search for the"))], to: source, c)
+    #expect(log.all.isEmpty, "words that open no app build no session")
+    await deliver([.draft(VoiceDraft(volatile: "open Sl")), .draft(VoiceDraft(volatile: "open Slack and search"))], to: source, c)
+    #expect(log.all == ["warm"], "one session, as soon as the words begin with a verb that opens an app")
+    #expect(await warm.calls == ["hear:words:open Sl", "hear:words:open Slack and search"])
+    await deliver([.stableDraft("open Slack and search for Clay"), .utteranceEnded(Utterance(text: "open Slack and search for Clay"))], to: source, c)
+    #expect(await warm.calls.last == "hear:stable:open Slack and search for Clay")
+    #expect(log.all == ["warm", "commit:open Slack and search for Clay"])
+    await c.close()
+}
+
+@Test(.timeLimit(.minutes(1)))
+func aPauseWarmsASessionWhateverTheWords() async {
+    let source = FakeVoiceSource()
+    let log = HookLog()
+    let warm = FakeVoiceTarget(mode: .idle)
+    await warm.setRecordsHearing(true)
+    let c = controller(source, log: log, warm: warm)
+    await c.startListening()
+    await deliver([.speechStarted, .draft(VoiceDraft(volatile: "search for the report")), .stableDraft("search for the report")], to: source, c)
+    #expect(log.all == ["warm"])
+    #expect(await warm.calls == ["hear:stable:search for the report"])
+    await c.close()
+}
+
+@Test(.timeLimit(.minutes(1)))
 func planWhileTalkingOffNeverWarmsOrPlans() async {
     let source = FakeVoiceSource()
     let log = HookLog()
     let warm = FakeVoiceTarget(mode: .idle)
     let c = controller(source, options: VoiceSettings(planWhileTalking: false).options, log: log, warm: warm)
     await c.startListening()
-    await deliver([.speechStarted, .stableDraft("open the notes"), .utteranceEnded(Utterance(text: "open the notes"))], to: source, c)
-    #expect(log.all == ["commit:open the notes"], "no warm session: no capture, no planner call")
+    await deliver([.speechStarted, .draft(VoiceDraft(volatile: "open the notes and")), .draft(VoiceDraft(volatile: "open the notes and sort")),
+                   .stableDraft("open the notes"), .utteranceEnded(Utterance(text: "open the notes"))], to: source, c)
+    #expect(log.all == ["commit:open the notes"], "no warm session: no capture, no early app, no model or planner call")
     #expect(await warm.calls.isEmpty)
     await c.close()
 }

@@ -11,7 +11,11 @@ public struct VoiceOptions: Hashable, Sendable, Codable {
     /// Start the task when the user stops talking (nothing running). Off: the text waits
     /// in the command bar for Run.
     public var runWhenUserStopsTalking: Bool
-    /// Start a plan on a stable draft before the user finishes (setups with a planner).
+    /// Start while the user is still talking ("Start while I'm still talking"): the words so far
+    /// go to the session (`VoiceTarget.hear`), which may open the app they name and send the
+    /// request's first model turn on a stable draft; a setup with a planner plans on it. For the
+    /// first request only with `runWhenUserStopsTalking` (a request that waits for Run opens
+    /// nothing); a stable draft then still plans.
     public var planAhead: Bool
 
     public init(runWhenUserStopsTalking: Bool = true, planAhead: Bool = true) {
@@ -54,8 +58,12 @@ public enum VoiceAction: Hashable, Sendable {
     case answer(String)
     /// Stop the task.
     case stopTask
-    /// Plan ahead for this draft task.
+    /// Plan ahead for this draft task (a setup with a planner; nothing else starts early).
     case planAhead(String)
+    /// The words so far of the request being spoken (`stable`: a stable draft): the session may
+    /// start on them (`VoiceTarget.hear`). With nothing running, a session is got ready first
+    /// for a stable draft, or for words that begin with a verb that opens an app.
+    case earlyWords(String, stable: Bool)
     /// Pass this event's raw audio to the live model session.
     case pushAudio
     /// "Stop" or "cancel" with no task: forget the draft.
@@ -74,7 +82,9 @@ public enum VoiceAction: Hashable, Sendable {
 /// The routing rules, as a pure function.
 public enum VoiceRouting {
     /// - No task: an utterance starts one (if `runWhenUserStopsTalking`); "stop" or
-    ///   "cancel" forgets the draft; a stable draft plans ahead.
+    ///   "cancel" forgets the draft; with `planAhead` the words so far and a stable draft go to
+    ///   the session ready for it (`earlyWords`), and without `runWhenUserStopsTalking` a stable
+    ///   draft only plans ahead.
     /// - A task runs: speech while the agent thinks or acts barges in, and the
     ///   utterance goes to the agent (noise included, so it resumes); an utterance
     ///   answers a question; confirmations are never given by voice; "stop" or "cancel"
@@ -85,7 +95,8 @@ public enum VoiceRouting {
     ///   request: speech start holds the idle limit (no barge-in); the end of an utterance
     ///   goes to the loop, which takes text as the next request and nothing as nothing said
     ///   (its idle limit starts again); a stop command or the end words ("that's all", "that
-    ///   is all", "all done") end the conversation. This also holds for a live audio session,
+    ///   is all", "all done") end the conversation. With `planAhead`, the words so far and a
+    ///   stable draft go to it (`earlyWords`), except in a live audio session. This also holds for a live audio session,
     ///   which is not in a turn then. Paused after the user took over: an utterance with words
     ///   resumes the run with them. Otherwise as `running`. Voice never approves a
     ///   confirmation.
@@ -98,8 +109,11 @@ public enum VoiceRouting {
             return liveAudio ? [.pushAudio] : []
         case (.speechStarted, .running(let s)):
             return !liveAudio && s.isActive ? [.bargeIn] : []
+        case (.draft(let d), .idle), (.draft(let d), .over):
+            return options.planAhead && options.runWhenUserStopsTalking && !d.isEmpty ? [.earlyWords(d.text, stable: false)] : []
         case (.stableDraft(let text), .idle), (.stableDraft(let text), .over):
-            return options.planAhead ? [.planAhead(text)] : []
+            guard options.planAhead else { return [] }
+            return options.runWhenUserStopsTalking ? [.earlyWords(text, stable: true)] : [.planAhead(text)]
         case (.utteranceEnded(let u), .idle), (.utteranceEnded(let u), .over):
             if u.isStopCommand { return [.cancelDraft] }
             if u.isEmpty || !options.runWhenUserStopsTalking { return [] }
@@ -125,8 +139,10 @@ public enum VoiceRouting {
         switch (event, state) {
         case (.speechStarted, .waitingForUser(.nextRequest)):
             return [.listenForRequest]
-        case (.stableDraft, .waitingForUser(.nextRequest)):
-            return []
+        case (.draft(let d), .waitingForUser(.nextRequest)):
+            return options.planAhead && !liveAudio && !d.isEmpty ? [.earlyWords(d.text, stable: false)] : []
+        case (.stableDraft(let text), .waitingForUser(.nextRequest)):
+            return options.planAhead && !liveAudio ? [.earlyWords(text, stable: true)] : []
         case (.utteranceEnded(let u), .waitingForUser(.nextRequest)):
             return AgentLoop.endsConversation(u) ? [.endConversation] : [.finishSpeech(u)]
         case (.utteranceEnded(let u), .paused(.userInterrupt(.mouse))), (.utteranceEnded(let u), .paused(.userInterrupt(.keyboard))):
@@ -149,6 +165,10 @@ public protocol VoiceTarget: AnyObject, Sendable {
     func userFinishedSpeaking(_ utterance: Utterance) async
     /// Plan ahead for a draft task (a warm session only).
     func prepare(draft: String) async
+    /// The words so far of a request still being spoken (`stable`: a stable draft), before it
+    /// starts: a warm session's first request, or the next request of a session waiting for it.
+    /// The session may start on them (`AgentLoop.hearDraft`); a stable draft also plans ahead.
+    func hear(draft: String, stable: Bool) async
     /// The question waiting for an answer now, nil when none is (a confirmation is
     /// never one: voice never approves).
     func pendingQuestionID() async -> PromptID?
@@ -172,6 +192,11 @@ public protocol VoiceTarget: AnyObject, Sendable {
 }
 
 extension VoiceTarget {
+    /// A target that cannot start early: a stable draft plans ahead, and nothing else happens.
+    public func hear(draft: String, stable: Bool) async {
+        if stable { await prepare(draft: draft) }
+    }
+
     /// A target without conversations: the end words stop it, as "stop" does.
     public func endConversation() async { await stop() }
     /// A target without conversations: nothing resumes by voice.
@@ -185,8 +210,8 @@ public struct VoiceHooks: Sendable {
     /// The same, with the utterance (its timing, for the timing log): used instead of `commit`
     /// when set.
     public var commitSpoken: (@Sendable (String, Utterance) async -> Void)?
-    /// A session built ahead (components up, not running) to plan in while the user
-    /// talks, or nil (no planner, or the setup cannot run).
+    /// A session built ahead (components up, not running) to start in while the user
+    /// talks, or nil (the setting is off, or the setup cannot run).
     public var warm: @Sendable () async -> (any VoiceTarget)?
     /// "Stop" or "cancel" with no task: clear the draft.
     public var cancelDraft: @Sendable () async -> Void
@@ -203,8 +228,9 @@ public struct VoiceHooks: Sendable {
 }
 
 /// Owns the voice source (microphone, transcriber, utterance tracker) and routes what
-/// the user says: a new task when nothing runs, barge-in while the agent works, a plan
-/// ahead on a stable draft, raw audio to a live model session. Never logs audio or text.
+/// the user says: a new task when nothing runs, barge-in while the agent works, the words
+/// of a request still being spoken to the session that will run it (an early start, a plan
+/// ahead), raw audio to a live model session. Never logs audio or text.
 public actor VoiceController {
     /// Voice events for the UI (everything but audio). Single consumer.
     public nonisolated let updates: AsyncStream<VoiceEvent>
@@ -326,6 +352,14 @@ public actor VoiceController {
                 await refreshRawAudio()
             }
             await target?.prepare(draft: draft)
+        case .earlyWords(let text, let stable):
+            if target == nil {
+                // A session is got ready for a pause, or for words that will name an app to open.
+                guard stable || EarlyStart.mayOpenApp(text), let warm = await hooks.warm() else { break }
+                target = warm
+                await refreshRawAudio()
+            }
+            await target?.hear(draft: text, stable: stable)
         case .startTask(let text):
             if let spoken = hooks.commitSpoken, case .utteranceEnded(let u) = event {
                 await spoken(text, u)

@@ -467,9 +467,11 @@ public struct VoiceSettings: Codable, Hashable, Sendable {
     public var runWhenUserStopsTalking: Bool
     /// The pause that ends an utterance, in milliseconds.
     public var endPauseMs: Int
-    /// Plan while the user is still talking (setups with a planner): on a pause, a session
-    /// starts screen capture and a planner call before the task is committed. Off: a
-    /// stable draft does nothing.
+    /// "Start while I'm still talking" (the key keeps its old name, so a saved choice carries
+    /// over): while the user speaks a request, a session gets ready, opens the app the words
+    /// begin with, and on a pause sends the request's first model turn (or, with a planner,
+    /// a planner call) before the request is committed (`AgentLoop.hearDraft`). Off: the words
+    /// in progress do nothing.
     public var planWhileTalking: Bool
 
     /// The pauses the settings offer.

@@ -266,7 +266,15 @@ struct ConversationSessionTests {
     }
     let video = Utterance(text: "stop the video")
     #expect(VoiceRouting.actions(for: .utteranceEnded(video), mode: waiting, liveAudio: false, options: on) == [.finishSpeech(video)])
-    #expect(VoiceRouting.actions(for: .stableDraft("now open"), mode: waiting, liveAudio: false, options: on).isEmpty)
+    #expect(VoiceRouting.actions(for: .stableDraft("now open"), mode: waiting, liveAudio: false, options: on) == [.earlyWords("now open", stable: true)],
+            "the next request may start while it is spoken")
+    #expect(VoiceRouting.actions(for: .draft(VoiceDraft(volatile: "now open Slack and")), mode: waiting, liveAudio: false, options: on)
+            == [.earlyWords("now open Slack and", stable: false)])
+    #expect(VoiceRouting.actions(for: .stableDraft("now open"), mode: waiting, liveAudio: true, options: on).isEmpty, "a live session hears it itself")
+    var off = on
+    off.planAhead = false
+    #expect(VoiceRouting.actions(for: .stableDraft("now open"), mode: waiting, liveAudio: false, options: off).isEmpty, "the setting off")
+    #expect(VoiceRouting.actions(for: .draft(VoiceDraft(volatile: "now open")), mode: waiting, liveAudio: false, options: off).isEmpty)
 }
 
 @Test func voiceRoutingInAConversationOtherwiseFollowsTheRunningRules() {

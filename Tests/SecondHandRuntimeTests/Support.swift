@@ -128,6 +128,9 @@ final class FakeEnvironment: SessionEnvironment, @unchecked Sendable {
     /// Runs at the start of `startCapture`.
     var beforeCaptureStart: (@Sendable () async -> Void)?
     var actorStartError: (any Error)?
+    /// The context the components carry (nil: none). One that is also an `AppLauncher` opens
+    /// apps, one that is also `TargetIdentifying` names elements.
+    var context: (any ActionContextProvider)?
     private let lock = NSLock()
     private var _makeCount = 0
     var makeCount: Int { lock.withLock { _makeCount } }
@@ -177,7 +180,7 @@ final class FakeEnvironment: SessionEnvironment, @unchecked Sendable {
         }
         let executor = self.executor
         return SessionComponents(
-            frames: frames, executor: executor, overlay: overlay, context: nil, safety: policy, audit: audit, sessions: sessions,
+            frames: frames, executor: executor, overlay: overlay, context: context, safety: policy, audit: audit, sessions: sessions,
             lifecycle: ComponentLifecycle(
                 startCapture: { [before = beforeCaptureStart, start = hook("startCapture")] in
                     await before?()

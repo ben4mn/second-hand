@@ -6,15 +6,21 @@ import SecondHandProtocol
 ///
 /// Every role counts, not only the actor: the watcher and planner see frames, and the
 /// safety model gets the task and the labels of what the agent is about to touch. With
-/// "Plan while I talk" on and a planner set, a frame goes to the planner while the user
-/// is still speaking, before a task runs.
+/// "Start while I'm still talking" on, a frame can go out while the user is still speaking,
+/// before a task runs: to the planner, and without one to the actor, whose first turn goes
+/// out on a pause (`AgentLoop.hearDraft`) when its session can take a turn back.
 public enum ScreenDestination {
     /// "Screen is sent to Anthropic while a task runs", "... and while you talk" when a
-    /// plan starts while the user speaks, or "Screen stays on this Mac".
-    public static func line(for setup: ModelSetup, compatibleBaseURL: String, planWhileTalking: Bool = false) -> String {
+    /// picture can go out while the user speaks, or "Screen stays on this Mac".
+    /// `planWhileTalking`: the setting ("Start while I'm still talking"). `actorCanRetract`: the
+    /// actor's session can take a turn back (`TurnRetracting`); every session the app builds
+    /// (the HTTP sessions) can, so it is true unless a caller knows otherwise.
+    public static func line(for setup: ModelSetup, compatibleBaseURL: String, planWhileTalking: Bool = false,
+                            actorCanRetract: Bool = true) -> String {
         let places = destinations(for: setup, compatibleBaseURL: compatibleBaseURL)
         guard !places.isEmpty else { return "Screen stays on this Mac" }
-        let when = planWhileTalking && setup.planner != nil ? "while a task runs and while you talk" : "while a task runs"
+        let early = planWhileTalking && (setup.planner != nil || actorCanRetract)
+        let when = early ? "while a task runs and while you talk" : "while a task runs"
         return "Screen is sent to \(Phrase.list(places)) \(when)"
     }
 

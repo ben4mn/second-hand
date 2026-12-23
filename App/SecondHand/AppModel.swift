@@ -1240,11 +1240,12 @@ final class AppModel {
         warmSession = nil // the controller already discarded it
     }
 
-    /// A session for planning ahead while the user talks: only with "Plan while I talk"
-    /// on, for setups with a planner that may run now. Nil otherwise.
+    /// A session to start in while the user talks (open the app they name, send the first
+    /// model turn on a pause, or plan ahead with a planner): only with "Start while I'm still
+    /// talking" on, for a setup that may run now. Nil otherwise.
     private func warmForVoice() async -> Session? {
         if let warmSession { return warmSession }
-        guard settings.voice.planWhileTalking, session == nil, commandBarOpen, setup.planner != nil, banner.mayRun(runAnyway: runAnyway),
+        guard settings.voice.planWhileTalking, session == nil, commandBarOpen, banner.mayRun(runAnyway: runAnyway),
               missingKeys.isEmpty, missingRunPermissions.isEmpty, serverProblem == nil else { return nil }
         let (s, failure) = makeSession()
         warmSession = s

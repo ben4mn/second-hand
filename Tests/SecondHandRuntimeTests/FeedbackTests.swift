@@ -209,7 +209,7 @@ import Testing
     #expect(ServerKind.of(host: "127.0.0.1") == .thisMac && ServerKind.of(host: "127.0.0.256") == .elsewhere)
 }
 
-@Test func planningWhileTheUserTalksSendsTheScreenBeforeATaskRuns() {
+@Test func startingWhileTheUserTalksSendsTheScreenBeforeATaskRuns() {
     let local = "http://localhost:11434/v1"
     let cloud = ModelSetup(actor: ModelChoice(provider: .anthropic, modelID: "a"), planner: ModelChoice(provider: .anthropic, modelID: "p"))
     #expect(ScreenDestination.line(for: cloud, compatibleBaseURL: local, planWhileTalking: true)
@@ -218,17 +218,22 @@ import Testing
         == "Screen is sent to Anthropic while a task runs")
     let noPlanner = ModelSetup(actor: ModelChoice(provider: .anthropic, modelID: "a"))
     #expect(ScreenDestination.line(for: noPlanner, compatibleBaseURL: local, planWhileTalking: true)
-        == "Screen is sent to Anthropic while a task runs", "without a planner nothing is planned ahead")
+        == "Screen is sent to Anthropic while a task runs and while you talk", "the actor's first turn goes out on a pause")
+    #expect(ScreenDestination.line(for: noPlanner, compatibleBaseURL: local, planWhileTalking: true, actorCanRetract: false)
+        == "Screen is sent to Anthropic while a task runs", "an actor session that cannot take a turn back gets no early call")
+    #expect(ScreenDestination.line(for: cloud, compatibleBaseURL: local, planWhileTalking: true, actorCanRetract: false)
+        == "Screen is sent to Anthropic while a task runs and while you talk", "the planner still plans ahead")
+    #expect(ScreenDestination.line(for: noPlanner, compatibleBaseURL: local, planWhileTalking: false)
+        == "Screen is sent to Anthropic while a task runs")
     let ollama = ModelSetup(actor: ModelChoice(provider: .openAICompatible, modelID: "h"), planner: ModelChoice(provider: .openAICompatible, modelID: "p"))
     #expect(ScreenDestination.line(for: ollama, compatibleBaseURL: local, planWhileTalking: true) == "Screen stays on this Mac")
 
-    var s = AppSettings(presetID: "fast")
-    s.setOverride(TestCatalog.slow, for: .planner)
+    let s = AppSettings(presetID: "fast")
     #expect(SetupSnapshot(settings: s, catalog: TestCatalog.catalog).screenLine.hasSuffix("and while you talk"),
-            "Plan while I talk is on by default")
+            "Start while I'm still talking is on by default, with or without a planner")
     var off = s
     off.voice.planWhileTalking = false
-    #expect(SetupSnapshot.isAffected(from: s, to: off), "the line depends on Plan while I talk")
+    #expect(SetupSnapshot.isAffected(from: s, to: off), "the line depends on Start while I'm still talking")
     #expect(SetupSnapshot(settings: off, catalog: TestCatalog.catalog).screenLine.hasSuffix("while a task runs"))
 }
 

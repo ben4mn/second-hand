@@ -1804,6 +1804,9 @@ public actor AgentLoop {
         let early = takenEarlyOpen
         takenEarlyOpen = nil
         guard let plan = await QuickRequests.prepare(text, launcher: dependencies.launcher) else { return .notQuick }
+        // An early model call was taken because the quick path could not run it: while that is
+        // still so, the model's held reply is used.
+        if adoptedEarly != nil, await !quickResolvesNow(text) { return .notQuick }
         await dropAdoptedEarly() // the loop runs it itself: an early model call is not needed
         var commands = plan.commands
         // The app the request starts with was opened while the user spoke: only the rest runs.
@@ -1974,8 +1977,8 @@ public actor AgentLoop {
         var marks = TurnMarks() // a local step's timing line has no element numbers
         _ = await finishElementRead(startElementRead(), for: frame, marks: &marks)
         guard !stopRequested, t.abort == nil, let list = heldLists[frame.encoded.frameID] else { return notRun }
-        let found = QuickRequests.matches(label, in: list.elements)
-        guard found.count == 1, let e = found.first else { return notRun }
+        // Exactly one enabled element by the label, on a list that is not cut short (`pick`).
+        guard let e = QuickRequests.pick(label, in: list) else { return notRun }
         var target = ElementTarget.idAndLabel(e.id, e.label)
         if case .element(let id, _, _) = ElementListText.pick(.label(e.label), in: list.elements), id == e.id { target = .label(e.label) }
         let command = Command.clickElement(target, button: .left, count: 1)
@@ -2192,7 +2195,7 @@ public actor AgentLoop {
                 _ = await finishElementRead(startElementRead(), for: sent.frame, marks: &marks)
                 let list = heldLists[sent.frame.encoded.frameID]
                 dropList(sent.frame.encoded.frameID)
-                guard let list, QuickRequests.matches(label, in: list.elements).count == 1 else { return false }
+                guard let list, QuickRequests.pick(label, in: list) != nil else { return false }
                 onScreen = false
             case .type:
                 guard onScreen else { return true }

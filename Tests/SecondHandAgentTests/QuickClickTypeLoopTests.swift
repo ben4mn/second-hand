@@ -196,6 +196,56 @@ struct QuickClickLoopTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
+    func aTruncatedListHandsTheRequestToTheModelEvenWithOneMatch() async throws {
+        for dropped in [0, 3] { // the walk ran out of time, or the cap cut rows
+            let desk = Desk()
+            desk.setLists([ElementSnapshot(serial: 9, pid: textEditPID, appName: "TextEdit", windowTitle: "TextEdit",
+                                           elements: [element(1, .button, "Delete", 300, 300)], truncated: true, dropped: dropped)], for: textEditPID)
+            let r = rig(desk, turns: [VM.turn(["done \"ok\""])])
+            #expect(await r.loop.run(task: "click delete") == .done(summary: "ok", verified: nil), "dropped \(dropped)")
+            #expect(await r.hands.records.isEmpty, "dropped \(dropped): another Delete may be missing from the list")
+            #expect(await r.actor.sent.count == 1)
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aDisabledMatchIsNeverClicked() async {
+        let desk = Desk()
+        var off = element(1, .button, "Delete", 300, 300)
+        off.enabled = false
+        desk.setLists([snapshot("TextEdit", pid: textEditPID, [off, element(2, .button, "Keep", 400, 300)], serial: 9)], for: textEditPID)
+        let r = rig(desk, turns: [VM.turn(["done \"ok\""])])
+        _ = await r.loop.run(task: "click delete")
+        #expect(await r.hands.records.isEmpty)
+        #expect(await r.actor.sent.count == 1, "the model takes it")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func theSameLabelInTheWindowAndASheetHandsOver() async {
+        let desk = Desk()
+        desk.setLists([snapshot("TextEdit", pid: textEditPID, [element(1, .button, "Delete", 300, 300), element(2, .button, "Delete", 500, 400)],
+                                serial: 9)], for: textEditPID) // the window's row button and the sheet's
+        let r = rig(desk, turns: [VM.turn(["done \"ok\""])])
+        _ = await r.loop.run(task: "click delete")
+        #expect(await r.hands.records.isEmpty)
+        #expect(await r.actor.sent.count == 1)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func theLabelIsLookedUpWithItsLastWordsFirst() async {
+        let desk = Desk()
+        desk.setLists([snapshot("Shop", pid: textEditPID, [element(1, .button, "Buy now", 300, 300), element(2, .button, "Buy", 400, 300)],
+                                serial: 9)], for: textEditPID)
+        let r = rig(desk)
+        #expect(await r.loop.run(task: "click buy now") == .done(summary: QuickRequests.clicked("Buy now"), verified: nil))
+        let desk2 = Desk()
+        desk2.setLists([snapshot("Mail", pid: textEditPID, [element(1, .button, "Send", 300, 300)], serial: 9)], for: textEditPID)
+        let r2 = rig(desk2)
+        #expect(await r2.loop.run(task: "click send please") == .done(summary: QuickRequests.clicked("Send"), verified: nil),
+                "no Send please: then Send")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
     func noMatchHandsTheRequestToTheModel() async throws {
         let desk = Desk()
         let r = rig(desk, turns: [VM.turn(["done \"ok\""])])

@@ -272,3 +272,49 @@ struct QuickLooksCompleteTests {
         #expect(fromAnotherThread)
     }
 }
+
+// MARK: - Second review
+
+@Suite
+struct QuickDictationTests {
+    private func parse(_ text: String) -> [QuickStep]? { QuickRequests.parse(text) }
+
+    @Test func aBareShortcutOrKeyAfterAJoinerIsPartOfTheText() {
+        for (text, typed) in [("type cut and paste", "cut and paste"), ("type search and save", "search and save"),
+                              ("type hello then delete", "hello then delete"), ("type ready and enter", "ready and enter"),
+                              ("type cut, copy and paste", "cut, copy and paste")] {
+            #expect(parse(text) == [.type(typed)], "\(text): dictated words, never a shortcut")
+        }
+    }
+
+    @Test func aTailThatStartsWithAVerbStillSplitsOff() {
+        let ret = KeyNames.chord("return")!
+        #expect(parse("type hello and press return") == [.type("hello"), .key(ret)])
+        #expect(parse("type hello then hit return") == [.type("hello"), .key(ret)])
+        #expect(parse("type hi and scroll down") == [.type("hi"), .scroll(QuickScroll(.down))])
+        #expect(parse("type hi and click send")?.count == 2)
+    }
+
+    @Test func anAbbreviationKeepsItsFullStop() {
+        for (text, typed) in [("type e.g.", "e.g."), ("type 5 p.m.", "5 p.m."), ("type see you at 5 p.m.", "see you at 5 p.m."), ("type i.e.", "i.e."),
+                              ("type hello.", "hello"), ("type example.com.", "example.com"), ("type 3.5.", "3.5")] {
+            #expect(parse(text) == [.type(typed)], "\(text)")
+        }
+    }
+
+    @Test func aLabelKeepsTheWordsThatLookPoliteForItsFirstLookup() {
+        #expect(parse("click buy now") == [.click(QuickLabel("buy", spoken: "buy now"))])
+        #expect(parse("click send please") == [.click(QuickLabel("send", spoken: "send please"))])
+        #expect(parse("click send") == [.click(QuickLabel("send"))])
+        #expect(parse("please click send") == [.click(QuickLabel("send"))], "leading words never belong to the label")
+    }
+
+    @Test func eachPartSaysWhetherItStartsWithAVerb() {
+        let parts = QuickRequests.parts("open Slack and press command k and scroll down")?.map(\.verb)
+        #expect(parts == ["open", "press", "scroll"])
+        #expect(QuickRequests.parts("delete")?.map(\.verb) == [nil])
+        #expect(QuickRequests.parts("copy that")?.map(\.verb) == [nil])
+        #expect(QuickRequests.parts("page down")?.map(\.verb) == [nil])
+        #expect(QuickRequests.parts("switch to Safari")?.map(\.verb) == ["switch to"])
+    }
+}

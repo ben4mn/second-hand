@@ -67,10 +67,15 @@ public struct QuickLabel: Hashable, Sendable {
     public var text: String
     /// The roles the role word after the label allows ("button": buttons); empty: any role.
     public var roles: Set<ElementRole>
+    /// The label with the words the request ended with that normalizing drops ("buy now" for
+    /// "click buy now"): looked up first, `text` only when it finds no single element. Nil when
+    /// nothing was dropped.
+    public var spoken: String?
 
-    public init(_ text: String, roles: Set<ElementRole> = []) {
+    public init(_ text: String, roles: Set<ElementRole> = [], spoken: String? = nil) {
         self.text = text
         self.roles = roles
+        self.spoken = spoken
     }
 }
 
@@ -153,6 +158,14 @@ public enum QuickRequests {
     /// The parts of `text` when the whole of it matches the grammar, before apps are looked up
     /// and before a click's label is looked up. Reads only the words: no I/O.
     public static func parse(_ text: String) -> [QuickStep]? {
+        parts(text)?.map(\.step)
+    }
+
+    /// `parse`, with the verb each part starts with ("open", "switch to", "press", "click",
+    /// "type", "scroll"), nil for a part that names a shortcut or a key alone ("copy that",
+    /// "delete", "page down"). For the end of a spoken request: only parts with a verb look
+    /// finished (`QuickSpeechShape`).
+    public static func parts(_ text: String) -> [(step: QuickStep, verb: String?)]? {
         let raw = words(text)
         let w = normalized(raw)
         guard let first = w.first else { return nil }
@@ -161,13 +174,22 @@ public enum QuickRequests {
         // "Can you type hello?": the question mark is the request's, not the text's.
         let lead = " " + raw[..<first.index].map { bare($0.lower) }.joined(separator: " ") + " "
         let asks = questionWrappers.contains { lead.contains(" \($0) ") }
-        var steps: [QuickStep] = []
+        var out: [(step: QuickStep, verb: String?)] = []
         for p in pieces {
             let n = normalized(p.words)
             guard !n.isEmpty, let step = step(n, raw: raw, end: p.end, asks: asks) else { return nil }
-            steps.append(step)
+            out.append((step, leadingVerb(n)))
         }
-        return steps.isEmpty ? nil : steps
+        return out.isEmpty ? nil : out
+    }
+
+    /// Every verb a part may start with, longest first.
+    static var allVerbs: [String] { (openVerbs + keyVerbs + clickVerbs + Array(typeVerbs) + ["scroll"]).sorted { $0.count > $1.count } }
+
+    /// The verb the normalized words start with, nil for none.
+    static func leadingVerb(_ n: [Word]) -> String? {
+        let p = n.map(\.lower).joined(separator: " ")
+        return allVerbs.first { p == $0 || p.hasPrefix($0 + " ") }
     }
 
     /// True when `text`, once normalized, is a whole quick request of any kind by its words
@@ -374,7 +396,9 @@ public enum QuickRequests {
         guard w[phrase].index > verb.index + 1, !opensAQuote(w[..<phrase]) else { return whole }
         let after = Array(w[(j + 1)...])
         let tail = normalized(after)
-        guard !tail.isEmpty, step(tail, raw: raw, end: end, asks: false) != nil else { return whole }
+        // Only a part that starts with a verb splits off: "type cut and paste" types all of it,
+        // never "cut" and then Command-V.
+        guard !tail.isEmpty, leadingVerb(tail) != nil, step(tail, raw: raw, end: end, asks: false) != nil else { return whole }
         return peel(Array(w[..<phrase]), raw: raw, end: w[phrase].index) + [Clause(words: after, end: end)]
     }
 
@@ -415,9 +439,9 @@ public enum QuickRequests {
         if let k = shortcut(p) { return .key(k) }
         if let rest = remainder(p, after: keyVerbs) {
             if let k = chord(spoken: rest) { return .key(k) }
-            return clickLabel(rest).map(QuickStep.click)
+            return clickLabel(rest).map { .click(withSpokenEnd($0, rest, c, raw: raw, end: end)) }
         }
-        if let rest = remainder(p, after: clickVerbs) { return clickLabel(rest).map(QuickStep.click) }
+        if let rest = remainder(p, after: clickVerbs) { return clickLabel(rest).map { .click(withSpokenEnd($0, rest, c, raw: raw, end: end)) } }
         if let verb = c.first, typeVerbs.contains(verb.lower) {
             return typedText(raw, from: verb.index + 1, to: end, asks: asks).map(QuickStep.type)
         }
@@ -460,6 +484,18 @@ public enum QuickRequests {
         "menu item": [.item], "check box": [.checkbox], "search field": [.search], "text field": [.field, .search],
     ]
 
+    /// `label` with the words normalizing dropped at the end of its part ("now", "please", "for
+    /// me" in "click buy now"), as `QuickLabel.spoken`, when there were any and they still make
+    /// a label.
+    static func withSpokenEnd(_ label: QuickLabel, _ rest: String, _ c: [Word], raw: [Word], end: Int) -> QuickLabel {
+        guard let last = c.last, last.index + 1 < end else { return label }
+        let dropped = raw[(last.index + 1)..<end].map { trimEdges($0.lower) }.filter { !$0.isEmpty }
+        guard !dropped.isEmpty, let full = clickLabel(([rest] + dropped).joined(separator: " ")), full.text != label.text else { return label }
+        var out = label
+        out.spoken = full.text
+        return out
+    }
+
     /// `[on] [the] <label> [role word]`: the label as said and the roles the role word allows. A
     /// role word alone is the label ("click the menu"). Nil when no label is left, the label
     /// ends in "the", "a" or a joiner, or it is longer than any listed label.
@@ -485,9 +521,28 @@ public enum QuickRequests {
     /// `labelKey` makes them, and of a role the role word allows. Nothing looser: no partial
     /// or fuzzy match.
     public static func matches(_ label: QuickLabel, in elements: [ScreenElement]) -> [ScreenElement] {
-        let key = labelKey(label.text)
+        matches(label.text, roles: label.roles, in: elements)
+    }
+
+    static func matches(_ text: String, roles: Set<ElementRole>, in elements: [ScreenElement]) -> [ScreenElement] {
+        let key = labelKey(text)
         guard !key.isEmpty else { return [] }
-        return elements.filter { (label.roles.isEmpty || label.roles.contains($0.role)) && labelKey($0.label) == key }
+        return elements.filter { (roles.isEmpty || roles.contains($0.role)) && labelKey($0.label) == key }
+    }
+
+    /// The one element a quick click may click in `list`, or nil (the request goes to the model):
+    /// the label with its last words first (`QuickLabel.spoken`), then without them, each
+    /// matching exactly one listed element (`matches`), which must be enabled. Never on a
+    /// truncated list (`ElementSnapshot.truncated`): the walk stopped early or the cap cut
+    /// elements, and an element with the same label may be among those not listed.
+    public static func pick(_ label: QuickLabel, in list: ElementSnapshot) -> ScreenElement? {
+        guard !list.truncated else { return nil }
+        for text in [label.spoken, label.text].compactMap({ $0 }) {
+            let found = matches(text, roles: label.roles, in: list.elements)
+            if found.count == 1 { return found[0].enabled ? found[0] : nil }
+            if found.count > 1 { return nil }
+        }
+        return nil
     }
 
     /// A label as a quick click compares it: as the element list compares labels
@@ -578,7 +633,8 @@ public enum QuickRequests {
         }
         let quoted = unquoted(text)
         if let quoted { text = quoted }
-        if !stopDropped, text.hasSuffix("."), !text.hasSuffix(".."), !endsASentenceInside(String(text.dropLast())) {
+        if !stopDropped, text.hasSuffix("."), !text.hasSuffix(".."), !endsASentenceInside(String(text.dropLast())),
+           !endsWithAnAbbreviation(String(text.dropLast())) {
             text = String(text.dropLast())
         }
         text = text.trimmingCharacters(in: .whitespaces)
@@ -608,6 +664,15 @@ public enum QuickRequests {
             return t.isEmpty ? nil : t
         }
         return nil
+    }
+
+    /// The last word is an abbreviation with full stops inside it ("e.g", "p.m", "U.S"): letters
+    /// in pieces of one or two between them. Its final full stop is part of it. "example.com"
+    /// and "3.5" are not: a full stop after them ends the sentence.
+    static func endsWithAnAbbreviation(_ s: String) -> Bool {
+        guard let last = s.split(whereSeparator: \.isWhitespace).last, last.contains(".") else { return false }
+        let pieces = last.split(separator: ".", omittingEmptySubsequences: false)
+        return pieces.count >= 2 && pieces.allSatisfy { !$0.isEmpty && $0.count <= 2 && $0.allSatisfy(\.isLetter) }
     }
 
     /// A full stop, question mark or exclamation mark followed by a space.

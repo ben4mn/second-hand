@@ -817,15 +817,15 @@ struct EarlyStartReviewTests {
     func aWaitingSessionsEarlyCallIsTakenAndItsHeldCommandsRun() async throws {
         let (rig, run) = await waitingRig([VM.turn(["click 10,10"]), VM.turn(["done \"clicked\""])])
         await rig.loop.userStartedSpeaking()
-        await rig.loop.hearDraft("drag the blue file to the bin", stable: true)
+        await rig.loop.hearDraft("click the blue button", stable: true)
         #expect(await eventually { await rig.actor.sent.count == 2 })
         #expect(await rig.hands.records.isEmpty, "held")
-        await rig.loop.userFinishedSpeaking(Utterance(text: "Drag the blue file to the bin."))
+        await rig.loop.userFinishedSpeaking(Utterance(text: "Click the blue button."))
         #expect(await eventually { await rig.actor.sent.count == 3 })
         await rig.loop.endConversation()
         _ = await run.value
         let sent = await rig.actor.sent
-        #expect(sent[1].userText == "drag the blue file to the bin")
+        #expect(sent[1].userText == "click the blue button")
         #expect(sent[1].notes.first == .nextRequest)
         #expect(sent[2].receipts.map(\.modelText) == ["#1 ok"], "the held click ran")
         #expect(await rig.hands.records.count == 1)
@@ -919,5 +919,22 @@ struct EarlyQuickDraftTests {
         let rig = Rig(turns: [VM.turn(["done \"x\""])], settings: .early, targets: desk, launcher: desk)
         await rig.loop.hearDraft("open Photoshop Express please", stable: true)
         #expect(await eventually { await rig.actor.sent.count == 1 }, "no such app: the quick path cannot run it")
+    }
+}
+
+@Suite(.serialized)
+struct EarlyQuickDraftTakenTests {
+    @Test(.timeLimit(.minutes(1)))
+    func aQuickClickThatCannotRunUsesTheHeldReply() async throws {
+        let desk = Desk()
+        let list = FakeElementSource(snapshot: FakeElementSource.makeSnapshot([(.button, "Cancel", CGRect(x: 300, y: 300, width: 80, height: 30))]))
+        let rig = Rig(turns: [VM.turn(["click 10,10"]), VM.turn(["done \"sent\""])], settings: .early, targets: desk, elements: list, launcher: desk)
+        await rig.loop.hearDraft("click the send button", stable: true)
+        #expect(await eventually { await rig.actor.sent.count == 1 }, "no Send listed: the early call goes out")
+        #expect(await rig.loop.run(task: "Click the send button.") == .done(summary: "sent", verified: nil))
+        #expect(await rig.actor.retractions == 0, "the quick path cannot run it: the held reply is used")
+        #expect(await rig.actor.sent.count == 2, "the early turn, then the turn after its click")
+        #expect(await rig.hands.records.map(\.command.command) == [.click(at: ActionPoint(10, 10), button: .left, count: 1)],
+                "the held click ran")
     }
 }

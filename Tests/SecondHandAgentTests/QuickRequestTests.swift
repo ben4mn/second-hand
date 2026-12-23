@@ -159,7 +159,8 @@ struct QuickRequestGrammarTests {
 
     /// The new kinds need no app lookup.
     @Test func clicksTypingAndShortcutsNeedNoLauncher() async {
-        let got = await QuickRequests.plan("click send and type hi and copy", launcher: nil)
+        // A bare shortcut after a typed text is part of the text: the chord here has a verb.
+        let got = await QuickRequests.plan("click send and type hi and press command c", launcher: nil)
         #expect(got == [.click(QuickLabel("send")), .type("hi"), .key(chord("cmd+c"))])
     }
 

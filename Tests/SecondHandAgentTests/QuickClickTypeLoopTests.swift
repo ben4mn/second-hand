@@ -438,19 +438,17 @@ struct QuickClickSafetyTests {
         }
     }
 
-    /// "the send" is a noun to the request's words (docs/brain.md), so this one asks.
+    /// "the send" is a noun to the request's words, but "click the send button" names the
+    /// control by its title (docs/brain.md, the named-control rule): no prompt.
     @Test(.timeLimit(.minutes(1)))
-    func clickTheSendButtonStillAsks() async throws {
+    func clickTheSendButtonIsApprovedByNamingTheControl() async throws {
         let desk = Desk()
         desk.setLists([Self.mail], for: textEditPID)
         let r = rig(desk, roles: Self.safetyAsks, context: Self.sendButton)
-        let loop = r.loop
-        let run = Task { await loop.run(task: "click the send button") }
-        #expect(await waitForConfirmation(loop) != nil)
-        await loop.confirmPending(true)
-        #expect(await run.value == .done(summary: "Clicked Send.", verified: nil))
-        let verdict = await r.audit.records.first { $0.command.hasPrefix("click") }?.verdict
-        #expect(verdict == "confirm")
+        #expect(await r.loop.run(task: "click the send button") == .done(summary: "Clicked Send.", verified: nil))
+        let line = try #require(await r.audit.records.first { $0.command.hasPrefix("click") })
+        #expect(line.verdict == "allow")
+        #expect(line.reason == SafetyVerdict.requestApprovedReason)
     }
 
     @Test(.timeLimit(.minutes(1)))

@@ -733,3 +733,27 @@ func theDefaultShapeMarksTrailingConnectives(text: String, shape: SpeechShape) {
     _ = u.receive(heard("", final: true, 0, 0.5), at: at(500))
     #expect(u.draft.isEmpty)
 }
+
+// MARK: - Speech starts with words, never with sound alone
+
+/// A cough, a click or music is sound the detector hears as speech: it never starts an
+/// utterance (`speechStarted`, which barges in on a running step). Only recognised words do.
+@Test func soundWithoutWordsNeverStartsSpeech() {
+    var t = UtteranceTracker()
+    var events: [VoiceEvent] = []
+    // The detector hears 1.5 s of "speech" and then silence; the recognizer finds no words.
+    for i in 1...15 {
+        let s = Double(i) / 10
+        events += t.receive(VoiceActivity(through: s, speechEnd: s), at: at(i * 100))
+    }
+    for i in 16...40 {
+        let s = Double(i) / 10
+        events += t.receive(VoiceActivity(through: s, speechEnd: 1.5), at: at(i * 100))
+        events += t.advance(to: at(i * 100))
+    }
+    events += t.receive(TranscriptResult(text: "", isFinal: true, start: 0, end: 2), at: at(4100))
+    events += t.receive(TranscriptResult(text: "...", isFinal: false, start: 0, end: 2), at: at(4200))
+    #expect(!events.contains(.speechStarted), "no words, no start: \(events)")
+    #expect(!t.isSpeaking)
+    #expect(t.receive(heard("open notes", 4.0, 4.6), at: at(4700)).first == .speechStarted, "the first recognised word starts it")
+}

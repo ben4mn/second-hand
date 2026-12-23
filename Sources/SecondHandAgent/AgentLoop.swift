@@ -656,9 +656,12 @@ public actor AgentLoop {
         var source: AnswerSource
         var arrivedAt: MonotonicInstant
         /// Spoken: when its last words were recognised, and the end pause then in force
-        /// (`Utterance.lastWordsAt`, `Utterance.endPauseMs`), for the timing log.
+        /// (`Utterance.lastWordsAt`, `Utterance.endPauseMs`), the silence measured and the rule
+        /// that ended it (`silenceMs`, `endedBy`), for the timing log.
         var lastWordsAt: MonotonicInstant? = nil
         var endPauseMs: Int? = nil
+        var silenceMs: Int? = nil
+        var endedBy: UtteranceEndRule? = nil
     }
     /// The number of the request running now (or the last one), from 1.
     public private(set) var requestNumber = 1
@@ -694,7 +697,7 @@ public actor AgentLoop {
     private var quickFinished: [String] = []
     /// For a spoken request: from its last recognised words to its start, and the end pause
     /// in force; written on the request's first timing line.
-    private var requestSpeech: (toRequestMs: Double, endPauseMs: Int?)?
+    private var requestSpeech: (toRequestMs: Double, endPauseMs: Int?, silenceMs: Int?, endedBy: UtteranceEndRule?)?
 
     // Starting while the user talks (`hearDraft`)
     /// `run` has been called: the first request is no longer spoken in advance.
@@ -765,7 +768,8 @@ public actor AgentLoop {
         requestedAt = requested
         // From the last words to when the run was requested (the caller's start, not ours).
         requestSpeech = spoken?.lastWordsAt.map {
-            (TurnTiming.milliseconds(requested.nanoseconds >= $0.nanoseconds ? requested.nanoseconds - $0.nanoseconds : 0), spoken?.endPauseMs)
+            (TurnTiming.milliseconds(requested.nanoseconds >= $0.nanoseconds ? requested.nanoseconds - $0.nanoseconds : 0), spoken?.endPauseMs,
+             spoken?.silenceMs, spoken?.endedBy)
         }
         pausedSince = nil
         pausedNanoseconds = 0
@@ -1206,7 +1210,8 @@ public actor AgentLoop {
             if nextRequestWaiter != nil { startIdleClock() } // nothing to act on: the limit starts again
             return
         }
-        deliverNextRequest(NextRequest(text: text, source: .voice, arrivedAt: clock.now(), lastWordsAt: u.lastWordsAt, endPauseMs: u.endPauseMs))
+        deliverNextRequest(NextRequest(text: text, source: .voice, arrivedAt: clock.now(), lastWordsAt: u.lastWordsAt, endPauseMs: u.endPauseMs,
+                                       silenceMs: u.silenceMs, endedBy: u.endedBy))
     }
 
     /// The next request starts: per-request counters start again, and its first turn carries
@@ -1215,7 +1220,7 @@ public actor AgentLoop {
     private func beginRequest(_ r: NextRequest) async {
         let startedAt = clock.now()
         requestSpeech = r.lastWordsAt.map { (TurnTiming.milliseconds(startedAt.nanoseconds >= $0.nanoseconds ? startedAt.nanoseconds - $0.nanoseconds : 0),
-                                             r.endPauseMs) }
+                                             r.endPauseMs, r.silenceMs, r.endedBy) }
         requestNumber += 1
         task = r.text
         turnNumber = 0
@@ -2409,6 +2414,8 @@ public actor AgentLoop {
         line.local = local ? 1 : nil
         line.lastSpeechToRequestMs = speech?.toRequestMs
         line.speechEndPauseMs = speech?.endPauseMs
+        line.speechSilenceMs = speech?.silenceMs
+        line.speechEndedBy = speech?.endedBy?.rawValue
         line.earlyRequestMs = early?.sentBeforeMs
         line.earlyRequest = line.earlyRequestMs == nil ? nil : 1
         line.earlyCallsCancelled = (early?.cancelled ?? 0) > 0 ? early?.cancelled : nil

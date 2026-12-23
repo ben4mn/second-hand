@@ -105,8 +105,15 @@ public struct TurnTiming: Hashable, Sendable, Codable {
     /// when the speech source does not say when the words came.
     public var lastSpeechToRequestMs: Double?
     /// With `lastSpeechToRequestMs`: the pause that ended the utterance, as the speech source
-    /// had it then (`Utterance.endPauseMs`).
+    /// had it then (`Utterance.endPauseMs`: the user's setting, shorter or longer for words that
+    /// look finished or not).
     public var speechEndPauseMs: Int?
+    /// With it: the silence measured when the utterance ended (`Utterance.silenceMs`), and which
+    /// rule ended it (`Utterance.endedBy`, `UtteranceEndRule.rawValue`: 1 the pause in the audio,
+    /// 2 the recognizer's pause, 3 the backstop, 4 listening stopped). Absent when the source does
+    /// not say.
+    public var speechSilenceMs: Int?
+    public var speechEndedBy: Int?
     /// 1 on the first line of a request whose first model turn went out before the user had
     /// finished speaking it (`AgentLoop.hearDraft`), and was used. Absent otherwise.
     public var earlyRequest: Int?

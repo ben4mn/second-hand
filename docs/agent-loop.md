@@ -1055,8 +1055,9 @@ or more requests. Off, every behaviour, every prompt byte and every timing line 
   and no talk-over the questions are byte for byte as before.
 - **The timing log** numbers each turn's request (`request`, below). A spoken request's
   first line says how long after its last recognised words it started
-  (`lastSpeechToRequestMs`) and the end pause in force (`speechEndPauseMs`); the utterance
-  carries both (`Utterance.lastWordsAt`, `Utterance.endPauseMs`, docs/ears.md).
+  (`lastSpeechToRequestMs`), the end pause in force (`speechEndPauseMs`), the silence measured
+  and the rule that ended it (`speechSilenceMs`, `speechEndedBy`); the utterance carries them
+  (`Utterance.lastWordsAt`, `.endPauseMs`, `.silenceMs`, `.endedBy`, docs/ears.md).
 
 ## Voice (docs/ears.md)
 
@@ -1186,7 +1187,8 @@ empty reply, a retryable error) has a line for each try.
 | `labelClicks` | of `elementClicks`, those whose element was picked by its label (`click "4"`, `click e2 "4"`); never the label itself |
 | `local` | 1 on the line of a quick request's local step: the loop ran the request itself, `requestsSent` is 0, and there is no picture sent and no element list sent (a quick click reads one, and its numbers are not on the line); absent on a model's turn |
 | `lastSpeechToRequestMs` | on the first line of a spoken request: from the arrival of its last recognised words to the start of the request (a next request: when the loop takes it; the first: when the session was asked to run it, through `VoiceHooks.commitSpoken` and `Session.run(task:spoken:)`, before its components are built); absent for a typed request |
-| `speechEndPauseMs` | with it: the pause that ended the utterance, as the tracker had it then (`UtteranceTracker.Settings.endSilenceMs`) |
+| `speechEndPauseMs` | with it: the pause that ended the utterance, as the tracker had it then (`Utterance.endPauseMs`: the user's "End-of-speech pause" adjusted for the words, `UtteranceTracker.Settings.endPause(for:)`: 350 ms for words that look finished, the setting when it cannot tell, the setting plus 700 ms for words that clearly go on) |
+| `speechSilenceMs`, `speechEndedBy` | with it: the silence measured when the utterance ended (`Utterance.silenceMs`: in the raw audio for the audio pause, on the recognizer's clock otherwise), and the rule that ended it (`Utterance.endedBy`, `UtteranceEndRule.rawValue`: 1 the pause in the audio, 2 the recognizer's pause, 3 the backstop, 4 listening stopped); absent when the source does not say |
 | `earlyRequest`, `earlyRequestMs` | on the first line of a request: 1, and how many ms before the request started (the end of the utterance) its first model turn went out, when that turn was sent while the user was still speaking and used ("Starting while the user talks"); absent otherwise |
 | `earlyCallsCancelled` | on the first line of a request: the model calls started early for it and taken back (newer words, other final words, another app in front); absent when none was |
 | `appOpenedEarly` | 1 on the first line of a request whose first app was opened while the user was still speaking, and that still begins with it; absent otherwise |

@@ -356,7 +356,7 @@ struct QuickRequestLoopTests {
         rig.clock.freeze()
         let now = rig.clock.now()
         let words = MonotonicInstant(nanoseconds: now.nanoseconds - 950_000_000) // 950 ms before
-        await rig.loop.userFinishedSpeaking(Utterance(text: "Open Slack.", lastWordsAt: words, endPauseMs: 800))
+        await rig.loop.userFinishedSpeaking(Utterance(text: "Open Slack.", lastWordsAt: words, endPauseMs: 350, silenceMs: 372, endedBy: .audioPause))
         rig.clock.thaw()
         #expect(await eventually {
             let number = await rig.loop.requestNumber
@@ -373,7 +373,11 @@ struct QuickRequestLoopTests {
         let spoken = try #require(lines[1].lastSpeechToRequestMs)
         #expect(spoken >= 950)
         #expect(spoken < 1200)
-        #expect(lines[1].speechEndPauseMs == 800)
+        #expect(lines[1].speechEndPauseMs == 350, "the pause in force for these words")
+        #expect(lines[1].speechSilenceMs == 372)
+        #expect(lines[1].speechEndedBy == UtteranceEndRule.audioPause.rawValue)
+        #expect(lines[0].speechSilenceMs == nil, "a typed request")
+        #expect(lines[0].speechEndedBy == nil)
         #expect(lines[1].local == 1)
     }
 
@@ -387,7 +391,7 @@ struct QuickRequestLoopTests {
         let rig = Rig(turns: [], settings: s, targets: desk, launcher: desk)
         let now = rig.clock.now()
         let words = MonotonicInstant(nanoseconds: now.nanoseconds - 700_000_000)
-        let spoken = Utterance(text: "Open Slack.", lastWordsAt: words, endPauseMs: 800)
+        let spoken = Utterance(text: "Open Slack.", lastWordsAt: words, endPauseMs: 800, silenceMs: 815, endedBy: .recognizerPause)
         // The session took 200 ms to start: the request began then, not when the loop started.
         _ = await rig.loop.run(task: "Open Slack.", startupNanoseconds: 200_000_000, spoken: spoken)
         rig.loop.flushTimingLog()
@@ -397,6 +401,8 @@ struct QuickRequestLoopTests {
         #expect(ms >= 500)
         #expect(ms < 650)
         #expect(lines[0].speechEndPauseMs == 800)
+        #expect(lines[0].speechSilenceMs == 815)
+        #expect(lines[0].speechEndedBy == UtteranceEndRule.recognizerPause.rawValue)
     }
 }
 

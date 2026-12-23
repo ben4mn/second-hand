@@ -603,6 +603,16 @@ struct GeneralPane: View {
                                                                          set: { v in model.update { $0.showOverlay = v } }))
             }
 
+            Section(RequestApprovalCopy.header) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle(RequestApprovalCopy.title, isOn: Binding(get: { model.settings.requestCanApprove },
+                                                                    set: { v in model.update { $0.requestCanApprove = v } }))
+                    Text(RequestApprovalCopy.caption)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
             Section {
                 ForEach(model.settings.blockedApps, id: \.self) { id in
                     HStack {

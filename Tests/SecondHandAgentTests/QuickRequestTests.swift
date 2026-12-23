@@ -114,24 +114,18 @@ struct QuickRequestGrammarTests {
             "scroll",
             "open the message from Clay",
             "open Slack and message Clay",
-            "press the blue button",
             "go to example.com",
-            "type hello",
             "scroll to the bottom of the page and click Save",
             "open Code", // two apps have that name
             "open settings", // the app is called System Settings
-            "press enter twice",
-            "press 4 =",
-            "open slack and type hello",
             "open slack and press command k and press return and scroll down and press tab", // five parts
             "search for Clay",
-            "click Save",
             "open a new tab",
             "scroll down to the comments",
             "show me the money",
-            "hit the road",
-            "tap on save",
             "go to the next page",
+            "type the date",
+            "type hello in the box",
             "launch Slack, Safari",
             "press command k then",
             "open slack and",
@@ -141,6 +135,32 @@ struct QuickRequestGrammarTests {
             let got = await plan(text)
             #expect(got == nil, "\(text)")
         }
+    }
+
+    /// Requests that went to the model before clicks by label and typing were quick requests: a
+    /// click's label is looked up only when it runs (with no one element by that label, the
+    /// model takes the request then).
+    @Test func clicksAndTypingAreQuickRequestsNow() async {
+        let table: [(String, [QuickCommand])] = [
+            ("click Save", [.click(QuickLabel("save"))]),
+            ("tap on save", [.click(QuickLabel("save"))]),
+            ("press the blue button", [.click(QuickLabel("blue", roles: [.button]))]),
+            ("press enter twice", [.click(QuickLabel("enter twice"))]),
+            ("press 4 =", [.click(QuickLabel("4 ="))]),
+            ("hit the road", [.click(QuickLabel("road"))]),
+            ("type hello", [.type("hello")]),
+            ("open slack and type hello", [.openApp("Slack"), .type("hello")]),
+        ]
+        for (text, expected) in table {
+            let got = await plan(text)
+            #expect(got == expected, "\(text)")
+        }
+    }
+
+    /// The new kinds need no app lookup.
+    @Test func clicksTypingAndShortcutsNeedNoLauncher() async {
+        let got = await QuickRequests.plan("click send and type hi and copy", launcher: nil)
+        #expect(got == [.click(QuickLabel("send")), .type("hi"), .key(chord("cmd+c"))])
     }
 
     /// Without a way to look apps up, no app is opened by name; keys and scrolls still are.

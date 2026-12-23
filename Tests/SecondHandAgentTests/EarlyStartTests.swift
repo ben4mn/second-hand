@@ -449,10 +449,11 @@ struct EarlyCallTests {
         let desk = Desk()
         let rig = Rig(turns: [VM.turn(["click 10,10", "done \"early\""]), VM.turn(["done \"fresh\""])], settings: .early, targets: desk,
                       launcher: desk)
-        await rig.loop.hearDraft("click the blue button", stable: true)
+        // Not a quick request (a click by label is one, and makes no early call).
+        await rig.loop.hearDraft("find the blue button", stable: true)
         #expect(await eventually { await rig.actor.finishedAt.count == 1 })
         desk.bringToFront(safariPID) // the user switched apps while talking
-        #expect(await rig.loop.run(task: "click the blue button") == .done(summary: "fresh", verified: nil))
+        #expect(await rig.loop.run(task: "find the blue button") == .done(summary: "fresh", verified: nil))
         #expect(await rig.actor.retractions == 1)
         #expect(await rig.hands.records.isEmpty)
     }

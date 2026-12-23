@@ -1810,7 +1810,7 @@ public actor AgentLoop {
         guard let sent = await encodeLatest(for: actorCaps) else { return .notQuick }
         var expected = ExpectedFocus.unchecked
         var working: Int32?
-        if commands.contains(where: \.isKey), let targets = dependencies.targets {
+        if commands.contains(where: \.isKeyboard), let targets = dependencies.targets {
             let focus = await focusOutsideUs(targets)
             expected = focus.map { $0.isUsableFocus ? .reading($0, .seen) : .none } ?? .none
             working = focus?.frontmostPID
@@ -1828,6 +1828,7 @@ public actor AgentLoop {
         t.modelFinished.set() // no model turn: nothing to interrupt
         t.expectedFocus = expected
         t.workingApp = working
+        t.typingNeedsTextFocus = true // a quick `type` only into an element that takes typing
         turn = t
         if state == .thinking { handle(.firstCommand) }
         var lines: [String] = []
@@ -1837,11 +1838,12 @@ public actor AgentLoop {
             let seq = i + 1
             // `open-app` uses what the check found a moment ago: no second lookup.
             if case .openApp(let name) = q, let found = plan.apps[name] { t.lookedUp[seq] = found }
-            guard let c = await quickCommand(q, seq: seq, turn: t) else {
-                if case .scroll(let s) = q {
-                    lines.append(Command.scroll(dy: s.dy, dx: s.dx, at: nil).line)
+            let part = await quickPart(q, seq: seq, turn: t)
+            guard case .command(let c, let clicked) = part else {
+                if case .notRun(let line, let reason) = part {
+                    lines.append(line)
                     let now = clock.now()
-                    addReceipt(Receipt(seq: seq, outcome: .failed(reason: QuickRequests.noWindowToScroll), startedAt: now, finishedAt: now), t)
+                    addReceipt(Receipt(seq: seq, outcome: .failed(reason: reason), startedAt: now, finishedAt: now), t)
                 }
                 break
             }
@@ -1849,7 +1851,7 @@ public actor AgentLoop {
             await process(c, parsedAt: clock.now(), turn: t)
             // A part that did not work ends the chain: the rest would go somewhere unplanned.
             guard t.receipts.last(where: { $0.seq == seq })?.outcome == .ok else { break }
-            words.append(t.openAppWords[seq] ?? QuickRequests.summary(q))
+            words.append(t.openAppWords[seq] ?? clicked.map(QuickRequests.clicked) ?? QuickRequests.summary(q))
         }
         sink.finish()
         turn = nil
@@ -1907,7 +1909,8 @@ public actor AgentLoop {
     }
 
     /// One part of a quick request as the command a model would write, bound to the step's
-    /// frame. Nil for a scroll with no window to scroll in (`scrollPoint`).
+    /// frame. Nil for a scroll with no window to scroll in (`scrollPoint`), and for a click
+    /// (`quickClick` writes it).
     private func quickCommand(_ q: QuickCommand, seq: Int, turn t: TurnState) async -> ParsedCommand? {
         let command: Command
         switch q {
@@ -1918,8 +1921,57 @@ public actor AgentLoop {
         case .scroll(let s):
             guard let at = await scrollPoint(t) else { return nil }
             command = .scroll(dy: s.dy, dx: s.dx, at: at)
+        case .type(let text):
+            command = .type(text)
+        case .click:
+            return nil
         }
         return ParsedCommand(seq: seq, frame: t.sentFrame.encoded.frameID, sourceLine: command.line, command: command)
+    }
+
+    /// A quick request's part as a command (and, for a click, the label of the element it
+    /// names), or the line it would be and why it does not run.
+    private enum QuickPart {
+        case command(ParsedCommand, clicked: String?)
+        case notRun(line: String, reason: String)
+    }
+
+    private func quickPart(_ q: QuickCommand, seq: Int, turn t: TurnState) async -> QuickPart {
+        if case .click(let label) = q { return await quickClick(label, seq: seq, turn: t) }
+        if let c = await quickCommand(q, seq: seq, turn: t) { return .command(c, clicked: nil) }
+        // Only a scroll has no command here: it found no window to scroll in.
+        var line = ""
+        if case .scroll(let s) = q { line = Command.scroll(dy: s.dy, dx: s.dx, at: nil).line }
+        return .notRun(line: line, reason: QuickRequests.noWindowToScroll)
+    }
+
+    /// A quick click: the one listed element `label` names (`QuickRequests.matches`), clicked as
+    /// a model's `click "Label"` is (`click eN "Label"` when another listed element shares the
+    /// label and a role word ruled it out), so the pick, the click and the review are one path.
+    /// The list is read for the step's picture; once a part before it ran input, for a new
+    /// picture taken after the settle wait, as a model's next turn would see the screen. Not
+    /// run when there is no list, or no one element by that label.
+    private func quickClick(_ label: QuickLabel, seq: Int, turn t: TurnState) async -> QuickPart {
+        let notRun = QuickPart.notRun(line: Command.clickElement(.label(label.text), button: .left, count: 1).line,
+                                      reason: QuickRequests.noOneElement(label.text))
+        var frame = t.sentFrame
+        if t.inputExecuted > 0 {
+            if !t.settledAfterLastInput {
+                await settleAfterTurn(t, turn: t.number)
+                t.settledAfterLastInput = true
+            }
+            guard !stopRequested, t.abort == nil, let fresh = await encodeLatest(for: actorCaps) else { return notRun }
+            frame = fresh.frame
+        }
+        var marks = TurnMarks() // a local step's timing line has no element numbers
+        _ = await finishElementRead(startElementRead(), for: frame, marks: &marks)
+        guard !stopRequested, t.abort == nil, let list = heldLists[frame.encoded.frameID] else { return notRun }
+        let found = QuickRequests.matches(label, in: list.elements)
+        guard found.count == 1, let e = found.first else { return notRun }
+        var target = ElementTarget.idAndLabel(e.id, e.label)
+        if case .element(let id, _, _) = ElementListText.pick(.label(e.label), in: list.elements), id == e.id { target = .label(e.label) }
+        let command = Command.clickElement(target, button: .left, count: 1)
+        return .command(ParsedCommand(seq: seq, frame: frame.encoded.frameID, sourceLine: command.line, command: command), clicked: e.label)
     }
 
     /// Where a quick scroll goes: the center of the front app's focused window, in the step's
@@ -3036,6 +3088,12 @@ public actor AgentLoop {
             await refuseUnseen(c, h, verdict: verdict, context: context, turn: t)
             return
         }
+        if t.typingNeedsTextFocus, let first = steps?.first, Self.isTypedText(first), !Self.focusTakesText(t.expectedFocus) {
+            // A quick `type`: only into an element known to take typing (without element
+            // identities nothing is known, so it does not run).
+            await refuseUnseen(c, .noFocus, verdict: verdict, context: context, turn: t)
+            return
+        }
         t.frameBeforeLastInput = dependencies.frames.latest()?.id ?? frameID
         if t.frameBeforeFirstInput == nil { t.frameBeforeFirstInput = t.frameBeforeLastInput }
         var receipt = if let steps { await runKeyboard(c, steps: steps, mapper: mapper, turn: t) } else { await execute(c, mapper: mapper) }
@@ -3410,6 +3468,12 @@ public actor AgentLoop {
         }
         guard let now = last, now.isUsableFocus, now.pid == before.pid else { return nil }
         return now
+    }
+
+    /// The expected focus is a reading of an element that takes typing.
+    static func focusTakesText(_ expected: ExpectedFocus) -> Bool {
+        if case .reading(let e, _) = expected { return e.takesText == true }
+        return false
     }
 
     /// The focus is an element that takes typing, in app `app` and in the working app.
@@ -5116,6 +5180,8 @@ private final class TurnState {
     var promptRecord: PromptRecord?
     /// Where this turn's keys and typing may go: one expected focus ("see before you type").
     var expectedFocus = ExpectedFocus.unchecked
+    /// A quick request's step: typed text goes only where the focus is read to take it.
+    var typingNeedsTextFocus = false
     /// The app in front that keys and typing may go to (rule 4): the one in front in the turn's
     /// frame, then the one a click put the focus in or `open-app` brought to the front.
     var workingApp: Int32?

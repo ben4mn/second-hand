@@ -551,8 +551,9 @@ secondhand permissions
   if needed and needs no microphone.
 - `elements` takes one element-list snapshot of the front window (docs/hands.md, "The
   element list"; default budget 80 ms and cap 150, `--budget-ms` and `--max` change them)
-  and prints the app's name, the count, the time the read took and whether it was cut short:
-  `app: Calculator`, `elements: 34`, `time: 12.3 ms`, `truncated: no`. With `--list` it also
+  and prints the app's name, the count, the time the read took, whether it was cut short, and
+  how many elements the walk saw and the cut dropped: `app: Calculator`, `elements: 34`,
+  `time: 12.3 ms`, `truncated: no`, `seen: 34`, `dropped: 0`. With `--list` it also
   prints the list as the model would read it, centers in screen points. It reads only: no
   model, no server, no input, and it never asks an app to build its web tree. Exit 1 when
   there is no list (no usable front window, or Accessibility is not allowed for the terminal).

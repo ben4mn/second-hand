@@ -934,6 +934,7 @@ empty reply, a retryable error) has a line for each try.
 | `elementsMs` | the element list's read, from its start to the snapshot (or, too late, to when the request stopped waiting); absent when the turn asked for no list (setting off, no element source) |
 | `elementsCount` | elements in the list sent with the picture; 0 when the read gave none, came too late, or none lay on the picture; absent when no list was asked for |
 | `elementsTruncated` | the read stopped at its budget or cap (`true`/`false`); absent when no snapshot came |
+| `elementsSeen`, `elementsDropped` | elements the read found that the list could show, before the cut, and of them those the cut left out (the element cap, rows over the row cap; `ElementSnapshot.seen`, `.dropped`, docs/hands.md "When the list is cut"); counted before the picture filter, so `elementsSeen` minus `elementsDropped` can exceed `elementsCount`; absent when no snapshot came; in the timing log only, not in `--latency-json` |
 | `elementClicks`, `pointClicks` | clicks that ran with an `ok` receipt: on listed elements (found and clicked), and by coordinates or where the pointer is |
 | `labelClicks` | of `elementClicks`, those whose element was picked by its label (`click "4"`, `click e2 "4"`); never the label itself |
 

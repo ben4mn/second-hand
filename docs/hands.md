@@ -247,8 +247,9 @@ let place = await source.locate(ElementID(7), in: snap!)   // .success(frame) or
 ```
 
 **What a snapshot holds.** `ElementSnapshot`: a serial number, the app's pid and name, the
-window title, the elements in reading order, `truncated`, and how long the read took
-(`elapsedMs`). Each `ScreenElement` has an id (1-based, `e1`...), a one-word role, a label
+window title, the elements in reading order, `truncated`, how long the read took
+(`elapsedMs`), and `dropped`: the elements the walk found that the cut left out (`seen` is
+the listed ones plus the dropped ones). Each `ScreenElement` has an id (1-based, `e1`...), a one-word role, a label
 of at most 40 characters on one line, its frame in screen points, and `enabled`. Ids
 mean something only inside their own snapshot.
 
@@ -259,30 +260,64 @@ or a menu from its menu bar, only that menu, since a click anywhere else just cl
 Nothing at all when the front app is Second Hand itself, when it has no window, or
 when Accessibility is not granted.
 
-**How.** On its own queue, off the main thread. A breadth-first walk from each root, one
-batched read per element (`AXUIElementCopyMultipleAttributeValues`: role, subrole, title,
-description, help, placeholder, enabled, position, size), and the children only of
-containers. Tables and outlines give their visible rows, at most 400 children are read
-from any element, and a container whose frame lies outside what is visible is not opened.
-Every element gets a messaging timeout of at most 0.15 s, so one slow app cannot hold up
-the walk for long. The walk stops at the time budget (default 80 ms) or the cap (default
-150 elements) and marks the snapshot `truncated`; it makes no call once the budget is
-spent, so it never blocks longer than the budget plus one call. At most 30 rows are kept.
+**How.** On its own queue, off the main thread. A walk from each root, one batched read per
+element (`AXUIElementCopyMultipleAttributeValues`: role, subrole, title, description, help,
+placeholder, enabled, position, size), and the children only of containers. Tables and
+outlines give their visible rows, at most 400 children are read from any element, a
+container whose frame lies outside what is visible is not opened, and a container more
+than 60 levels down is not opened either. Every element gets a messaging timeout of at most
+0.15 s, so one slow app cannot hold up the walk for long. It makes no call once the time
+budget (default 80 ms) is spent, so it never blocks longer than the budget plus one call.
+
+**The walk's order.** Breadth first (by depth, then in document order), except inside long
+lists. A long list is a list, table, outline, grid or column browser, or any other container
+with more than 50 children below the root (`ElementRules.isLongList`; a web area never
+counts by its size). What lies inside a long list waits until the rest of the window has been
+read, and a long list inside one waits again (up to three levels). So the window's own
+controls (a top bar with its search field, a toolbar, a composer under a conversation) are
+reached first, even when they sit deeper than hundreds of rows or messages, and the time
+budget runs out in the long lists, not before the chrome. The walk also stops once it has
+found twice the cap (300 by default).
+
+**The element with keyboard focus.** The app's focused element is read in the same call as
+its windows (`AXFocusedUIElement`). The walk reads it once more before it starts, so it is
+listed even when the walk does not get to it in time; when the walk meets it, it is listed
+once, from there. It is exempt from the row cap. When the walk read the whole window and did
+not meet it, it lies elsewhere and is not listed.
+
+**When the list is cut.** At most 150 elements (the cap) and at most 30 rows are kept. When
+more are found the cut keeps them in this order, in document order inside each class
+(`ElementRules.rank`):
+
+1. the element with keyboard focus;
+2. places to type: text fields and areas, search fields, combo boxes, password fields;
+3. controls outside long lists: buttons, menu and pop-up buttons, tabs, toolbar items,
+   links, check boxes, radio buttons, switches, sliders, menu items;
+4. rows, and every element inside a long list (a conversation's links and buttons, a feed's).
+
+Visible rows over the row cap are dropped as they are found (they are not read further). The
+kept elements are then listed in reading order as before, so a list that is not cut is the
+same as it always was. `truncated` is true when the cut dropped any (`dropped` above 0) or the
+walk stopped before it read everything it could reach (the budget, the depth limit, twice the
+cap). Static text, cells and plain list items are never listed: only their rows are.
 
 **What is kept.** Buttons and disclosure triangles, links, text fields and areas, search
-fields, combo boxes, password fields, check boxes, radio buttons, tabs (radio buttons of
-a tab group), pop-up and menu buttons, menu items of an open menu, sliders and rows of
-lists and tables. An element is kept only when it is visible: at least 6 points each way
+fields (role word `search`: a text field or combo box with the subrole `AXSearchField`),
+combo boxes, password fields, check boxes, radio buttons, tabs (radio buttons of a tab
+group), pop-up and menu buttons, menu items of an open menu, sliders and rows of lists and
+tables. An element is kept only when it is visible: at least 6 points each way
 inside its window (and inside any scroll area or web page viewport around it) with its
 center inside the window and on a screen. Controls are not opened: what is inside a
 button is not read. Web content is walked the same way (links, buttons, fields).
 
-**Labels.** The title, else the description, else a short text value (40 characters at
-most, such as a pop-up button's choice), else the help text. A text field with none of
-those uses its placeholder, else `(empty)` or the first 30 characters of its value. A row
-or a link with no label takes the first text inside it (its cell's text). Elements with
-no label are left out, except text fields. Whitespace runs become one space and labels
-over 40 characters end in an ellipsis.
+**Labels.** The title, else the description, else the placeholder, else a short text value
+(40 characters at most, such as a pop-up button's choice), else the help text. A text or
+search field with no title, description or placeholder uses its help text, else `(empty)`
+or the first 30 characters of its value (so a search field with no name at all reads
+`search "(empty)"`). A row or a link with no label takes the first text inside it (its
+cell's text). Elements with no label are left out, except text fields; an element listed
+with an empty label is clicked by its id. Whitespace runs become one space and labels over
+40 characters end in an ellipsis.
 
 **What it never does.** It never reads the value of a password field (`AXSecureTextField`
 as role or subrole); one with no name is labeled `password field`. It never sets
@@ -331,14 +366,17 @@ the model writes `click "Label"` or `click eN` (docs/agent-loop.md, "The element
 turn"). `secondhand elements
 [--budget-ms N] [--max N] [--list]` takes one snapshot of the front window and prints the app,
 the count, the time the read took and whether it was cut short (with `--list` the text, centers
-in screen points), to measure real apps (docs/app.md, CLI).
+in screen points) and how many elements the walk saw and the cut dropped, to measure real
+apps (docs/app.md, CLI).
 
 What only a live run can show: how long a walk takes in a large native window, a browser
-and an Electron app; whether a Chromium-based app shows an `AXWebArea` before it is asked
+and an Electron app; whether a web app's lists show as lists or as wide containers, and so
+whether its chrome is reached first; whether a Chromium-based app shows an `AXWebArea` before it is asked
 (if it shows none, the request above never fires for it) and how full its web tree is on the
 turn after the request; and whether open menus are found in every app. Tests:
 `Tests/SecondHandInputTests/ElementWalkTests.swift` (the rules and the walk on a fake
-tree, the web-content rule), `Tests/SecondHandProtocolTests/ElementListTests.swift` (the text).
+tree, the web-content rule; `ElementCutTests`: a chat app in a web view, the cut's order, a
+small window as before, a shallow control after a long subtree, the focused element), `Tests/SecondHandProtocolTests/ElementListTests.swift` (the text).
 
 ## Opening apps
 

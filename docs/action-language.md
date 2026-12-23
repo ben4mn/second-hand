@@ -84,13 +84,15 @@ button "Delete" 640,551 disabled
 More elements exist; use coordinates for them.
 ```
 
-Each line is a one-word role (`button`, `link`, `field`, `checkbox`, `radio`, `tab`,
-`popup`, `menu`, `item`, `slider`, `row`), the label in quotes and the center in the
-session's coordinates. A line starts with its id only where the label cannot name the
+Each line is a one-word role (`button`, `link`, `field`, `search` for a search field,
+`checkbox`, `radio`, `tab`, `popup`, `menu`, `item`, `slider`, `row`), the label in quotes
+and the center in the session's coordinates. A line starts with its id only where the label cannot name the
 element: the label is empty, longer than 40 characters, or shared with another listed
 element. The header's example is the first line without an id (`click by id, e.g. click
 e1` when every line has one). A disabled element ends with `disabled`. The last line
-appears only when the list was cut short. Elements whose center is off the picture are
+appears only when the list was cut short; a cut keeps the focused element, places to type
+and the window's controls first, and drops rows and long lists' content first
+(docs/hands.md, "When the list is cut"). Elements whose center is off the picture are
 not listed and share no label. Ids are stable inside one list only: an earlier turn's
 list is replaced by `(Elements list no longer shown.)`. Live, fast models often wrote the
 wrong id for the label they meant (e16, "2", for "6"); with labels the loop does the lookup.

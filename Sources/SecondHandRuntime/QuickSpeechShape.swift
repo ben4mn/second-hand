@@ -46,13 +46,17 @@ private final class NamesBox: Sendable {
 
 /// Whether spoken words look like a finished request, for the end of an utterance
 /// (`UtteranceTracker.Settings.shape`): `.complete` (a short pause ends it) only for a whole
-/// quick request (`QuickRequests.looksComplete`) with no `type` part (people pause while they
-/// dictate) and no click by label (the label may go on), whose every app is exactly one
-/// installed app by that name with no longer installed name that begins with it ("open Safari"
-/// while "Safari Technology Preview" is installed, `EarlyStart.isNamePrefixOfLonger`); with the
-/// names not known, a request that opens an app is never `.complete`. Anything else: the speech
-/// module's own rule (`SpeechShape.trailingConnective`). Pure, cheap, and safe on any thread;
-/// it never logs the words.
+/// quick request (`QuickRequests.looksComplete`) whose every part starts with an explicit verb
+/// (`QuickRequests.parts`) and is an `open-app` ("open Slack"), a `press|hit|tap <chord>` or a
+/// `scroll`. Never a shortcut or a key named alone ("delete", "save", "paste", "copy that",
+/// "tab", "enter", "page down": "Delete... the second paragraph" must not press Delete), never
+/// a `type` part (people pause while they dictate), never a click by label (the label may go
+/// on). Every app must be exactly one installed app by that name with no longer installed name
+/// that begins with it ("open Safari" while "Safari Technology Preview" is installed,
+/// `EarlyStart.isNamePrefixOfLonger`); with the names not known, a request that opens an app is
+/// never `.complete`. Anything else: the speech module's own rule
+/// (`SpeechShape.trailingConnective`). Pure, cheap, and safe on any thread; it never logs the
+/// words.
 public enum QuickSpeechShape {
     public static func shape(_ text: String, installed: [String]?) -> SpeechShape {
         isFinishedQuickRequest(text, installed: installed) ? .complete : SpeechShape.trailingConnective(text)
@@ -63,14 +67,20 @@ public enum QuickSpeechShape {
         { text in shape(text, installed: names()) }
     }
 
+    /// The verbs a key part may start with to look finished.
+    static let keyVerbs: Set<String> = ["press", "hit", "tap"]
+
     static func isFinishedQuickRequest(_ text: String, installed: [String]?) -> Bool {
-        guard QuickRequests.looksComplete(text), let steps = QuickRequests.parse(text) else { return false }
-        for step in steps {
-            switch step {
+        guard QuickRequests.looksComplete(text), let parts = QuickRequests.parts(text) else { return false }
+        for part in parts {
+            guard let verb = part.verb else { return false } // a shortcut or a key named alone
+            switch part.step {
             case .type, .click:
                 return false
-            case .key, .scroll:
-                continue
+            case .key:
+                guard keyVerbs.contains(verb) else { return false }
+            case .scroll:
+                guard verb == "scroll" else { return false }
             case .openApp(let names):
                 guard let installed, isOneApp(names, installed) else { return false }
             }

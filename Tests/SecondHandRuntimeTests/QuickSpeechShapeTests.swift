@@ -13,8 +13,16 @@ import Testing
 private let installed = ["Slack", "Safari", "Safari Technology Preview", "Notes"]
 
 @Test func aFinishedQuickRequestEndsAfterAShortPause() {
-    for text in ["open slack", "Open Slack.", "scroll down", "press command k", "copy that", "open notes and press command n"] {
+    for text in ["open slack", "Open Slack.", "scroll down", "press command k", "press delete", "hit return", "open notes and press command n"] {
         #expect(QuickSpeechShape.shape(text, installed: installed) == .complete, "\(text)")
+    }
+}
+
+@Test func aShortcutOrAKeyNamedAloneEndsAtTheUsersPause() {
+    // "Delete... the second paragraph": a hesitation must not press Delete.
+    for text in ["delete", "save", "paste", "cut", "copy that", "close tab", "tab", "enter", "undo", "select all", "page down",
+                 "open slack and paste"] {
+        #expect(QuickSpeechShape.shape(text, installed: installed) == SpeechShape.trailingConnective(text), "\(text): not finished early")
     }
 }
 

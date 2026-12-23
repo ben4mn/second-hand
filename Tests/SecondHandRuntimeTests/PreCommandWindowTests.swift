@@ -1470,7 +1470,8 @@ func returnInAMessagingAppAsksFirstAndADenyIsRefused() async throws {
     desktop.watch(rig.sink)
     let reasons = Mutex<[String]>([])
     let watcher = Task { for await u in rig.loop.updates { if case .confirmationNeeded(let r, _) = u { reasons.withLock { $0.append(r) } } } }
-    async let outcome = rig.loop.run(task: "tell them")
+    // No send verb in the request (one would approve the send: RequestApprovalLoopTests).
+    async let outcome = rig.loop.run(task: "write see you at 5 in general")
     #expect(await rig.waitFor(isConfirmation))
     await rig.loop.confirmPending(false, source: .programmatic) // `--on-confirm deny`
     #expect(await outcome == .done(summary: "not sent", verified: nil))
@@ -1491,11 +1492,44 @@ func returnInABrowserPostBoxAsksFirst() async throws {
     let rig = WindowRig(turns: [VM.turn(["key return", "done \"posted\""]), VM.turn(["done \"not posted\""])], clock: clock, policy: DefaultSafetyPolicy(),
                         context: context, targets: desktop)
     desktop.watch(rig.sink)
-    async let outcome = rig.loop.run(task: "post it")
+    async let outcome = rig.loop.run(task: "finish the post") // "the post" is a noun: it approves nothing
     #expect(await rig.waitFor(isConfirmation), "the placeholder says Post")
     await rig.loop.confirmPending(false, source: .programmatic)
     #expect(await outcome == .done(summary: "not posted", verified: nil))
     #expect(desktop.returns.isEmpty)
+}
+
+/// Phase 10: in a chat app's "New message" view the focus is in the recipient picker (a combo
+/// box). Return there picks the recipient; it sends nothing, so nothing asks.
+@Test(.timeLimit(.minutes(1)))
+func returnInAChatAppsRecipientPickerDoesNotAsk() async throws {
+    let to = focus("Slack", pid: 48, bundle: "com.tinyspeck.slackmacgap", element: "to", role: "AXComboBox", says: "combo box", title: "To:")
+    let clock = VirtualClock()
+    let desktop = Desktop(clock: clock, focus: to)
+    let context = FocusContext(context: ActionContext(frontmostBundleID: "com.tinyspeck.slackmacgap", targetAXTitle: "To:", targetAXRole: "AXComboBox"))
+    let rig = WindowRig(turns: [VM.turn(["type \"Clay\"", "key return", "done \"picked\""])], clock: clock, policy: DefaultSafetyPolicy(),
+                        context: context, targets: desktop)
+    desktop.watch(rig.sink)
+    #expect(await rig.loop.run(task: "start a new message to Clay") == .done(summary: "picked", verified: nil))
+    #expect(desktop.typed(in: "Slack") == "Clay")
+    #expect(desktop.returns == ["Slack"], "Return was pressed, with no prompt")
+}
+
+/// The same for a search field, known by its subrole (the loop reads it with the focus).
+@Test(.timeLimit(.minutes(1)))
+func returnInAChatAppsSearchFieldDoesNotAsk() async throws {
+    let search = TargetIdentity(pid: 48, frontmostPID: 48, element: TargetToken("48-search"), window: TargetToken("48-main"), appName: "Slack",
+                                roleDescription: "search text field", title: "Search", bundleID: "com.tinyspeck.slackmacgap", role: "AXTextField",
+                                subrole: "AXSearchField", windowTitle: "main", parent: TargetToken("48-main-content"), takesText: true)
+    let clock = VirtualClock()
+    let desktop = Desktop(clock: clock, focus: search)
+    // The context's role alone would count it as a message box: the subrole decides.
+    let context = FocusContext(context: ActionContext(frontmostBundleID: "com.tinyspeck.slackmacgap", targetAXRole: "AXTextField"))
+    let rig = WindowRig(turns: [VM.turn(["type \"budget\"", "key return", "done \"found\""])], clock: clock, policy: DefaultSafetyPolicy(),
+                        context: context, targets: desktop)
+    desktop.watch(rig.sink)
+    #expect(await rig.loop.run(task: "find the budget thread") == .done(summary: "found", verified: nil))
+    #expect(desktop.returns == ["Slack"])
 }
 
 // MARK: Rules B to E, one by one

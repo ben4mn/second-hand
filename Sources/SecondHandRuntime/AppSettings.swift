@@ -114,6 +114,11 @@ public struct AppSettings: Codable, Hashable, Sendable {
     /// shows: `RunResult.hideAfterSeconds`). The app's own clock ends the wait
     /// (`NextRequestClock`); the loop's limit is a later backstop.
     public var silenceLimitSeconds: Int
+    /// "Skip the OK when I asked for it": the request's own words may approve a send, a post
+    /// or a delete the safety rules would ask about (`AgentSettings.requestCanApprove`, and the
+    /// actor's prompt says so: `LiveConfiguration.requestCanApprove`). Never a payment. On by
+    /// default.
+    public var requestCanApprove: Bool
 
     /// The limits "End after silence of" offers.
     public static let silenceChoices = [30, 60, 120, 300]
@@ -124,7 +129,8 @@ public struct AppSettings: Codable, Hashable, Sendable {
                 showOverlay: Bool = true, measuredChecks: [ReadinessCheckResult] = [], onboardingDone: Bool = false,
                 voice: VoiceSettings = VoiceSettings(), planFirst: Bool = false, keyCommands: [String: String] = [:],
                 elementList: Bool = true, askAppsForAccessibility: Bool = true, doneUnseen: Bool = false,
-                keepsSessionOpen: Bool = true, silenceLimitSeconds: Int = 120, quickRequests: Bool = true) {
+                keepsSessionOpen: Bool = true, silenceLimitSeconds: Int = 120, quickRequests: Bool = true,
+                requestCanApprove: Bool = true) {
         self.presetID = presetID
         self.roleOverrides = roleOverrides
         self.serverAddresses = serverAddresses
@@ -147,6 +153,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         self.keepsSessionOpen = keepsSessionOpen
         self.silenceLimitSeconds = silenceLimitSeconds
         self.quickRequests = quickRequests
+        self.requestCanApprove = requestCanApprove
     }
 
     public static let currentVersion = 2
@@ -157,6 +164,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         case elementList, askAppsForAccessibility, doneUnseen
         case keepsSessionOpen, silenceLimitSeconds
         case quickRequests
+        case requestCanApprove
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -184,6 +192,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         try c.encode(keepsSessionOpen, forKey: .keepsSessionOpen)
         try c.encode(silenceLimitSeconds, forKey: .silenceLimitSeconds)
         try c.encode(quickRequests, forKey: .quickRequests)
+        try c.encode(requestCanApprove, forKey: .requestCanApprove)
     }
 
     /// Missing fields take their defaults, so older settings keep loading.
@@ -216,6 +225,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         let limit = (try? c.decodeIfPresent(Int.self, forKey: .silenceLimitSeconds)) ?? d.silenceLimitSeconds
         silenceLimitSeconds = Self.silenceChoices.contains(limit) ? limit : d.silenceLimitSeconds
         quickRequests = (try? c.decodeIfPresent(Bool.self, forKey: .quickRequests)) ?? d.quickRequests
+        requestCanApprove = (try? c.decodeIfPresent(Bool.self, forKey: .requestCanApprove)) ?? d.requestCanApprove
     }
 
     /// Only commands saved for a server (scheme, host and port) with this build's Save are
@@ -411,9 +421,10 @@ public struct AppSettings: Codable, Hashable, Sendable {
     /// The agent's settings for a run of `setup`: "Plan before acting" only when the
     /// setup has a planner to wait for, a timing line per turn in `TimingLogLocation`, the
     /// element list, the `done` rule and quick requests as `elementList`, `doneUnseen` and
-    /// `quickRequests` say, and a session that stays open after `done` as `keepsSessionOpen`
-    /// says. Its idle limit is the app clock's backstop (`NextRequestClock.loopIdleMs`), past
-    /// the end the pill shows.
+    /// `quickRequests` say, a session that stays open after `done` as `keepsSessionOpen`
+    /// says, and a request that may approve what it asked for as `requestCanApprove` says. Its
+    /// idle limit is the app clock's backstop (`NextRequestClock.loopIdleMs`), past the end the
+    /// pill shows.
     public func agentSettings(for setup: ModelSetup) -> AgentSettings {
         var a = AgentSettings()
         a.planFirst = planFirst && setup.planner != nil
@@ -422,6 +433,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         a.doneUnseen = doneUnseen
         a.staysOpenAfterDone = keepsSessionOpen
         a.quickRequests = quickRequests
+        a.requestCanApprove = requestCanApprove
         if keepsSessionOpen { a.nextRequestIdleMs = NextRequestClock.loopIdleMs(listeningSeconds: silenceLimitSeconds) }
         return a
     }
@@ -442,6 +454,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         c.askAppsForAccessibility = askAppsForAccessibility
         c.doneUnseen = doneUnseen
         c.staysOpenAfterDone = keepsSessionOpen
+        c.requestCanApprove = requestCanApprove
         return c
     }
 }

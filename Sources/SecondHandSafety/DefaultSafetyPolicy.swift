@@ -21,7 +21,13 @@ import SecondHandCore
 ///   app families: `AppFamily`), whatever its role. In a browser (`webMessagingApps`):
 ///   Command+Return (and Control or Option) in any element that takes text; plain Return
 ///   in a multi-line one whose title, description, placeholder or window title has a word
-///   of `webMessagingWords` or the name of a listed messaging app.
+///   of `webMessagingWords` or the name of a listed messaging app. A field that picks or
+///   searches is never a message box (`picksOrSearches`: a combo box such as a chat app's
+///   "To:" picker, a search field by role or subrole): Return there picks or searches.
+/// - With the user's own words for the request that runs (`review(_:context:focus:request:)`),
+///   a confirmation of a send, a delete or a publish becomes `allowedByRequest` when the words
+///   ask for that kind in plain terms (`requestApproval`). Never a payment, a transfer, text
+///   that looks like a credential, or a block.
 /// - `open-app` is refused for protected apps (the context names the app to open); it is
 ///   never a send and never needs a confirmation.
 /// - Everything else is allowed. `release` is always allowed (letting go is safe).
@@ -48,6 +54,8 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
     public var documentEditors: [String: String]
     /// The system processes that draw macOS consent and authentication prompts. Data.
     public var systemPromptBundleIDs: Set<String>
+    /// Reads the user's own words for the request that runs (`RequestWords`).
+    public var requestApproval: RequestApprovalMatcher
 
     public init(blockedBundleIDs: Set<String> = DefaultSafetyPolicy.defaultBlockedBundleIDs,
                 settingsBundleIDs: Set<String> = ["com.apple.systempreferences", "com.apple.Settings", "com.apple.settings.PrivacySecurity.extension"],
@@ -58,8 +66,10 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
                 webMessagingWords: [String] = DefaultSafetyPolicy.defaultWebMessagingWords,
                 terminalApps: [String: String] = DefaultSafetyPolicy.defaultTerminalApps,
                 documentEditors: [String: String] = DefaultSafetyPolicy.defaultDocumentEditors,
-                systemPromptBundleIDs: Set<String> = DefaultSafetyPolicy.defaultSystemPromptBundleIDs) {
+                systemPromptBundleIDs: Set<String> = DefaultSafetyPolicy.defaultSystemPromptBundleIDs,
+                requestApproval: RequestApprovalMatcher = RequestApprovalMatcher()) {
         self.systemPromptBundleIDs = systemPromptBundleIDs
+        self.requestApproval = requestApproval
         self.blockedBundleIDs = blockedBundleIDs
         self.settingsBundleIDs = settingsBundleIDs
         self.protectedSettingsWords = protectedSettingsWords
@@ -142,6 +152,17 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
     ]
     /// AX roles of single-line text fields.
     static let singleLineRoles: Set<String> = ["AXTextField", "AXSearchField", "AXComboBox", "AXSecureTextField"]
+    /// AX roles and subroles of fields that pick or search: a combo box (a recipient picker,
+    /// such as a chat app's "To:"), a search field (`NSSearchField` and web search boxes are
+    /// `AXTextField` with the subrole `AXSearchField`). Return there picks or searches; it
+    /// sends nothing.
+    static let pickerRoles: Set<String> = ["AXComboBox", "AXSearchField"]
+    static let pickerSubroles: Set<String> = ["AXSearchField"]
+
+    /// True if the element with keyboard focus picks or searches (`pickerRoles`, `pickerSubroles`).
+    static func picksOrSearches(role: String?, subrole: String?) -> Bool {
+        role.map(pickerRoles.contains) == true || subrole.map(pickerSubroles.contains) == true
+    }
 
     public func review(_ command: ParsedCommand, context: ActionContext) -> SafetyVerdict {
         review(command, context: context, focus: nil)
@@ -248,26 +269,43 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
     ]
 
     public func review(_ command: ParsedCommand, context: ActionContext, focus: FocusFacts?) -> SafetyVerdict {
+        review(command, context: context, focus: focus, request: nil)
+    }
+
+    /// The review with the user's own words for the request that runs: a confirmation whose
+    /// kinds the words all ask for (`requestApproval`) is `allowedByRequest`. Without words,
+    /// the verdict is the rules' own.
+    public func review(_ command: ParsedCommand, context: ActionContext, focus: FocusFacts?, request: RequestWords?) -> SafetyVerdict {
+        let found = judge(command, context: context, focus: focus)
+        if case .confirm = found.verdict, let request, requestApproval.approves(found.kinds, in: request) { return .allowedByRequest }
+        return found.verdict
+    }
+
+    /// What the rules say, and for a confirmation the kinds of action it is about (empty: one
+    /// no request can approve, such as text that looks like a credential).
+    typealias Judged = (verdict: SafetyVerdict, kinds: Set<RiskCategory>)
+
+    func judge(_ command: ParsedCommand, context: ActionContext, focus: FocusFacts?) -> Judged {
         let cmd = command.command
         if case .openApp = cmd {
             // The context names the app to open (the loop resolves the name first).
             if let bundle = context.frontmostBundleID, isProtected(bundle) || isSystemPrompt(bundle) {
-                return .block(reason: "\(bundle) is protected; Second Hand does not operate it")
+                return (.block(reason: "\(bundle) is protected; Second Hand does not operate it"), [])
             }
-            return .allow
+            return (.allow, [])
         }
-        guard cmd.isInput else { return .allow }
-        if case .release = cmd { return .allow }
+        guard cmd.isInput else { return (.allow, []) }
+        if case .release = cmd { return (.allow, []) }
         // Before every other rule: such a prompt is answered by the person, never confirmed.
-        if reachesSystemPrompt(cmd, context: context) { return .block(reason: Self.systemPromptReason) }
+        if reachesSystemPrompt(cmd, context: context) { return (.block(reason: Self.systemPromptReason), []) }
 
         // The owner of what the input reaches, too: a protected app's window can be visible
         // beside or behind the app in front.
         if let owner = protectedTarget(cmd, context: context) {
-            return .block(reason: "\(owner) is protected; Second Hand does not operate it")
+            return (.block(reason: "\(owner) is protected; Second Hand does not operate it"), [])
         }
         if let bundle = context.frontmostBundleID, isProtected(bundle) {
-            return .block(reason: "\(bundle) is protected; Second Hand does not operate it")
+            return (.block(reason: "\(bundle) is protected; Second Hand does not operate it"), [])
         }
         // System Settings' privacy and security panes: when Settings is the app in front, or owns
         // what the input reaches (the app in front can read as another app while a panel holds
@@ -275,44 +313,46 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
         let settingsOwned = ([context.frontmostBundleID] + targetOwners(cmd, context: context)).contains { $0.map(settingsBundleIDs.contains) == true }
         if settingsOwned, let title = context.targetAXTitle,
            protectedSettingsWords.contains(where: { title.localizedCaseInsensitiveContains($0) }) {
-            return .block(reason: "System Settings privacy and security panes are protected")
+            return (.block(reason: "System Settings privacy and security panes are protected"), [])
         }
 
         switch cmd {
         case .type(let text), .typeDelta(let text):
-            if isSecureField(context) { return .block(reason: "Second Hand never types into password fields") }
-            if CredentialDetector.looksLikeCredential(text) { return .confirm(reason: "The text looks like a password or key") }
+            if isSecureField(context) { return (.block(reason: "Second Hand never types into password fields"), []) }
+            if CredentialDetector.looksLikeCredential(text) { return (.confirm(reason: "The text looks like a password or key"), []) }
             if text.contains(where: TypedText.isReturn), let app = sendsIn(context, focus: focus, modified: false) {
-                return .confirm(reason: "This would send what is typed in \(app).")
+                return (.confirm(reason: "This would send what is typed in \(app)."), [.send])
             }
-            return .allow
+            return (.allow, [])
         case .key(let chords):
             if isSecureField(context), chords.contains(where: { $0.modifiers.subtracting(.shift).isEmpty && !Self.isActivation($0.key) }) {
-                return .block(reason: "Second Hand never types into password fields")
+                return (.block(reason: "Second Hand never types into password fields"), [])
             }
             if let app = chords.lazy.compactMap({ c in Self.sendKind(c).flatMap { self.sendsIn(context, focus: focus, modified: $0) } }).first {
-                return .confirm(reason: "This would send what is typed in \(app).")
+                return (.confirm(reason: "This would send what is typed in \(app)."), [.send])
             }
             if chords.contains(where: { Self.isActivation($0.key) }), let risk = risky(context) { return risk }
-            return .allow
+            return (.allow, [])
         case .click(_, _, _):
-            return risky(context) ?? .allow
+            return risky(context) ?? (.allow, [])
         case .hold(.key(let k)):
-            if isSecureField(context), !(Self.isModifier(k)) { return .block(reason: "Second Hand never types into password fields") }
-            return .allow
+            if isSecureField(context), !(Self.isModifier(k)) { return (.block(reason: "Second Hand never types into password fields"), []) }
+            return (.allow, [])
         default:
-            return .allow
+            return (.allow, [])
         }
     }
 
-    /// `.confirm` if the target's title names a risky action. Payment words on checkboxes
-    /// and radio buttons are exempt: the form's button does the paying, so "Subscribe to
-    /// the newsletter" is not a payment. Other risky words still need a confirmation
-    /// there, because some toggles act at once ("Delete messages automatically").
-    func risky(_ context: ActionContext) -> SafetyVerdict? {
+    /// `.confirm` if the target's title names a risky action, with the kinds of every risky
+    /// word in it ("Send money" is a send and a transfer: no request approves it). Payment
+    /// words on checkboxes and radio buttons are exempt: the form's button does the paying, so
+    /// "Subscribe to the newsletter" is not a payment. Other risky words still need a
+    /// confirmation there, because some toggles act at once ("Delete messages automatically").
+    func risky(_ context: ActionContext) -> Judged? {
         guard let title = context.targetAXTitle, let m = riskyWords.match(title) else { return nil }
         if m.category == .payment, let role = context.targetAXRole, Self.toggleRoles.contains(role) { return nil }
-        return .confirm(reason: "\"\(title)\" looks like it will \(Self.verb(m.category))")
+        let kinds = Set(riskyWords.matches(title).map { $0.category })
+        return (.confirm(reason: "\"\(title)\" looks like it will \(Self.verb(m.category))"), kinds)
     }
 
     /// AX roles of toggles.
@@ -336,13 +376,15 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
     }
 
     /// The name of the app a Return would send in, if any (`modified`: with Command, Control
-    /// or Option). The element with focus must take text; in a listed messaging or mail app
-    /// that is enough. In a browser a modified Return always counts; a plain one only in a
+    /// or Option). The element with focus must take text and must not pick or search
+    /// (`picksOrSearches`); in a listed messaging or mail app that is enough. In a browser a modified Return always counts; a plain one only in a
     /// multi-line box whose title, description, placeholder or window title says so.
     func sendsIn(_ context: ActionContext, focus: FocusFacts?, modified: Bool) -> String? {
         guard let bundle = focus?.bundleID ?? context.frontmostBundleID else { return nil }
         let role = focus?.role ?? context.targetAXRole
         guard role.map({ !Self.nonTextRoles.contains($0) }) ?? true else { return nil }
+        // Return in a field that picks or searches picks a recipient or runs a search.
+        if Self.picksOrSearches(role: role, subrole: focus?.subrole) { return nil }
         if let app = AppFamily.lookup(bundle, in: messagingApps) { return app }
         guard let browser = AppFamily.lookup(bundle, in: webMessagingApps) else { return nil }
         if modified { return browser }

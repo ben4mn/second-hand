@@ -411,6 +411,13 @@ private final class RenderDelegate: NSObject, NSApplicationDelegate {
         add("settings-general-full", "Settings", "General, voice ready, whole page") {
             Self.settings(Fixtures.gatewayModel(), tab: .general, height: 1500)
         }
+        add("settings-general-ask-always", "Settings",
+            "General, default size, scrolled to the end: Skip the OK when I asked for it off, above Blocked apps",
+            prepare: Self.scrollToEnd) {
+            var s = Fixtures.gatewaySettings()
+            s.requestCanApprove = false
+            return Self.settings(Fixtures.gatewayModel(settings: s), tab: .general)
+        }
         add("settings-general-session", "Settings", "General, default size, voice ready: Keep the session open after a task (on) and End after silence of, under the shortcut") {
             Self.settings(Fixtures.gatewayModel(), tab: .general)
         }

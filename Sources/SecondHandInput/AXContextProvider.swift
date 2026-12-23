@@ -54,8 +54,10 @@ public struct AXTarget: Hashable, Sendable {
     /// window under the point, or the app's front window.
     public var windowNumber: Int?
     public var bundleID: String?
-    /// The element's AX role (`AXTextArea`) and its frame in screen points.
+    /// The element's AX role (`AXTextArea`) and subrole (`AXSearchField`), and its frame in
+    /// screen points.
     public var role: String?
+    public var subrole: String?
     public var frame: CGRect?
     /// The text an empty field shows, and the window's title (for the send rule).
     public var placeholder: String?
@@ -68,8 +70,8 @@ public struct AXTarget: Hashable, Sendable {
 
     public init(pid: Int32? = nil, frontmostPID: Int32? = nil, element: AXRef? = nil, window: AXRef? = nil, isOwnProcess: Bool = false,
                 appName: String? = nil, roleDescription: String? = nil, title: String? = nil, windowNumber: Int? = nil,
-                bundleID: String? = nil, role: String? = nil, frame: CGRect? = nil, placeholder: String? = nil, windowTitle: String? = nil,
-                parent: AXRef? = nil, takesText: Bool? = nil) {
+                bundleID: String? = nil, role: String? = nil, subrole: String? = nil, frame: CGRect? = nil, placeholder: String? = nil,
+                windowTitle: String? = nil, parent: AXRef? = nil, takesText: Bool? = nil) {
         self.pid = pid
         self.frontmostPID = frontmostPID
         self.element = element
@@ -81,6 +83,7 @@ public struct AXTarget: Hashable, Sendable {
         self.windowNumber = windowNumber
         self.bundleID = bundleID
         self.role = role
+        self.subrole = subrole
         self.frame = frame
         self.placeholder = placeholder
         self.windowTitle = windowTitle
@@ -276,7 +279,7 @@ public struct SystemAXBackend: AXBackend {
                         roleDescription: string(element, kAXRoleDescriptionAttribute), title: title.map { String($0.prefix(80)) },
                         windowNumber: window == nil ? owner.flatMap(Self.frontWindowNumber) : nil,
                         bundleID: running?.bundleIdentifier ?? owner.flatMap(Self.bundleID(of:)) ?? (owner == frontmost ? front?.bundleIdentifier : nil),
-                        role: role, frame: frame(element),
+                        role: role, subrole: string(element, kAXSubroleAttribute), frame: frame(element),
                         placeholder: string(element, "AXPlaceholderValue").map { String($0.prefix(80)) },
                         windowTitle: window.flatMap { string($0, kAXTitleAttribute) }.map { String($0.prefix(80)) },
                         parent: self.element(element, kAXParentAttribute).map(AXRef.init), takesText: takesText(element, role: role))

@@ -679,6 +679,7 @@ struct AgentLoopTests {
     func safetyModelMayApproveOnlyWhenAllowed() async throws {
         var s = AgentSettings.testing
         s.safetyModelMayAutoApprove = true
+        s.requestCanApprove = false // the safety model approves here, not the request's words
         let rig = Rig(turns: [VM.turn(["click 100,100", "done \"sent\""]), VM.turn(["done \"sent\""])], roles: [.safety: [VM.reply("ALLOW\nthe user asked to send")]],
                       settings: s, context: sendButton)
         #expect(await rig.loop.run(task: "send the email") == .done(summary: "sent", verified: nil))
@@ -796,7 +797,7 @@ struct AgentLoopTests {
                       roles: [.safety: [VM.reply("CONFIRM\nsends"), VM.reply("CONFIRM\nsends again")]], context: sendButton,
                       configure: { _, screen in screen.changeRule = { since, near, _, frames in near == nil && frames.contains { $0.id > since && $0.changeScore > 0 } } })
         let loop = rig.loop
-        async let outcome = loop.run(task: "send both")
+        async let outcome = loop.run(task: "do both") // no send verb: one would approve both clicks
         _ = await waitForConfirmation(loop)
         let first = try #require(await loop.pendingPromptID)
         await loop.confirm(id: first, approved: true)

@@ -78,6 +78,9 @@ public struct RunArguments: Hashable, Sendable {
     /// `--no-quick` turns it off: every request goes to the model, also one the loop could run
     /// itself (`AgentSettings.quickRequests`), for measuring.
     public var quickRequests = true
+    /// `--ask-always` turns it off: the request's own words never approve a send, a post or a
+    /// delete, so each asks (`AgentSettings.requestCanApprove`, `LiveConfiguration.requestCanApprove`).
+    public var requestCanApprove = true
 
     public init(task: String, setup: String) {
         self.task = task
@@ -129,7 +132,7 @@ public enum CLIParser {
                      [--latency-json out.json] [--audit out.jsonl] [--base-url URL]
                      [--run-anyway] [--no-overlay] [--on-confirm deny|approve|ask]
                      [--auto-deny-confirms] [--no-elements] [--done-unseen] [--no-quick]
-                     [--quiet] [--then "<next request>" ...]
+                     [--ask-always] [--quiet] [--then "<next request>" ...]
       secondhand check-setup <preset|path.json> [--measure] [--base-url URL]
       secondhand transcribe <audio-file> [--locale en-US]
       secondhand elements [--budget-ms N] [--max N] [--list]
@@ -145,7 +148,9 @@ public enum CLIParser {
     setup's own baseURL, else http://localhost:11434/v1.
 
     Confirmations are asked on the terminal when there is one and denied when not;
-    --auto-deny-confirms (same as --on-confirm deny) denies them without asking.
+    --auto-deny-confirms (same as --on-confirm deny) denies them without asking. A send,
+    post or delete that the task itself asks for in plain words ("send Sam a message")
+    runs without one; never a payment or a transfer. --ask-always asks for each of them.
 
     The actor starts at once; --plan-first asks the setup's planner for a plan first and
     waits for it. By default no watcher checks done (--verify-done never), and a done
@@ -285,6 +290,7 @@ public enum CLIParser {
                 case "--no-elements": run.elementList = false
                 case "--done-unseen": run.doneUnseen = true
                 case "--no-quick": run.quickRequests = false
+                case "--ask-always": run.requestCanApprove = false
                 case "--then":
                     let v = try value(a, &rest)
                     guard !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw CLIUsageError("--then needs a request in quotes") }

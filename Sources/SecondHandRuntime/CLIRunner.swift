@@ -54,15 +54,17 @@ public struct CLIRunner: Sendable {
     /// The real components for `args` (keys from the environment, then the Keychain).
     /// `setup`: the `--setup` value, whose preset may carry its own server address.
     /// `doneUnseen`: the actor's prompt has that `done` rule (`--done-unseen`). `staysOpen`: it
-    /// says the session stays open after `done` (`--then`).
+    /// says the session stays open after `done` (`--then`). `requestCanApprove`: it says not to
+    /// confirm what the task asked for (off with `--ask-always`).
     public func liveConfiguration(baseURL: String?, audit: String?, showOverlay: Bool, setup: String? = nil,
-                                  doneUnseen: Bool = false, staysOpen: Bool = false) -> LiveConfiguration {
+                                  doneUnseen: Bool = false, staysOpen: Bool = false, requestCanApprove: Bool = true) -> LiveConfiguration {
         var c = LiveConfiguration(catalog: catalog, keys: keys(baseURL: baseURL),
                                   compatibleBaseURL: try? compatibleServer(flag: baseURL, setup: setup).get().url, auditLocation: audit.map(Self.fileURL),
                                   showOverlay: showOverlay)
         c.missingKeyAdvice = .cli
         c.doneUnseen = doneUnseen
         c.staysOpenAfterDone = staysOpen
+        c.requestCanApprove = requestCanApprove
         return c
     }
 
@@ -137,6 +139,7 @@ public struct CLIRunner: Sendable {
         s.doneUnseen = args.doneUnseen
         s.staysOpenAfterDone = !args.then.isEmpty
         s.quickRequests = args.quickRequests
+        s.requestCanApprove = args.requestCanApprove
         return s
     }
 

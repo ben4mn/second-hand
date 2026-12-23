@@ -92,7 +92,9 @@ Also in the runtime:
   `LiveConfiguration.staysOpenAfterDone`, and its silence limit (`silenceLimitSeconds`, 30,
   60, 120 or 300, default 120) sets `AgentSettings.nextRequestIdleMs` to the limit plus 10 s
   (`NextRequestClock.loopIdleMs`): the app's own clock ends the wait, and the loop's limit is
-  a backstop after it. Missing or bad fields decode as their defaults. API keys are never in settings: Keychain
+  a backstop after it. "Skip the OK when I asked for it" (`requestCanApprove`, on) sets both
+  `AgentSettings.requestCanApprove` and `LiveConfiguration.requestCanApprove` (docs/brain.md,
+  "The request can approve"). Missing or bad fields decode as their defaults. API keys are never in settings: Keychain
   only.
 - `LiveEnvironment` gives each live run its own `AXElementSource`
   (`SessionComponents.elements`), which the session hands the loop
@@ -353,8 +355,10 @@ while the page is longer than the window.
   while the switch is off); turning the switch off ends a session that waits; Voice
   (listen when the bar opens, run when I stop talking, plan while I talk, end-of-speech
   pause, and a status line such as "Needs macOS 26"; where voice cannot be used the voice
-  controls are off and dimmed, and how to talk is not shown); cursor speed, overlay,
-  blocked apps, audit log location.
+  controls are off and dimmed, and how to talk is not shown); cursor speed, overlay; Asking
+  first: "Skip the OK when I asked for it" (on; "If your request says to send, post or delete
+  something, Second Hand does it without asking. It still asks before a payment, and before
+  anything you did not ask for."), right above blocked apps; audit log location.
 - **Permissions**: the same rows as the Permissions window.
 
 ### Permissions and Restart
@@ -535,7 +539,7 @@ secondhand run "<task>" --setup <preset|path.json> [--max-turns N] [--timeout s]
                [--latency-json out.json] [--audit out.jsonl] [--base-url URL]
                [--run-anyway] [--no-overlay] [--on-confirm deny|approve|ask]
                [--auto-deny-confirms] [--no-elements] [--done-unseen] [--no-quick]
-               [--quiet] [--then "<next request>" ...]
+               [--ask-always] [--quiet] [--then "<next request>" ...]
 secondhand check-setup <preset|path.json> [--measure] [--base-url URL]
 secondhand transcribe <audio-file> [--locale en-US]
 secondhand elements [--budget-ms N] [--max N] [--list]
@@ -564,7 +568,14 @@ secondhand permissions
   the terminal (y/N) when stdin and stderr are a terminal, and denied when not
   (SSH without a TTY, CI, the e2e runner); `--auto-deny-confirms` (= `--on-confirm
   deny`) denies without asking, `--on-confirm approve` approves. Questions get a
-  "nobody can answer" reply.
+  "nobody can answer" reply. A send, post or delete that the task itself asks for in plain
+  words ("send Sam a message saying hi") runs without a confirmation, as in the app; never a
+  payment, a transfer or text that looks like a credential (docs/brain.md, "The request can
+  approve").
+- `--ask-always`: the task's words never approve anything, so every send, post and delete
+  the rules flag asks (`AgentSettings.requestCanApprove` and
+  `LiveConfiguration.requestCanApprove` off; the actor's prompt then lacks the sentence about
+  it). The app's "Skip the OK when I asked for it" off is the same.
 - `--plan-first`: the setup's planner writes a plan before the first action and the actor
   waits for it (`AgentSettings.planFirst`). Without it the actor starts at once; recovery
   planning after failed turns runs either way. The app's "Plan before acting" is the same.

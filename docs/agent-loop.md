@@ -82,9 +82,11 @@ model.events:
                      the same verb at the same target stale again (no input between): runs if
                      the element under it is the same one, else the run pauses (below)
         context = contextProvider.context(at: mapped anchor)
-        verdict = safety.review(cmd, context)
+        verdict = safety.review(cmd, context, focus, request: the user's own words for this
+                  request, with requestCanApprove)
                   .block ─► receipt .blocked;  .confirm ─► waitingForUser(confirmation) at once,
-                  the safety role model reviewing beside it (below)
+                  the safety role model reviewing beside it (below);  .allowedByRequest ─► runs
+                  as .allow, no prompt, no safety call (docs/brain.md, "The request can approve")
         type/key: each chord or piece only if the focus read right before it is the expected
                   focus and its mark lets it through (see "See before you type") ─► else not
                   run, rest of the turn dropped
@@ -933,7 +935,7 @@ See docs/model-setups.md for the setups. Unset roles fall back to the actor.
 | actor | Every turn: frames in, commands out. | Yes, always. | Full turn: first token (catalog estimate 0.5–1.5 s) plus streaming. Sets the grade. |
 | planner | Before the first turn only with `planFirst` (off by default; a plan made ahead by voice is used if it is finished). After `failedTurnsBeforePlanning` (2) failed turns in a row (stale/failed receipts, no progress), and when the stall check says STUCK. | Yes, on those turns: the next turn waits for the plan. | One stronger-model call, ~1–3 s, then its plan goes into the actor's next turn as a note. |
 | watcher | Two checks. When a turn ran `done` and `verifyDone` is on (off by default; then also always for a `done` after input in the same turn): "is the task complete?" (YES/NO) from a fresh frame. After `stallTurns` (3) turns in a row without a screen change: PROGRESSING, STUCK or BLOCKED. | Yes: the task ends, or the next turn starts, after the answer. | Short classifier call (~0.3–0.6 s, estimate). |
-| safety | Input commands that the rule-based `SafetyPolicy` marks risky (send, delete, pay, post, settings): the person's prompt opens at once, and the call runs beside it. A BLOCK before the answer closes the prompt and blocks; an ALLOW before it approves only with `safetyModelMayAutoApprove`; otherwise the person's answer decides. Nothing runs before one of them. | No: the prompt does not wait for it. | One classifier call (~0.3–0.6 s) beside the prompt; plain clicks and typing skip it. The prompt shows the local rule's reason (the model's own reason comes too late for it). |
+| safety | Input commands that the rule-based `SafetyPolicy` marks risky (send, delete, pay, post, settings): the person's prompt opens at once, and the call runs beside it. A send, delete or publish the user's own request asked for in plain words (`AgentSettings.requestCanApprove`, on; `SafetyVerdict.allowedByRequest`) raises no prompt and no call. A BLOCK before the answer closes the prompt and blocks; an ALLOW before it approves only with `safetyModelMayAutoApprove`; otherwise the person's answer decides. Nothing runs before one of them. | No: the prompt does not wait for it. | One classifier call (~0.3–0.6 s) beside the prompt; plain clicks and typing skip it. The prompt shows the local rule's reason (the model's own reason comes too late for it). |
 
 Each role gets its own `ModelSession` with `SessionConfig.role` set. Every role call is
 bounded by `roleTimeoutMs` (5 s).

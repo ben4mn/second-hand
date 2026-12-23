@@ -323,6 +323,17 @@ The next request's turn carries the note `TurnNote.nextRequest` ("Your earlier r
 finished. The User line above is the user's next request."), not the talk-over note, and no
 receipts from the finished request.
 
+## `confirm` and what the request asked for
+
+With `AgentSettings.requestCanApprove` (on by default; docs/brain.md, "The request can
+approve") the user's own request may approve a send, a delete or a publish it asked for in
+plain words, so Second Hand does not ask about it. The actor's prompt says so: the template's
+`{{ASKED_FOR}}` placeholder, at the end of the `confirm` rule, becomes one sentence: "Do not
+write `confirm` for a step the user's request asked for in plain words, such as the send in
+"send Sam a message", unless it spends or moves money." (`ActionLanguagePrompt.render(...,
+requestCanApprove:)`). Off, it renders to nothing and the prompt is byte for byte the one
+before the option existed. A `confirm` the model writes still always asks the person.
+
 ## Decisions (and why)
 
 1. **AST in Core, parser in Protocol.** AGENTS.md lets Input depend only on Core, and

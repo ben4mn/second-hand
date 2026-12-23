@@ -333,6 +333,14 @@ public struct AgentSettings: Hashable, Sendable {
     public var maxStuckVerdicts: Int = 2
     /// Let the safety model approve a flagged command without asking the user.
     public var safetyModelMayAutoApprove: Bool = false
+    /// The user's own words for the request that runs (its text and what they added by voice,
+    /// never the screen's or the model's words, never an earlier request) go to the safety
+    /// policy, which may let them approve a send, a delete or a publish it would have asked
+    /// about (`SafetyVerdict.allowedByRequest`): no prompt and no safety-model call. Never a
+    /// payment, a transfer, credential-like text or a block; a model-written `confirm` still
+    /// asks. Off, every such command asks as before. The actor's prompt says so too
+    /// (`AgentPrompts.system(for:coordinateSpace:doneUnseen:staysOpen:requestCanApprove:)`).
+    public var requestCanApprove: Bool = true
     /// Retries of a turn that failed with a retryable error before anything ran.
     public var maxTurnRetries: Int = 2
     /// An empty reply (no text at all; reasoning does not count) is a passing server fault:
@@ -985,8 +993,15 @@ public actor AgentLoop {
     /// Words the user added to the request that runs (talking over the agent, or resuming it by
     /// voice): the role prompts name them with the request.
     private func foldIntoTask(_ text: String) {
-        task = task.isEmpty ? text : "\(task)\nThe user added: \(text)"
+        task = task.isEmpty ? text : "\(task)\(Self.userAdded)\(text)"
     }
+
+    /// What `foldIntoTask` puts between the request and each thing the user added.
+    static let userAdded = "\nThe user added: "
+
+    /// The user's own words for the request that runs, for the safety policy
+    /// (`AgentSettings.requestCanApprove`): the request, then each thing they added by voice.
+    private var requestWords: RequestWords { RequestWords(task.components(separatedBy: Self.userAdded)) }
 
     // MARK: - Conversation (`staysOpenAfterDone`)
 
@@ -2514,10 +2529,12 @@ public actor AgentLoop {
         if Self.hasReturn(c.command), let targets = dependencies.targets {
             // The send rule looks at the focused box's placeholder and its window's title too.
             let f = await untilStopped { await targets.identity(at: nil) } ?? nil
-            focusFacts = f.map { FocusFacts(bundleID: $0.bundleID, role: $0.role, title: $0.title, placeholder: $0.placeholder, windowTitle: $0.windowTitle) }
+            focusFacts = f.map { FocusFacts(bundleID: $0.bundleID, role: $0.role, subrole: $0.subrole, title: $0.title, placeholder: $0.placeholder,
+                                            windowTitle: $0.windowTitle) }
             if t.abort != nil { return }
         }
-        var verdict = dependencies.safety.review(reviewed, context: context, focus: focusFacts)
+        var verdict = dependencies.safety.review(reviewed, context: context, focus: focusFacts,
+                                                 request: settings.requestCanApprove ? requestWords : nil)
         var review: Task<SafetyVerdict, Never>?
         if case .confirm(let reason) = verdict, !(t.approvedSeqs.contains(c.seq)) {
             // The person is asked at once; the safety model reviews the same command meanwhile.
@@ -2557,7 +2574,7 @@ public actor AgentLoop {
                 return
             }
             t.approvedSeqs.insert(c.seq)
-        case .allow:
+        case .allow, .allowedByRequest:
             break
         }
         if t.abort != nil { return }

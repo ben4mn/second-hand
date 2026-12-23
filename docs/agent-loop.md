@@ -813,8 +813,13 @@ step starts.
   brackets at the end left out ("Bold (⌘B)", "Undo [Ctrl+Z]"; "Inbox (3)" keeps its count), a
   trailing ellipsis left out ("Save…" is "save"), and for a one-word label a number word as its
   digit ("seven" is "7", zero to twenty). With a role word only elements of those roles count.
-  No partial or fuzzy match. Exactly one element must match; it is clicked with the command a
-  model would write, `click "Save…"` (`click e2 "Send"` when another listed element has the
+  No partial or fuzzy match. A label the request ended with polite words ("click buy now",
+  "click send please") is looked up with them first and, only when that finds nothing, again
+  without them; a lookup that finds two hands over. Exactly one element must match, and it
+  must be enabled (`QuickRequests.pick`); on a truncated list (`ElementSnapshot.truncated`:
+  the walk stopped at its budget or the cap left elements out, so another element with that
+  label may be missing) a quick click never runs and the model takes the request. It is
+  clicked with the command a model would write, `click "Save…"` (`click e2 "Send"` when another listed element has the
   same label and the role word ruled it out), so the pick, the find at click time, the review
   and the click are those of a model's click by label.
 - **Type.** `type <text>` (only "type": "write Clay a message" goes to the model): `type "<text>"` where the keyboard focus is, only when the
@@ -824,7 +829,8 @@ step starts.
   inner punctuation kept, and polite words at its end too: "type hello for me" types "hello for
   me"), with a comma at its end dropped, one pair of surrounding quotes stripped, one full stop
   at its end dropped unless another sentence ends inside it ("Hi there. How are you." keeps
-  it; an ellipsis stays), and, when the request asks ("can you type hello?"), its question mark
+  it; an ellipsis stays) or the last word is an abbreviation with full stops inside it, letters
+  in pieces of one or two ("e.g.", "5 p.m.", "i.e." keep theirs; "example.com." does not), and, when the request asks ("can you type hello?"), its question mark
   dropped. Not quick, so the model takes it, unless the text is in quotes: text that ends in a
   joiner, a preposition ("in", "into", "to", "on", "at", "for", "with", "from", "of", "by",
   "onto", "about") or "the", "a", "an", "my", "your", "this", "that"; text that ends with a
@@ -847,9 +853,12 @@ step starts.
   click the message field and type hello and press return"); the kinds mix. "open Slack and
   message Clay" goes to the model whole. A `type` part takes the rest of the request as its
   text, except that the words after the last joiner split off when they are a whole quick part
-  on their own, and again for the words before that joiner: "type salt and pepper" types "salt
-  and pepper", "type hello and press return" types "hello" and then presses Return, "type cats
-  and dogs and select all" types "cats and dogs". A joiner inside quotes never splits. Every
+  on their own that starts with a verb (press, hit, tap, click, select, choose, type, an
+  `open-app` verb, scroll), and again for the words before that joiner: "type salt and pepper"
+  types "salt and pepper", "type hello and press return" types "hello" and then presses Return.
+  A named shortcut or a key named alone never splits off, so dictated words are never lost to a
+  shortcut: "type cut and paste", "type search and save", "type hello then delete" and "type
+  ready and enter" type all of their words. A joiner inside quotes never splits. Every
   other part ends at the next joiner, so a label with "and" in it ("Save and Close") sends the
   request to the model.
 - **Running it.** The parts become the commands a model would write (`open-app "Slack"`, `key
@@ -885,11 +894,12 @@ step starts.
   a stop ends it as it ends a model's turn; talking over it goes to the model with the words,
   as after a turn.
 - **Known edges.** A quick click reads the element list once more than a model's turn would
-  have (the model's turn after a hand-over reads its own), and a draft that is a quick click
-  gets no early model call (below), so a click whose label finds no one element costs a little
-  more than before. The determiner rule of the request words applies: "click the send button"
-  does not approve a send ("the send" is a noun), "click send" does. "write Clay a message"
-  types "Clay a message"; "type hello please" types "hello please". The instruction openers
+  have (the model's turn after a hand-over reads its own). A stable draft that is a quick click
+  whose label finds no one element now gets its early model call ("Starting while the user
+  talks"), and when the request starts and the quick path still cannot run it, that call's
+  held reply is used. "click send" and "click the send button" both approve a click on Send
+  (the named-control rule, docs/brain.md "The request can approve"). "write Clay a message"
+  goes to the model; "type hello please" types "hello please". The instruction openers
   send some dictation to the model ("type this is a test"), and a trailing place sends "type
   I'll see you at the station" to it; both are slower, not wrong.
 - **A session that stays open** stays open after a quick request, and the next request, quick
@@ -901,9 +911,11 @@ step starts.
   what it asked for. A quick request needs no new picture before it runs (the next model turn
   still waits for one).
 - **Spoken.** A spoken quick request ends after a shorter pause (350 ms instead of the user's
-  "End-of-speech pause") when its words are finished and nothing about it is in doubt: no
-  `type` part, no click by label, every app exactly one installed app with no longer name that
-  begins with it (`QuickSpeechShape`, docs/ears.md). While the user still speaks, its first app
+  "End-of-speech pause") when its words are finished and nothing about it is in doubt: every
+  part starts with a verb and is an `open-app`, a `press|hit|tap <chord>` or a `scroll` (never
+  a shortcut or a key named alone: "Delete... the second paragraph" must not press Delete; no
+  `type` part, no click by label), and every app is exactly one installed app with no longer
+  name that begins with it (`QuickSpeechShape`, `QuickRequests.parts`, docs/ears.md). While the user still speaks, its first app
   may open early ("Starting while the user talks").
 - **Traces.** `AgentUpdate.quickRequest(turn:)` (`SessionEvent.quickRequest`) comes in place of
   `turnStarted` for the step, which counts as a turn of the request; the CLI prints `turn 1
@@ -956,8 +968,8 @@ limit as before. Two things may start:
   with it, nothing is undone and nothing is said: the model sees the screen.
 - **The first model turn goes out on a pause.** A stable draft that is not a quick request the
   loop could run now (`quickResolvesNow`: a quick request by its words whose apps are found, a
-  first click that finds exactly one listed element by the quick path's own matching, the list
-  read once, and a first `type` whose focus takes typing; a click or `type` after another part
+  first click that finds its one element by the quick path's own pick (`QuickRequests.pick`),
+  the list read once, and a first `type` whose focus takes typing; a click or `type` after another part
   is counted as running) sends the request's first actor turn with the draft as its text: picture, element list,
   focus line and the notes that turn would carry (`.nextRequest`, the early `open-app`'s note,
   the quick requests the actor never saw), after the early `open-app` if one runs: then with a
@@ -974,7 +986,8 @@ limit as before. Two things may start:
   checked when the turn begins: the same text, receipts and notes as the turn would send, and
   the same app and window in front (`TargetIdentifying`); otherwise it is taken back and the
   turn is sent as usual. Other words, newer words (a draft whose words differ), a quick request
-  after all, a stop (`stop()`, `Session.discard()` when the bar closes mid-sentence), the end of
+  the loop can run after all (one it still cannot run keeps the held reply: `runQuickRequest`
+  hands it to the model, so that reply is the request's first turn), a stop (`stop()`, `Session.discard()` when the bar closes mid-sentence), the end of
   the conversation (the end words, nothing said, `maxSpeechWaitMs`, the idle limit, a stop while
   waiting) take it back (`TurnRetracting.retractTurn`): it leaves nothing in the actor
   session's history and nothing in the record of requests, and every later request waits until

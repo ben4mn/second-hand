@@ -1514,8 +1514,13 @@ step starts.
   brackets at the end left out ("Bold (⌘B)", "Undo [Ctrl+Z]"; "Inbox (3)" keeps its count), a
   trailing ellipsis left out ("Save…" is "save"), and for a one-word label a number word as its
   digit ("seven" is "7", zero to twenty). With a role word only elements of those roles count.
-  No partial or fuzzy match. Exactly one element must match; it is clicked with the command a
-  model would write, `click "Save…"` (`click e2 "Send"` when another listed element has the
+  No partial or fuzzy match. A label the request ended with polite words ("click buy now",
+  "click send please") is looked up with them first and, only when that finds nothing, again
+  without them; a lookup that finds two hands over. Exactly one element must match, and it
+  must be enabled (`QuickRequests.pick`); on a truncated list (`ElementSnapshot.truncated`:
+  the walk stopped at its budget or the cap left elements out, so another element with that
+  label may be missing) a quick click never runs and the model takes the request. It is
+  clicked with the command a model would write, `click "Save…"` (`click e2 "Send"` when another listed element has the
   same label and the role word ruled it out), so the pick, the find at click time, the review
   and the click are those of a model's click by label.
 - **Type.** `type <text>` (only "type": "write Clay a message" goes to the model): `type "<text>"` where the keyboard focus is, only when the
@@ -1525,7 +1530,8 @@ step starts.
   inner punctuation kept, and polite words at its end too: "type hello for me" types "hello for
   me"), with a comma at its end dropped, one pair of surrounding quotes stripped, one full stop
   at its end dropped unless another sentence ends inside it ("Hi there. How are you." keeps
-  it; an ellipsis stays), and, when the request asks ("can you type hello?"), its question mark
+  it; an ellipsis stays) or the last word is an abbreviation with full stops inside it, letters
+  in pieces of one or two ("e.g.", "5 p.m.", "i.e." keep theirs; "example.com." does not), and, when the request asks ("can you type hello?"), its question mark
   dropped. Not quick, so the model takes it, unless the text is in quotes: text that ends in a
   joiner, a preposition ("in", "into", "to", "on", "at", "for", "with", "from", "of", "by",
   "onto", "about") or "the", "a", "an", "my", "your", "this", "that"; text that ends with a
@@ -1548,9 +1554,12 @@ step starts.
   click the message field and type hello and press return"); the kinds mix. "open Slack and
   message Clay" goes to the model whole. A `type` part takes the rest of the request as its
   text, except that the words after the last joiner split off when they are a whole quick part
-  on their own, and again for the words before that joiner: "type salt and pepper" types "salt
-  and pepper", "type hello and press return" types "hello" and then presses Return, "type cats
-  and dogs and select all" types "cats and dogs". A joiner inside quotes never splits. Every
+  on their own that starts with a verb (press, hit, tap, click, select, choose, type, an
+  `open-app` verb, scroll), and again for the words before that joiner: "type salt and pepper"
+  types "salt and pepper", "type hello and press return" types "hello" and then presses Return.
+  A named shortcut or a key named alone never splits off, so dictated words are never lost to a
+  shortcut: "type cut and paste", "type search and save", "type hello then delete" and "type
+  ready and enter" type all of their words. A joiner inside quotes never splits. Every
   other part ends at the next joiner, so a label with "and" in it ("Save and Close") sends the
   request to the model.
 - **Running it.** The parts become the commands a model would write (`open-app "Slack"`, `key
@@ -1586,11 +1595,12 @@ step starts.
   a stop ends it as it ends a model's turn; talking over it goes to the model with the words,
   as after a turn.
 - **Known edges.** A quick click reads the element list once more than a model's turn would
-  have (the model's turn after a hand-over reads its own), and a draft that is a quick click
-  gets no early model call (below), so a click whose label finds no one element costs a little
-  more than before. The determiner rule of the request words applies: "click the send button"
-  does not approve a send ("the send" is a noun), "click send" does. "write Clay a message"
-  types "Clay a message"; "type hello please" types "hello please". The instruction openers
+  have (the model's turn after a hand-over reads its own). A stable draft that is a quick click
+  whose label finds no one element now gets its early model call ("Starting while the user
+  talks"), and when the request starts and the quick path still cannot run it, that call's
+  held reply is used. "click send" and "click the send button" both approve a click on Send
+  (the named-control rule, docs/brain.md "The request can approve"). "write Clay a message"
+  goes to the model; "type hello please" types "hello please". The instruction openers
   send some dictation to the model ("type this is a test"), and a trailing place sends "type
   I'll see you at the station" to it; both are slower, not wrong.
 - **A session that stays open** stays open after a quick request, and the next request, quick
@@ -1602,9 +1612,11 @@ step starts.
   what it asked for. A quick request needs no new picture before it runs (the next model turn
   still waits for one).
 - **Spoken.** A spoken quick request ends after a shorter pause (350 ms instead of the user's
-  "End-of-speech pause") when its words are finished and nothing about it is in doubt: no
-  `type` part, no click by label, every app exactly one installed app with no longer name that
-  begins with it (`QuickSpeechShape`, docs/ears.md). While the user still speaks, its first app
+  "End-of-speech pause") when its words are finished and nothing about it is in doubt: every
+  part starts with a verb and is an `open-app`, a `press|hit|tap <chord>` or a `scroll` (never
+  a shortcut or a key named alone: "Delete... the second paragraph" must not press Delete; no
+  `type` part, no click by label), and every app is exactly one installed app with no longer
+  name that begins with it (`QuickSpeechShape`, `QuickRequests.parts`, docs/ears.md). While the user still speaks, its first app
   may open early ("Starting while the user talks").
 - **Traces.** `AgentUpdate.quickRequest(turn:)` (`SessionEvent.quickRequest`) comes in place of
   `turnStarted` for the step, which counts as a turn of the request; the CLI prints `turn 1
@@ -1657,8 +1669,8 @@ limit as before. Two things may start:
   with it, nothing is undone and nothing is said: the model sees the screen.
 - **The first model turn goes out on a pause.** A stable draft that is not a quick request the
   loop could run now (`quickResolvesNow`: a quick request by its words whose apps are found, a
-  first click that finds exactly one listed element by the quick path's own matching, the list
-  read once, and a first `type` whose focus takes typing; a click or `type` after another part
+  first click that finds its one element by the quick path's own pick (`QuickRequests.pick`),
+  the list read once, and a first `type` whose focus takes typing; a click or `type` after another part
   is counted as running) sends the request's first actor turn with the draft as its text: picture, element list,
   focus line and the notes that turn would carry (`.nextRequest`, the early `open-app`'s note,
   the quick requests the actor never saw), after the early `open-app` if one runs: then with a
@@ -1675,7 +1687,8 @@ limit as before. Two things may start:
   checked when the turn begins: the same text, receipts and notes as the turn would send, and
   the same app and window in front (`TargetIdentifying`); otherwise it is taken back and the
   turn is sent as usual. Other words, newer words (a draft whose words differ), a quick request
-  after all, a stop (`stop()`, `Session.discard()` when the bar closes mid-sentence), the end of
+  the loop can run after all (one it still cannot run keeps the held reply: `runQuickRequest`
+  hands it to the model, so that reply is the request's first turn), a stop (`stop()`, `Session.discard()` when the bar closes mid-sentence), the end of
   the conversation (the end words, nothing said, `maxSpeechWaitMs`, the idle limit, a stop while
   waiting) take it back (`TurnRetracting.retractTurn`): it leaves nothing in the actor
   session's history and nothing in the record of requests, and every later request waits until
@@ -2870,8 +2883,13 @@ ignoring case, diacritics and width; each part of the request is read on its own
   or a possessive ("Clay's reply") does not count: "draft a reply" approves nothing, "reply
   to Clay" approves a send.
 - A word does not count when don't, dont, not, never, without, no, before, or any word ending
-  in "n't", is among the three words before it: "show me before you send it" and "type a
-  reply but don't send it" approve nothing.
+  in "n't", stands anywhere before it in its clause (a clause ends at a comma, a full stop and
+  the like, "and", "then" or "but"): "show me before you send it", "type a reply but don't send
+  it" and "do not under any circumstances send it" approve nothing, while "don't open the old
+  one, send the new one" approves the send. Nor does it count when a retraction follows it
+  anywhere in the rest of the request, words added while it ran included: "no wait", "don't",
+  "do not", "never mind", "cancel that", "actually no", "not yet", "stop" ("send it, no wait,
+  don't", "send it now, actually no", "send the report and then stop"). When in doubt, it asks.
 - A clause verb whose next word is "me", "us" or "from", and "let ... know" with "me" or "us"
   inside, does not count: "ask me before you send it", "let me know when it is done",
   "message from Clay".
@@ -2880,12 +2898,15 @@ ignoring case, diacritics and width; each part of the request is read on its own
   (`RequestApprovalMatcher.approvesClick`, `RequestApprovalLanguage.namesControl`): a click verb
   (click, tap, press, hit, select, choose), optionally "on", optionally "the", then the
   control's exact title (ignoring case), then the end of the clause, "and", "then" or one role
-  word (button, link, tab, icon, menu, item, option, checkbox, field), with no negation among
-  the three words before the verb. "click the Send button" and "press the Delete button"
-  approve a click on Send and on Delete; "don't click the send button", "click the blue
-  button" (on Send) and "click the sender button" do not. Only for a click, and only for the
-  kinds a request can approve: every risky word of the title must be of those kinds, so "click
-  the Send money button" still asks (a transfer).
+  word (button, link, tab, icon, menu, item, option, checkbox, field), with the same negation
+  and retraction rules as the verbs above. "click the Send button" and "press the Delete
+  button" approve a click on Send and on Delete; "don't click the send button", "do not under
+  any circumstances click send", "click send, no wait, don't", "click the blue button" (on
+  Send) and "click the sender button" do not. Only for a click, and only for the kinds a
+  request can approve: every risky word of the title must be of those kinds, so "click the
+  Send money button" still asks (a transfer). A quick click only ever clicks an enabled element
+  that is the one element with its label on a list that was not cut short (docs/agent-loop.md,
+  "Quick requests"), so the approval never reaches a control the list did not show.
 
 The words are all of the request, an app's name too: "open Send Files and press return"
 holds "send", so it approves the Return.

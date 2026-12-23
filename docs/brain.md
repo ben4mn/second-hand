@@ -366,8 +366,13 @@ ignoring case, diacritics and width; each part of the request is read on its own
   or a possessive ("Clay's reply") does not count: "draft a reply" approves nothing, "reply
   to Clay" approves a send.
 - A word does not count when don't, dont, not, never, without, no, before, or any word ending
-  in "n't", is among the three words before it: "show me before you send it" and "type a
-  reply but don't send it" approve nothing.
+  in "n't", stands anywhere before it in its clause (a clause ends at a comma, a full stop and
+  the like, "and", "then" or "but"): "show me before you send it", "type a reply but don't send
+  it" and "do not under any circumstances send it" approve nothing, while "don't open the old
+  one, send the new one" approves the send. Nor does it count when a retraction follows it
+  anywhere in the rest of the request, words added while it ran included: "no wait", "don't",
+  "do not", "never mind", "cancel that", "actually no", "not yet", "stop" ("send it, no wait,
+  don't", "send it now, actually no", "send the report and then stop"). When in doubt, it asks.
 - A clause verb whose next word is "me", "us" or "from", and "let ... know" with "me" or "us"
   inside, does not count: "ask me before you send it", "let me know when it is done",
   "message from Clay".
@@ -376,12 +381,15 @@ ignoring case, diacritics and width; each part of the request is read on its own
   (`RequestApprovalMatcher.approvesClick`, `RequestApprovalLanguage.namesControl`): a click verb
   (click, tap, press, hit, select, choose), optionally "on", optionally "the", then the
   control's exact title (ignoring case), then the end of the clause, "and", "then" or one role
-  word (button, link, tab, icon, menu, item, option, checkbox, field), with no negation among
-  the three words before the verb. "click the Send button" and "press the Delete button"
-  approve a click on Send and on Delete; "don't click the send button", "click the blue
-  button" (on Send) and "click the sender button" do not. Only for a click, and only for the
-  kinds a request can approve: every risky word of the title must be of those kinds, so "click
-  the Send money button" still asks (a transfer).
+  word (button, link, tab, icon, menu, item, option, checkbox, field), with the same negation
+  and retraction rules as the verbs above. "click the Send button" and "press the Delete
+  button" approve a click on Send and on Delete; "don't click the send button", "do not under
+  any circumstances click send", "click send, no wait, don't", "click the blue button" (on
+  Send) and "click the sender button" do not. Only for a click, and only for the kinds a
+  request can approve: every risky word of the title must be of those kinds, so "click the
+  Send money button" still asks (a transfer). A quick click only ever clicks an enabled element
+  that is the one element with its label on a list that was not cut short (docs/agent-loop.md,
+  "Quick requests"), so the approval never reaches a control the list did not show.
 
 The words are all of the request, an app's name too: "open Send Files and press return"
 holds "send", so it approves the Return.

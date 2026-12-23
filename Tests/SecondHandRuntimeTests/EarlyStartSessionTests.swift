@@ -65,6 +65,16 @@ private func voice(for session: Session, outcome: Ran) -> (FakeVoiceSource, Voic
     return (source, c)
 }
 
+@Test func aMeterCanTakeATurnBackOnlyWhenTheSessionItWrapsCan() {
+    let meter = UsageMeter()
+    let plain = FailingSession(error: Boom())
+    #expect(!MeteredModelSession(plain, role: .actor, meter: meter).canRetract, "a session that cannot")
+    let twice = MeteredModelSession(MeteredModelSession(plain, role: .actor, meter: meter), role: .actor, meter: meter)
+    #expect(!twice.canRetract, "a meter around a meter around one that cannot")
+    let scripted = ScriptedModelSession(turns: [])
+    #expect(MeteredModelSession(MeteredModelSession(scripted, role: .actor, meter: meter), role: .actor, meter: meter).canRetract)
+}
+
 @Suite(.serialized)
 struct EarlyStartSessionTests {
     @Test(.timeLimit(.minutes(3)))
@@ -129,6 +139,30 @@ struct EarlyStartSessionTests {
         #expect(first.notes.contains(.text(EarlyStart.openedNote(AgentLoop.opened("Slack")))), "\(first.notes)")
         #expect(await rec.waitUntilFinished())
         #expect(await !rec.events.contains(.state(.waitingForUser(.speech))), "the speech was never a barge-in")
+        await c.close()
+    }
+
+    @Test(.timeLimit(.minutes(3)))
+    func endingAWaitingSessionWithAnEarlyCallOpenTakesItBack() async {
+        let env = FakeEnvironment(turns: [[.action("done \"first\"\n")], [.action("click 10,10\n", after: .seconds(20))]])
+        var agent = testAgentSettings()
+        agent.staysOpenAfterDone = true
+        let session = makeSession(env, agent: agent)
+        let rec = EventRecorder(session)
+        let source = FakeVoiceSource()
+        let c = VoiceController(source: source)
+        await c.attach(session)
+        await c.startListening()
+        let run = Task { await session.run(task: "type the date") }
+        #expect(await rec.waitFor { $0 == .waitingForNextRequest } != nil)
+        await deliver([.speechStarted, .stableDraft("click the blue button")], to: source, c)
+        #expect(await eventually { await env.actor.sentInputs.count == 2 }, "the next request's first turn went out early")
+        await session.stop() // waiting for the next request: the session ends, as done
+        #expect(await run.value == .done(summary: "first", verified: nil))
+        #expect(await eventually { await env.actor.retractCount == 1 }, "taken back")
+        #expect(await env.actor.history.map(\.userText) == ["type the date"])
+        #expect(await env.recording?.records.isEmpty == true)
+        #expect(await rec.waitUntilFinished())
         await c.close()
     }
 

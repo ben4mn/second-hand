@@ -234,7 +234,44 @@ import Testing
     var off = s
     off.voice.planWhileTalking = false
     #expect(SetupSnapshot.isAffected(from: s, to: off), "the line depends on Start while I'm still talking")
+    var waitsForRun = s
+    waitsForRun.voice.runWhenUserStopsTalking = false
+    #expect(SetupSnapshot.isAffected(from: s, to: waitsForRun), "and on Run when I stop talking")
+    var closes = s
+    closes.keepsSessionOpen = false
+    #expect(SetupSnapshot.isAffected(from: s, to: closes), "and on Keep the session open")
+    var neither = waitsForRun
+    neither.keepsSessionOpen = false
+    #expect(SetupSnapshot(settings: neither, catalog: TestCatalog.catalog).screenLine.hasSuffix("while a task runs"),
+            "without a planner, nothing goes out early when no request can start while it is spoken")
     #expect(SetupSnapshot(settings: off, catalog: TestCatalog.catalog).screenLine.hasSuffix("while a task runs"))
+}
+
+/// The screen line says "and while you talk" exactly when a picture can go out while the user
+/// speaks: the setting on, and a planner (a pause plans the first request), or an actor session
+/// that can take a turn back with a request that can start while spoken (the first, with "Run
+/// when I stop talking"; the next, with "Keep the session open").
+@Test func theScreenLineIsTrueInEveryCombination() {
+    let local = "http://localhost:11434/v1"
+    let planner = ModelSetup(actor: ModelChoice(provider: .anthropic, modelID: "a"), planner: ModelChoice(provider: .anthropic, modelID: "p"))
+    let alone = ModelSetup(actor: ModelChoice(provider: .anthropic, modelID: "a"))
+    for setup in [planner, alone] {
+        for on in [false, true] {
+            for retracts in [false, true] {
+                for runs in [false, true] {
+                    for stays in [false, true] {
+                        let line = ScreenDestination.line(for: setup, compatibleBaseURL: local, planWhileTalking: on, actorCanRetract: retracts,
+                                                          runWhenUserStopsTalking: runs, keepsSessionOpen: stays)
+                        let hasPlanner = setup.planner != nil
+                        let actorEarly = retracts && (runs || stays)
+                        let early = on && (hasPlanner || actorEarly)
+                        let want = early ? "Screen is sent to Anthropic while a task runs and while you talk" : "Screen is sent to Anthropic while a task runs"
+                        #expect(line == want, "planner \(hasPlanner) on \(on) retracts \(retracts) runs \(runs) stays \(stays)")
+                    }
+                }
+            }
+        }
+    }
 }
 
 // MARK: - Why voice is off

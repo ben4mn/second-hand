@@ -77,7 +77,7 @@ public final class MeteredModelSession: TurnRetracting, Sendable {
     public func close() async { await inner.close() }
 
     /// True when the wrapped session can take a turn back.
-    public var canRetract: Bool { inner is any TurnRetracting }
+    public var canRetract: Bool { (inner as? any TurnRetracting)?.canRetract ?? false }
 
     /// Takes the newest turn back in the wrapped session; nothing when it cannot (`canRetract`).
     public func retractTurn() async { await (inner as? any TurnRetracting)?.retractTurn() }

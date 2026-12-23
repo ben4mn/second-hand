@@ -72,8 +72,13 @@ public struct SetupSnapshot: Hashable, Sendable {
             keyServer = nil
             serverProblem = usesCompatible ? e.message : nil
         }
+        // Every session the app builds for a model can take a turn back; one only a live
+        // session serves cannot run here yet.
         screenLine = ScreenDestination.line(for: setup, compatibleBaseURL: server?.url.absoluteString ?? RuntimeCatalog.localBaseURL.absoluteString,
-                                            planWhileTalking: settings.voice.planWhileTalking)
+                                            planWhileTalking: settings.voice.planWhileTalking,
+                                            actorCanRetract: catalog.model(setup.actor)?.liveOnly != true,
+                                            runWhenUserStopsTalking: settings.voice.runWhenUserStopsTalking,
+                                            keepsSessionOpen: settings.keepsSessionOpen)
         var detail = PresetDetail(presetID: preset?.id, catalog: catalog, resultsApply: resultsApply,
                                   readiness: preset.map { settings.readiness(of: $0, catalog: catalog) })
         // A setup that cannot run has no grade anywhere, and never "Ready".
@@ -95,11 +100,13 @@ public struct SetupSnapshot: Hashable, Sendable {
     public var needsServerURL: Bool { usesCompatibleProvider }
 
     /// True if going from `old` to `new` changes anything the snapshot reads: the preset,
-    /// role overrides, the OpenAI-compatible server, the measured checks, "Plan while
-    /// I talk" (the screen line), or a key command (which keys are missing).
+    /// role overrides, the OpenAI-compatible server, the measured checks, "Start while I'm
+    /// still talking", "Run when I stop talking" or "Keep the session open after a task" (the
+    /// screen line), or a key command (which keys are missing).
     public static func isAffected(from old: AppSettings, to new: AppSettings) -> Bool {
         old.presetID != new.presetID || old.roleOverrides != new.roleOverrides
             || old.serverAddresses != new.serverAddresses || old.measuredChecks != new.measuredChecks
             || old.voice.planWhileTalking != new.voice.planWhileTalking || old.keyCommands != new.keyCommands
+            || old.voice.runWhenUserStopsTalking != new.voice.runWhenUserStopsTalking || old.keepsSessionOpen != new.keepsSessionOpen
     }
 }

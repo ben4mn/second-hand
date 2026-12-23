@@ -94,8 +94,8 @@ Also in the runtime:
   (`NextRequestClock.loopIdleMs`): the app's own clock ends the wait, and the loop's limit is
   a backstop after it. "Skip the OK when I asked for it" (`requestCanApprove`, on) sets both
   `AgentSettings.requestCanApprove` and `LiveConfiguration.requestCanApprove` (docs/brain.md,
-  "The request can approve"). Missing or bad fields decode as their defaults. API keys are never in settings: Keychain
-  only.
+  "The request can approve"). Missing or bad fields decode as their defaults. API keys are
+  never in settings: Keychain only.
 - `LiveEnvironment` gives each live run its own `AXElementSource`
   (`SessionComponents.elements`), which the session hands the loop
   (`AgentDependencies.elements`), and the live context (`LiveContext`) answers the near-miss
@@ -557,9 +557,9 @@ secondhand permissions
   if needed and needs no microphone.
 - `elements` takes one element-list snapshot of the front window (docs/hands.md, "The
   element list"; default budget 80 ms and cap 150, `--budget-ms` and `--max` change them)
-  and prints the app's name, the count, the time the read took, whether it was cut short, and
-  how many elements the walk saw and the cut dropped: `app: Calculator`, `elements: 34`,
-  `time: 12.3 ms`, `truncated: no`, `seen: 34`, `dropped: 0`. With `--list` it also
+  and prints the app's name, the count, how many elements the walk saw and the cut dropped,
+  whether it was cut short, and the time the read took, one per line: `app: Calculator`,
+  `elements: 34`, `seen: 34`, `dropped: 0`, `truncated: no`, `time: 12.3 ms`. With `--list` it also
   prints the list as the model would read it, centers in screen points. It reads only: no
   model, no server, no input, and it never asks an app to build its web tree. Exit 1 when
   there is no list (no usable front window, or Accessibility is not allowed for the terminal).
@@ -570,9 +570,10 @@ secondhand permissions
   (SSH without a TTY, CI, the e2e runner); `--auto-deny-confirms` (= `--on-confirm
   deny`) denies without asking, `--on-confirm approve` approves. Questions get a
   "nobody can answer" reply. A send, post or delete that the task itself asks for in plain
-  words ("send Sam a message saying hi") runs without a confirmation, as in the app; never a
-  payment, a transfer or text that looks like a credential (docs/brain.md, "The request can
-  approve").
+  words ("send Sam a message saying hi") runs without a confirmation, as in the app, and the
+  trace has `confirm: not asked, the request asked for this` where the prompt would have been;
+  never a payment, a transfer or text that looks like a credential (docs/brain.md, "The
+  request can approve").
 - `--ask-always`: the task's words never approve anything, so every send, post and delete
   the rules flag asks (`AgentSettings.requestCanApprove` and
   `LiveConfiguration.requestCanApprove` off; the actor's prompt then lacks the sentence about

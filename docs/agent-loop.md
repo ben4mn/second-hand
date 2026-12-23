@@ -86,7 +86,8 @@ model.events:
                   request, with requestCanApprove)
                   .block ─► receipt .blocked;  .confirm ─► waitingForUser(confirmation) at once,
                   the safety role model reviewing beside it (below);  .allowedByRequest ─► runs
-                  as .allow, no prompt, no safety call (docs/brain.md, "The request can approve")
+                  as .allow, no prompt, no safety call, AgentUpdate.approvedByRequest(seq:)
+                  once (docs/brain.md, "The request can approve")
         type/key: each chord or piece only if the focus read right before it is the expected
                   focus and its mark lets it through (see "See before you type") ─► else not
                   run, rest of the turn dropped
@@ -773,9 +774,12 @@ match nothing has run and nothing is logged.
   [the] <name> [app|application]`, only when `<name>` (at most four words) is exactly one
   installed or running app by its display name, ignoring case: the lookup `open-app` uses
   (`AppLauncher.candidates(named:)`, which the runtime's observer does not report as a step),
-  with "the" dropped first and kept second ("open the unarchiver"). Every app the lookup
-  finds counts: two different apps with the name, or one found by another of its names, send
-  the request to the model; copies of one bundle id count once. "go to example.com", "open
+  with "the" dropped first and kept second ("open the unarchiver"). The `open-app` that runs
+  takes what this check found (`AppLauncher.reuse`, which the observer reports as the step
+  line a lookup gives), so the app is looked up once; the live lookup keeps the installed apps
+  for a minute (docs/hands.md, "Opening apps"). Every app the lookup finds counts: two
+  different apps with the name, or one found by another of its names, send the request to
+  the model; copies of one bundle id count once. "go to example.com", "open
   the message from Clay" and "open settings" (the app is System Settings) go to the model.
 - **Press a key.** `(press|hit|tap) <chord>`, only when the whole rest is one chord: any
   modifiers ("command", "control", "option", "shift", "function", or written `cmd+k`,
@@ -799,9 +803,11 @@ match nothing has run and nothing is logged.
   cmd+k`, `scroll 12 at 600,400`), bound to the newest frame, and go through `process` as a
   model's commands do: the same safety review and protected-app blocks, confirmations, focus
   checks (keys read the focus first, as at the start of a model's turn, marked seen; after
-  `open-app`, rule 3 holds), user input wins, receipts and audit lines. A quick request can
-  never do what a model-written command could not. The parts run in order; one that does not
-  work ends the chain.
+  `open-app`, rule 3 holds), user input wins, receipts and audit lines. The review gets the
+  request's own words, as for a model's commands (`requestCanApprove`, docs/brain.md "The
+  request can approve"): no word of "press return" asks for a send, so a quick "press return"
+  in a chat composer still asks. A quick request can never do what a model-written command
+  could not. The parts run in order; one that does not work ends the chain.
 - **The result.** The request finishes with a short local summary ("Opened Slack.", "Pressed
   Command-K.", "Scrolled down a page.", or the parts' summaries in order), as a taken `done`
   would: `RunOutcome.done`, or `requestFinished` in a session that stays open. `verified` is
@@ -820,8 +826,10 @@ match nothing has run and nothing is logged.
   or not, works. Quick requests are in the roles' record of finished requests like any other
   (`Earlier request (finished): open Slack`), and since the actor never saw them, its next turn
   has the note "Before this request, Second Hand ran this request itself, without asking you,
-  and it is finished: "open Slack": Opened Slack." (the newest five). A quick request needs no
-  new picture before it runs (the next model turn still waits for one).
+  and it is finished: "open Slack": Opened Slack." (the newest five). Neither that note nor the
+  record is ever request words for the safety policy: only the request that runs can approve
+  what it asked for. A quick request needs no new picture before it runs (the next model turn
+  still waits for one).
 - **Traces.** `AgentUpdate.quickRequest(turn:)` (`SessionEvent.quickRequest`) comes in place of
   `turnStarted` for the step, which counts as a turn of the request; the CLI prints `turn 1
   (quick request, no model call)` and the commands and receipts as usual. The step has its own
@@ -877,8 +885,8 @@ or more requests. Off, every behaviour, every prompt byte and every timing line 
   last: a settle wait from the newest frame makes live capture take a still frame, and the
   first frame that qualifies is used, at most `turnSettleTimeoutMs` later. `.requestStarted(
   number:text:source:)` says so. (A quick request needs no picture; "Quick requests".)
-  Per-request counters start again: the turn cap (turns count
-  from 1 in each request), failed and stalled turns, turns without a command, the watcher's
+  Per-request counters start again: the turn cap (turns count from 1 in each request),
+  failed and stalled turns, turns without a command, the watcher's
   rejections and STUCK verdicts, and the planning before the first turn. User input wins is
   armed again by the request's first command, as in any run.
 - **The end.** `endConversation()` while waiting, `stop()` while waiting, a double Escape,
@@ -1080,9 +1088,11 @@ has seen a picture after the last input that ran: one in the same reply as input
 next turn's picture (`doneUnseen` false; `--done-unseen` takes it at once after keys and clicks
 on listed elements; a `done` after `open-app` alone that came to the front is taken at once).
 A request that is only opening an app, pressing a key or scrolling runs with no model call
-(`quickRequests` true; `--no-quick` off; "Quick requests"). Every actor turn carries the element list (`elementList` true;
-`--no-elements` off), read within `elementListBudgetMs` (80 ms) and `elementListMaxElements`
-(150), and waited for at most `elementListCallMs` (150 ms) longer.
+(`quickRequests` true; `--no-quick` off; "Quick requests"). The request's own words may approve
+a send, a delete or a publish it asked for (`requestCanApprove` true; `--ask-always` off).
+Every actor turn carries the element list (`elementList` true; `--no-elements` off), read
+within `elementListBudgetMs` (80 ms) and `elementListMaxElements` (150), and waited for at
+most `elementListCallMs` (150 ms) longer.
 `--verify-done always` checks every `done` with the watcher, and a `done` written in the same
 turn as input always (see "See before you type"); `verifyDoneOnlyWhenUnseen` (off;
 `--verify-done unseen`) then skips the check when the turn that wrote `done` ran no input,

@@ -86,11 +86,11 @@ More elements exist; use coordinates for them.
 
 Each line is a one-word role (`button`, `link`, `field`, `search` for a search field,
 `checkbox`, `radio`, `tab`, `popup`, `menu`, `item`, `slider`, `row`), the label in quotes
-and the center in the session's coordinates. A line starts with its id only where the label cannot name the
-element: the label is empty, longer than 40 characters, or shared with another listed
-element. The header's example is the first line without an id (`click by id, e.g. click
-e1` when every line has one). A disabled element ends with `disabled`. The last line
-appears only when the list was cut short; a cut keeps the focused element, places to type
+and the center in the session's coordinates. A line starts with its id only where the label
+cannot name the element: the label is empty, longer than 40 characters, or shared with
+another listed element. The header's example is the first line without an id (`click by id,
+e.g. click e1` when every line has one). A disabled element ends with `disabled`. The last
+line appears only when the list was cut short; a cut keeps the focused element, places to type
 and the window's controls first, and drops rows and long lists' content first
 (docs/hands.md, "When the list is cut"). Elements whose center is off the picture are
 not listed and share no label. Ids are stable inside one list only: an earlier turn's
@@ -219,7 +219,8 @@ Rules the agent applies to keys and typing (the language itself is unchanged):
   element-click runs reported done with a wrong result. A `done` with no input in its turn
   is taken at once, and so is one whose turn's only input was `open-app` that came to the
   front (the agent saw the app in front: no extra turn just to say `done`); after an
-  `open-app` that failed, or with any other input in the turn, it waits. `doneUnseen` (`--done-unseen`, for measurement) restores the earlier
+  `open-app` that failed, or with any other input in the turn, it waits. `doneUnseen`
+  (`--done-unseen`, for measurement) restores the earlier
   rule: taken at once unless input by coordinates ran in the turn; faster by one model
   call, but a wrong result can be reported as done. With the watcher's check turned on
   (`--verify-done always|unseen`), a `done` in the same turn as any input is checked

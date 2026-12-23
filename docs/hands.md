@@ -249,9 +249,9 @@ let place = await source.locate(ElementID(7), in: snap!)   // .success(frame) or
 **What a snapshot holds.** `ElementSnapshot`: a serial number, the app's pid and name, the
 window title, the elements in reading order, `truncated`, how long the read took
 (`elapsedMs`), and `dropped`: the elements the walk found that the cut left out (`seen` is
-the listed ones plus the dropped ones). Each `ScreenElement` has an id (1-based, `e1`...), a one-word role, a label
-of at most 40 characters on one line, its frame in screen points, and `enabled`. Ids
-mean something only inside their own snapshot.
+the listed ones plus the dropped ones). Each `ScreenElement` has an id (1-based, `e1`...), a
+one-word role, a label of at most 40 characters on one line, its frame in screen points, and
+`enabled`. Ids mean something only inside their own snapshot.
 
 **What is read.** The frontmost app's focused window (its main window when none has
 focus). When that window has a sheet, only the sheet: the window behind it takes no
@@ -365,18 +365,19 @@ picture's encode, sends its text with the picture, and picks and finds an elemen
 the model writes `click "Label"` or `click eN` (docs/agent-loop.md, "The element list in a
 turn"). `secondhand elements
 [--budget-ms N] [--max N] [--list]` takes one snapshot of the front window and prints the app,
-the count, the time the read took and whether it was cut short (with `--list` the text, centers
-in screen points) and how many elements the walk saw and the cut dropped, to measure real
+the count, how many elements the walk saw and the cut dropped, whether it was cut short and
+the time the read took (with `--list` the text, centers in screen points), to measure real
 apps (docs/app.md, CLI).
 
 What only a live run can show: how long a walk takes in a large native window, a browser
 and an Electron app; whether a web app's lists show as lists or as wide containers, and so
-whether its chrome is reached first; whether a Chromium-based app shows an `AXWebArea` before it is asked
-(if it shows none, the request above never fires for it) and how full its web tree is on the
-turn after the request; and whether open menus are found in every app. Tests:
-`Tests/SecondHandInputTests/ElementWalkTests.swift` (the rules and the walk on a fake
-tree, the web-content rule; `ElementCutTests`: a chat app in a web view, the cut's order, a
-small window as before, a shallow control after a long subtree, the focused element), `Tests/SecondHandProtocolTests/ElementListTests.swift` (the text).
+whether its chrome is reached first; whether a Chromium-based app shows an `AXWebArea` before
+it is asked (if it shows none, the request above never fires for it) and how full its web tree
+is on the turn after the request; and whether open menus are found in every app. Tests:
+`Tests/SecondHandInputTests/ElementWalkTests.swift` (the rules and the walk on a fake tree,
+the web-content rule; `ElementCutTests`: a chat app in a web view, the cut's order, a small
+window as before, a shallow control after a long subtree, the focused element),
+`Tests/SecondHandProtocolTests/ElementListTests.swift` (the text).
 
 ## Opening apps
 
@@ -399,6 +400,15 @@ application folders, `/Applications` and its subfolders, `~/Applications`,
 attribute lacks the user-approved flag (downloaded, never opened); other copies come back
 with a `refusal`, and each app lists the bundle ids of the app bundles it lies inside, so a
 helper of a protected app is protected too.
+
+Reading the folders reads every bundle's Info.plist and quarantine attribute: about 50 ms a
+lookup on a Mac with a few hundred apps (measured 22 Dec 2026: 45 to 58 ms warm, 200 to 400 ms
+the first time in a process). Each opener keeps what it read (`InstalledAppCache`; the live
+app makes one opener per session): the folders' apps, and each other bundle a lookup read (a
+running app, LaunchServices' copy). The copy is read again once it is 60 s old, so an app
+installed or removed meanwhile is found or dropped then. Whether an app runs is read on every
+lookup, and so is the list of running apps, so an app started meanwhile is found at once.
+With the copy a lookup takes 2 to 3 ms. `AppOpener(cache: nil)` keeps nothing.
 
 ## Overlay
 

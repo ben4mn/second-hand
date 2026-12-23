@@ -317,8 +317,8 @@ time, with only six runs per mode; the ratios above are the simulated figures.
   `AXSearchField` that `NSSearchField` and web search boxes report; `FocusFacts.subrole`, read
   with the focus). Return there picks or searches, so nothing asks (`picksOrSearches`). A text
   area, a plain text field, a group and an unknown role still count. The prompt says "This
-  would send what is typed in Slack." The lists are data (`messagingApps`, `webMessagingApps`, `webMessagingWords`,
-  `terminalApps`: Terminal, iTerm2, Warp, Ghostty, kitty, Alacritty, WezTerm;
+  would send what is typed in Slack." The lists are data (`messagingApps`, `webMessagingApps`,
+  `webMessagingWords`, `terminalApps`: Terminal, iTerm2, Warp, Ghostty, kitty, Alacritty, WezTerm;
   `documentEditors`, the only apps where typing may go on after a Return, see
   docs/agent-loop.md), so the user's own additions can join them. With `--on-confirm deny`
   such a Return is refused.
@@ -355,11 +355,12 @@ The matching is local and deterministic, with no model call. English
 (`RequestApprovalLanguage.english`; each language is one value, so more can join), whole words,
 ignoring case, diacritics and width; each part of the request is read on its own:
 
-- Verbs that count anywhere: send, resend, reply, respond and forward (a send); post and
-  submit (a send and a publish); publish; delete, remove, trash, erase and discard (a delete).
+- Verbs that count anywhere: send, resend, reply and respond (a send); post and submit (a
+  send and a publish); publish; delete, remove, trash, erase and discard (a delete).
 - Verbs that count only at the start of the request or of a clause, because they are also
-  nouns: message, text, email, mail, dm, ping, tell, ask and notify, and "let <one to three
-  words> know" (all a send). A clause starts after "and", "then", a comma, a full stop, `;`,
+  nouns or other words: message, text, email, mail, dm, ping, tell, ask, notify and forward,
+  and "let <one to three words> know" (all a send). "forward this to Sam" approves a send;
+  "move forward", "go forward a page" and "fast forward the video" do not. A clause starts after "and", "then", a comma, a full stop, `;`,
   `:`, `!`, `?` or a line break; "please", "also", "now" and "just" may stand before the verb.
 - A word right after a determiner (a, an, the, my, your, his, her, their, this, that, our, its)
   or a possessive ("Clay's reply") does not count: "draft a reply" approves nothing, "reply
@@ -370,6 +371,20 @@ ignoring case, diacritics and width; each part of the request is read on its own
 - A clause verb whose next word is "me", "us" or "from", and "let ... know" with "me" or "us"
   inside, does not count: "ask me before you send it", "let me know when it is done",
   "message from Clay".
+
+The words are all of the request, an app's name too: "open Send Files and press return"
+holds "send", so it approves the Return.
+
+A quick request (the loop runs it with no model call; docs/agent-loop.md, "Quick requests")
+is reviewed with its own words like any request: a quick "press return" in a chat composer
+asks. Only the request that runs counts: the record of finished requests that the roles and
+the actor are given (`Earlier request (finished): ...`, a quick request's finished note) is
+never read as request words.
+
+When the request approves a command, the loop says so once for it
+(`AgentUpdate.approvedByRequest(seq:)`, `SessionEvent.approvedByRequest`), with no text; the
+CLI's trace prints `confirm: not asked, the request asked for this` where a prompt's
+`confirm: <reason> -> approved` would be.
 
 A send request does not approve a delete. The option is `AgentSettings.requestCanApprove`
 (on); in the app "Skip the OK when I asked for it" (Settings > General > Asking first), and
@@ -432,7 +447,8 @@ never written. Write failures are counted, never thrown into the loop.
   Safety types `RequestWords`, `RequestApprovalMatcher`, `RequestApprovalLanguage`,
   `FramedVerb`; `RiskyWordMatcher.matches(_:)`; `subrole` on `FocusFacts`, `TargetIdentity`
   and `AXTarget`; `AgentSettings.requestCanApprove`; `LiveConfiguration.requestCanApprove`;
-  `requestCanApprove` on `ActionLanguagePrompt.render` and `AgentPrompts.system`.
+  `requestCanApprove` on `ActionLanguagePrompt.render` and `AgentPrompts.system`;
+  `AgentUpdate.approvedByRequest(seq:)` and `SessionEvent.approvedByRequest(seq:)`.
 
 ## Tests
 

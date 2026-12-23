@@ -409,13 +409,15 @@ button "Delete" 640,551 disabled
 More elements exist; use coordinates for them.
 ```
 
-Each line is a one-word role (`button`, `link`, `field`, `checkbox`, `radio`, `tab`,
-`popup`, `menu`, `item`, `slider`, `row`), the label in quotes and the center in the
-session's coordinates. A line starts with its id only where the label cannot name the
-element: the label is empty, longer than 40 characters, or shared with another listed
-element. The header's example is the first line without an id (`click by id, e.g. click
-e1` when every line has one). A disabled element ends with `disabled`. The last line
-appears only when the list was cut short. Elements whose center is off the picture are
+Each line is a one-word role (`button`, `link`, `field`, `search` for a search field,
+`checkbox`, `radio`, `tab`, `popup`, `menu`, `item`, `slider`, `row`), the label in quotes
+and the center in the session's coordinates. A line starts with its id only where the label
+cannot name the element: the label is empty, longer than 40 characters, or shared with
+another listed element. The header's example is the first line without an id (`click by id,
+e.g. click e1` when every line has one). A disabled element ends with `disabled`. The last
+line appears only when the list was cut short; a cut keeps the focused element, places to type
+and the window's controls first, and drops rows and long lists' content first
+(docs/hands.md, "When the list is cut"). Elements whose center is off the picture are
 not listed and share no label. Ids are stable inside one list only: an earlier turn's
 list is replaced by `(Elements list no longer shown.)`. Live, fast models often wrote the
 wrong id for the label they meant (e16, "2", for "6"); with labels the loop does the lookup.
@@ -500,7 +502,13 @@ pointer and no keyboard.
   same turn, shortcuts run, typing runs only into an element that takes it, and Return,
   Enter, Space and Escape wait for the next frame (nobody has seen that focus yet).
 - Protected apps and Second Hand itself are refused.
-- To open or switch to an app, use `open-app`, not the panel shortcut or the Dock.
+- To open or switch to an app, use `open-app`, not the panel shortcut or the Dock. When
+  opening the app is the whole request, the model writes `done` in the same reply (the
+  prompt says so): the agent checks that the app came to the front.
+- A request that is only opening an app, pressing a key or scrolling ("open Slack", "press
+  command k", "scroll down", or a short chain of them) is not sent to the model at all: the
+  agent writes these same commands itself and runs them the same way (docs/agent-loop.md,
+  "Quick requests").
 
 Rules the agent applies to keys and typing (the language itself is unchanged):
 
@@ -534,7 +542,10 @@ Rules the agent applies to keys and typing (the language itself is unchanged):
   shows the task is complete, or correct it.`), so the next turn, with the picture after it,
   may say `done`. Live, with `done` taken at once, 2 of 7 keyboard-only runs and 3 of 6
   element-click runs reported done with a wrong result. A `done` with no input in its turn
-  is taken at once. `doneUnseen` (`--done-unseen`, for measurement) restores the earlier
+  is taken at once, and so is one whose turn's only input was `open-app` that came to the
+  front (the agent saw the app in front: no extra turn just to say `done`); after an
+  `open-app` that failed, or with any other input in the turn, it waits. `doneUnseen`
+  (`--done-unseen`, for measurement) restores the earlier
   rule: taken at once unless input by coordinates ran in the turn; faster by one model
   call, but a wrong result can be reported as done. With the watcher's check turned on
   (`--verify-done always|unseen`), a `done` in the same turn as any input is checked
@@ -639,6 +650,17 @@ prefix stays the same. The section says:
 The next request's turn carries the note `TurnNote.nextRequest` ("Your earlier request is
 finished. The User line above is the user's next request."), not the talk-over note, and no
 receipts from the finished request.
+
+## `confirm` and what the request asked for
+
+With `AgentSettings.requestCanApprove` (on by default; docs/brain.md, "The request can
+approve") the user's own request may approve a send, a delete or a publish it asked for in
+plain words, so Second Hand does not ask about it. The actor's prompt says so: the template's
+`{{ASKED_FOR}}` placeholder, at the end of the `confirm` rule, becomes one sentence: "Do not
+write `confirm` for a step the user's request asked for in plain words, such as the send in
+"send Sam a message", unless it spends or moves money." (`ActionLanguagePrompt.render(...,
+requestCanApprove:)`). Off, it renders to nothing and the prompt is byte for byte the one
+before the option existed. A `confirm` the model writes still always asks the person.
 
 ## Decisions (and why)
 
@@ -760,9 +782,12 @@ model.events:
                      the same verb at the same target stale again (no input between): runs if
                      the element under it is the same one, else the run pauses (below)
         context = contextProvider.context(at: mapped anchor)
-        verdict = safety.review(cmd, context)
+        verdict = safety.review(cmd, context, focus, request: the user's own words for this
+                  request, with requestCanApprove)
                   .block ─► receipt .blocked;  .confirm ─► waitingForUser(confirmation) at once,
-                  the safety role model reviewing beside it (below)
+                  the safety role model reviewing beside it (below);  .allowedByRequest ─► runs
+                  as .allow, no prompt, no safety call, AgentUpdate.approvedByRequest(seq:)
+                  once (docs/brain.md, "The request can approve")
         type/key: each chord or piece only if the focus read right before it is the expected
                   focus and its mark lets it through (see "See before you type") ─► else not
                   run, rest of the turn dropped
@@ -774,7 +799,8 @@ model.events:
      .overlay: overlay.draw(cmd, mapper)
      .user:    say ─► UI/TTS; ask/confirm ─► waitingForUser; done ─► remember done
                (without verifyDone, after input in the same turn: not run, the next turn looks
-               first; see "`done` waits for the picture after the last input")
+               first, unless that input was only open-app that came to the front; see
+               "`done` waits for the picture after the last input")
   .textDelta ─► UI only;  .speech ─► audio out
   .turnFinished ─► parser.finish() (run the rest) ─► turnDrained(done:)
   .retrying(error, afterSeconds:) ─► not a reply: the first-byte clock restarts when the
@@ -1180,6 +1206,15 @@ anything after it in that reply; the turn ends as a normal turn, the screen sett
 next turn, with the picture after that input, may say `done` (taken at once if it runs no
 input). The prompt says so: after a command that acts, end the reply and look at the new frame.
 
+One exception: when the only input of the turn was `open-app` and the loop saw each app come
+to the front (an `ok` receipt, "Opened X." or "X was already in front."), a `done` later in
+the same reply is taken at once. The loop checked that result itself, so there is no second
+turn just to say `done`, and that turn skips the settle after its input (the next request
+waits for its own picture). An `open-app` that failed, or any other input in the turn (keys,
+typing, a click, a scroll), keeps the rule above. The prompt says so too: "When opening the
+app is the whole request, write `done` right after `open-app`, in the same reply: Second Hand
+checks that the app came to the front."
+
 `doneUnseen` (off; `secondhand run --done-unseen`, the settings file's hidden `doneUnseen`)
 restores the earlier rule, for measurement: a `done` is taken at once unless input by
 coordinates ran in its turn (keyboard input, `open-app` and clicks on listed elements that ran
@@ -1211,6 +1246,8 @@ Cost, in actor turns, for a model that looks:
 
 | Flow | Turns |
 |---|---|
+| A quick request ("open Slack", "press command k", "scroll down"; "Quick requests") | 0 |
+| `open-app` and `done` in one reply, when opening the app is the whole request | 1 |
 | `open-app`, a shortcut, the text and Return (Safari: Command-L, an address) | 1 |
 | Open an app with `open-app`, then type where its focus takes typing | 1 |
 | Open an app whose focus takes no typing (Calculator), then type | 2 |
@@ -1419,6 +1456,85 @@ workspace: `AppOpener`).
   keys and typing wait for the next turn's frame (after the usual settle), whose focus line
   names the app.
 
+## Quick requests
+
+Every model call costs 0.7 to 1.3 s before its first token, so requests that need no model
+are run by the loop itself (`AgentSettings.quickRequests`, on; `secondhand run --no-quick`
+and the settings file's hidden `quickRequests` turn it off). When the whole request, once
+normalized, matches a small strict grammar (`QuickRequests`, version 1), the loop runs it as
+one local step with no model call and finishes the request. Anything else goes to the model
+exactly as before: the check runs before the planner and the first turn, and when it does not
+match nothing has run and nothing is logged.
+
+- **Normalizing.** Lower case, single spaces, no punctuation at either end, and none of the
+  polite words at the start ("please", "can you", "could you", "would you", "hey", "ok",
+  "okay", "now", "and", "then", "also") or at the end ("please", "for me", "now", "real
+  quick"), as often as they repeat: "Could you please open Slack for me?" is "open slack".
+- **Open an app.** `(open|launch|start|run|switch to|go to|bring up|pull up|show|show me|focus)
+  [the] <name> [app|application]`, only when `<name>` (at most four words) is exactly one
+  installed or running app by its display name, ignoring case: the lookup `open-app` uses
+  (`AppLauncher.candidates(named:)`, which the runtime's observer does not report as a step),
+  with "the" dropped first and kept second ("open the unarchiver"). The `open-app` that runs
+  takes what this check found (`AppLauncher.reuse`, which the observer reports as the step
+  line a lookup gives), so the app is looked up once; the live lookup keeps the installed apps
+  for a minute (docs/hands.md, "Opening apps"). Every app the lookup finds counts: two
+  different apps with the name, or one found by another of its names, send the request to
+  the model; copies of one bundle id count once. "go to example.com", "open
+  the message from Clay" and "open settings" (the app is System Settings) go to the model.
+- **Press a key.** `(press|hit|tap) <chord>`, only when the whole rest is one chord: any
+  modifiers ("command", "control", "option", "shift", "function", or written `cmd+k`,
+  `command-l`), then exactly one key ("k", "1" or "one", "enter" or "return", "escape", "tab",
+  "space", "delete", "forward delete", "up arrow" or "arrow up" and the other arrows, "page up",
+  "page down", "home", "end", "f5", "plus", "comma"...), with "the" before it and "key" after
+  it dropped, read by the action language's own key parser (`KeyNames.chord`). "press the blue
+  button" and "press enter twice" go to the model.
+- **Scroll.** `scroll (up|down|left|right)` with an optional amount, and `page up` / `page
+  down`: `scroll`'s own default of 3 notches with no amount or "more", 1 for "a bit" or "a
+  little", 12 for "a page" or "one page" (and `page up` / `page down`), 20 for "a lot". It
+  scrolls at the center of the front app's focused window (`TargetIdentifying.appFacts`, read
+  when the scroll is next): a `scroll dy,dx at x,y` like a model's, so the safety review sees
+  what is under that point. Without element identities, while Second Hand's own window keeps
+  the focus, or with no focused window, there is no sound target: the scroll does not run
+  (`not run: Second Hand found no front window to scroll in`) and the model takes the request.
+- **Chains.** Two to four parts joined by "and then", "then" or "and", each normalized, only
+  when every part is itself a quick request ("open Slack and press command k"). "open Slack and
+  message Clay" goes to the model whole.
+- **Running it.** The parts become the commands a model would write (`open-app "Slack"`, `key
+  cmd+k`, `scroll 12 at 600,400`), bound to the newest frame, and go through `process` as a
+  model's commands do: the same safety review and protected-app blocks, confirmations, focus
+  checks (keys read the focus first, as at the start of a model's turn, marked seen; after
+  `open-app`, rule 3 holds), user input wins, receipts and audit lines. The review gets the
+  request's own words, as for a model's commands (`requestCanApprove`, docs/brain.md "The
+  request can approve"): no word of "press return" asks for a send, so a quick "press return"
+  in a chat composer still asks. A quick request can never do what a model-written command
+  could not. The parts run in order; one that does not work ends the chain.
+- **The result.** The request finishes with a short local summary ("Opened Slack.", "Pressed
+  Command-K.", "Scrolled down a page.", or the parts' summaries in order), as a taken `done`
+  would: `RunOutcome.done`, or `requestFinished` in a session that stays open. `verified` is
+  true when every part was `open-app` (the loop saw each app in front) and nil (not checked)
+  when a part pressed a key or scrolled.
+- **Failures.** A safety block (the policy's, the safety model's, Hands' own) ends the request
+  as failed with the block's reason (`paused(.error)`, as a failed request ends) and no model
+  call. Anything else (the app did not come to the front, a key held back because the focus
+  moved, a stale scroll, a declined confirmation, no window to scroll in) hands the request to
+  the model as a normal turn: the same `User:` text, the step's receipts, and the note
+  "Second Hand ran this request itself first, without asking you: #1 open-app "Slack". The
+  receipts say how far it got. Look at the new picture and finish the request." after the
+  usual settle. A takeover or a stop ends it as it ends a model's turn; talking over it goes
+  to the model with the words, as after a turn.
+- **A session that stays open** stays open after a quick request, and the next request, quick
+  or not, works. Quick requests are in the roles' record of finished requests like any other
+  (`Earlier request (finished): open Slack`), and since the actor never saw them, its next turn
+  has the note "Before this request, Second Hand ran this request itself, without asking you,
+  and it is finished: "open Slack": Opened Slack." (the newest five). Neither that note nor the
+  record is ever request words for the safety policy: only the request that runs can approve
+  what it asked for. A quick request needs no new picture before it runs (the next model turn
+  still waits for one).
+- **Traces.** `AgentUpdate.quickRequest(turn:)` (`SessionEvent.quickRequest`) comes in place of
+  `turnStarted` for the step, which counts as a turn of the request; the CLI prints `turn 1
+  (quick request, no model call)` and the commands and receipts as usual. The step has its own
+  timing line, with `local` 1 and `requestsSent` 0 (below).
+
 ## Held input
 
 The loop tracks what the agent holds (`hold` that ran, not yet released).
@@ -1468,8 +1584,9 @@ or more requests. Off, every behaviour, every prompt byte and every timing line 
   request, and a picture captured after the request arrived, never the frame the actor saw
   last: a settle wait from the newest frame makes live capture take a still frame, and the
   first frame that qualifies is used, at most `turnSettleTimeoutMs` later. `.requestStarted(
-  number:text:source:)` says so. Per-request counters start again: the turn cap (turns count
-  from 1 in each request), failed and stalled turns, turns without a command, the watcher's
+  number:text:source:)` says so. (A quick request needs no picture; "Quick requests".)
+  Per-request counters start again: the turn cap (turns count from 1 in each request),
+  failed and stalled turns, turns without a command, the watcher's
   rejections and STUCK verdicts, and the planning before the first turn. User input wins is
   armed again by the request's first command, as in any run.
 - **The end.** `endConversation()` while waiting, `stop()` while waiting, a double Escape,
@@ -1489,7 +1606,10 @@ or more requests. Off, every behaviour, every prompt byte and every timing line 
   the user added by talking over the agent, or by resuming by voice, are part of the current
   request there: `Task: open Notes` then `The user added: the blue one`. With one request
   and no talk-over the questions are byte for byte as before.
-- **The timing log** numbers each turn's request (`request`, below).
+- **The timing log** numbers each turn's request (`request`, below). A spoken request's
+  first line says how long after its last recognised words it started
+  (`lastSpeechToRequestMs`) and the end pause in force (`speechEndPauseMs`); the utterance
+  carries both (`Utterance.lastWordsAt`, `Utterance.endPauseMs`, docs/ears.md).
 
 ## Voice (docs/ears.md)
 
@@ -1523,7 +1643,7 @@ See docs/model-setups.md for the setups. Unset roles fall back to the actor.
 | actor | Every turn: frames in, commands out. | Yes, always. | Full turn: first token (catalog estimate 0.5–1.5 s) plus streaming. Sets the grade. |
 | planner | Before the first turn only with `planFirst` (off by default; a plan made ahead by voice is used if it is finished). After `failedTurnsBeforePlanning` (2) failed turns in a row (stale/failed receipts, no progress), and when the stall check says STUCK. | Yes, on those turns: the next turn waits for the plan. | One stronger-model call, ~1–3 s, then its plan goes into the actor's next turn as a note. |
 | watcher | Two checks. When a turn ran `done` and `verifyDone` is on (off by default; then also always for a `done` after input in the same turn): "is the task complete?" (YES/NO) from a fresh frame. After `stallTurns` (3) turns in a row without a screen change: PROGRESSING, STUCK or BLOCKED. | Yes: the task ends, or the next turn starts, after the answer. | Short classifier call (~0.3–0.6 s, estimate). |
-| safety | Input commands that the rule-based `SafetyPolicy` marks risky (send, delete, pay, post, settings): the person's prompt opens at once, and the call runs beside it. A BLOCK before the answer closes the prompt and blocks; an ALLOW before it approves only with `safetyModelMayAutoApprove`; otherwise the person's answer decides. Nothing runs before one of them. | No: the prompt does not wait for it. | One classifier call (~0.3–0.6 s) beside the prompt; plain clicks and typing skip it. The prompt shows the local rule's reason (the model's own reason comes too late for it). |
+| safety | Input commands that the rule-based `SafetyPolicy` marks risky (send, delete, pay, post, settings): the person's prompt opens at once, and the call runs beside it. A send, delete or publish the user's own request asked for in plain words (`AgentSettings.requestCanApprove`, on; `SafetyVerdict.allowedByRequest`) raises no prompt and no call. A BLOCK before the answer closes the prompt and blocks; an ALLOW before it approves only with `safetyModelMayAutoApprove`; otherwise the person's answer decides. Nothing runs before one of them. | No: the prompt does not wait for it. | One classifier call (~0.3–0.6 s) beside the prompt; plain clicks and typing skip it. The prompt shows the local rule's reason (the model's own reason comes too late for it). |
 
 Each role gets its own `ModelSession` with `SessionConfig.role` set. Every role call is
 bounded by `roleTimeoutMs` (5 s).
@@ -1612,8 +1732,12 @@ empty reply, a retryable error) has a line for each try.
 | `elementsMs` | the element list's read, from its start to the snapshot (or, too late, to when the request stopped waiting); absent when the turn asked for no list (setting off, no element source) |
 | `elementsCount` | elements in the list sent with the picture; 0 when the read gave none, came too late, or none lay on the picture; absent when no list was asked for |
 | `elementsTruncated` | the read stopped at its budget or cap (`true`/`false`); absent when no snapshot came |
+| `elementsSeen`, `elementsDropped` | elements the read found that the list could show, before the cut, and of them those the cut left out (the element cap, rows over the row cap; `ElementSnapshot.seen`, `.dropped`, docs/hands.md "When the list is cut"); counted before the picture filter, so `elementsSeen` minus `elementsDropped` can exceed `elementsCount`; absent when no snapshot came; in the timing log only, not in `--latency-json` |
 | `elementClicks`, `pointClicks` | clicks that ran with an `ok` receipt: on listed elements (found and clicked), and by coordinates or where the pointer is |
 | `labelClicks` | of `elementClicks`, those whose element was picked by its label (`click "4"`, `click e2 "4"`); never the label itself |
+| `local` | 1 on the line of a quick request's local step: the loop ran the request itself, `requestsSent` is 0, and there is no picture sent and no element list; absent on a model's turn |
+| `lastSpeechToRequestMs` | on the first line of a spoken request: from the arrival of its last recognised words to the start of the request (a next request: when the loop takes it; the first: when the session was asked to run it, through `VoiceHooks.commitSpoken` and `Session.run(task:spoken:)`, before its components are built); absent for a typed request |
+| `speechEndPauseMs` | with it: the pause that ended the utterance, as the tracker had it then (`UtteranceTracker.Settings.endSilenceMs`) |
 
 Numbers, booleans and those words only: never the task, a command, a receipt, an element's
 label, an app's name or any text from a model.
@@ -1662,9 +1786,13 @@ radius 48 pt, JPEG quality 0.7, longest wait for a barged-in utterance to end
 `done` is taken with no watcher call (`verifyDone` false; `--verify-done never`), once the model
 has seen a picture after the last input that ran: one in the same reply as input waits for the
 next turn's picture (`doneUnseen` false; `--done-unseen` takes it at once after keys and clicks
-on listed elements). Every actor turn carries the element list (`elementList` true;
-`--no-elements` off), read within `elementListBudgetMs` (80 ms) and `elementListMaxElements`
-(150), and waited for at most `elementListCallMs` (150 ms) longer.
+on listed elements; a `done` after `open-app` alone that came to the front is taken at once).
+A request that is only opening an app, pressing a key or scrolling runs with no model call
+(`quickRequests` true; `--no-quick` off; "Quick requests"). The request's own words may approve
+a send, a delete or a publish it asked for (`requestCanApprove` true; `--ask-always` off).
+Every actor turn carries the element list (`elementList` true; `--no-elements` off), read
+within `elementListBudgetMs` (80 ms) and `elementListMaxElements` (150), and waited for at
+most `elementListCallMs` (150 ms) longer.
 `--verify-done always` checks every `done` with the watcher, and a `done` written in the same
 turn as input always (see "See before you type"); `verifyDoneOnlyWhenUnseen` (off;
 `--verify-done unseen`) then skips the check when the turn that wrote `done` ran no input,
@@ -2507,9 +2635,14 @@ time, with only six runs per mode; the ratios above are the simulated figures.
   or a build suffix (`com.hnc.DiscordPTB`, `...Canary`, `...Beta`, `...Dev`, `...Nightly`,
   `org.mozilla.firefoxdeveloperedition`, `com.apple.SafariTechnologyPreview`). The policy
   uses the focused element's own app when the loop read it (`FocusFacts`: a panel may belong
-  to another app than the one in front). The prompt says "This would send what is typed in
-  Slack." The lists are data (`messagingApps`, `webMessagingApps`, `webMessagingWords`,
-  `terminalApps`: Terminal, iTerm2, Warp, Ghostty, kitty, Alacritty, WezTerm;
+  to another app than the one in front). A field that picks or searches is never a message
+  box, in any app: a combo box (`AXComboBox`, such as the "To:" recipient picker of a chat
+  app's "New message" view) or a search field (role `AXSearchField`, or the subrole
+  `AXSearchField` that `NSSearchField` and web search boxes report; `FocusFacts.subrole`, read
+  with the focus). Return there picks or searches, so nothing asks (`picksOrSearches`). A text
+  area, a plain text field, a group and an unknown role still count. The prompt says "This
+  would send what is typed in Slack." The lists are data (`messagingApps`, `webMessagingApps`,
+  `webMessagingWords`, `terminalApps`: Terminal, iTerm2, Warp, Ghostty, kitty, Alacritty, WezTerm;
   `documentEditors`, the only apps where typing may go on after a Return, see
   docs/agent-loop.md), so the user's own additions can join them. With `--on-confirm deny`
   such a Return is refused.
@@ -2522,6 +2655,68 @@ time, with only six runs per mode; the ratios above are the simulated figures.
 
 Streamed typing is reviewed per line: the first fragment that needs confirmation
 asks once for the whole line.
+
+### The request can approve
+
+Asking again about what the person just asked for in plain words costs time (about 20 s in
+the owner's voice test). So the loop gives the policy the
+user's own words for the request that runs (`RequestWords`): the request's text, then each
+thing the user added to it by voice while it ran (talking over the agent, or resuming it by
+voice). Never text read from the screen, never the model's words, never an earlier request
+of the session. `DefaultSafetyPolicy.review(_:context:focus:request:)` turns a confirmation
+into `SafetyVerdict.allowedByRequest` when the words ask for every kind of action it is about
+(`RequestApprovalMatcher`): the send rule is a send, and a risky title is the categories of
+all its risky words. Then no prompt opens, the safety model is not called, and the audit line
+says `allow` with the reason "The request asked for this." (never the request's text).
+
+A request can approve a send, a delete or a publish (`RequestApprovalMatcher.approvableKinds`).
+It never approves a payment or a transfer (a title such as "Send money" holds a send word and a
+transfer phrase, so it always asks), text that looks like a credential, or a block. A
+`confirm` the model writes itself still asks. Other policies ignore the words (the protocol's
+default).
+
+The matching is local and deterministic, with no model call. English
+(`RequestApprovalLanguage.english`; each language is one value, so more can join), whole words,
+ignoring case, diacritics and width; each part of the request is read on its own:
+
+- Verbs that count anywhere: send, resend, reply and respond (a send); post and submit (a
+  send and a publish); publish; delete, remove, trash, erase and discard (a delete).
+- Verbs that count only at the start of the request or of a clause, because they are also
+  nouns or other words: message, text, email, mail, dm, ping, tell, ask, notify and forward,
+  and "let <one to three words> know" (all a send). "forward this to Sam" approves a send;
+  "move forward", "go forward a page" and "fast forward the video" do not. A clause starts after "and", "then", a comma, a full stop, `;`,
+  `:`, `!`, `?` or a line break; "please", "also", "now" and "just" may stand before the verb.
+- A word right after a determiner (a, an, the, my, your, his, her, their, this, that, our, its)
+  or a possessive ("Clay's reply") does not count: "draft a reply" approves nothing, "reply
+  to Clay" approves a send.
+- A word does not count when don't, dont, not, never, without, no, before, or any word ending
+  in "n't", is among the three words before it: "show me before you send it" and "type a
+  reply but don't send it" approve nothing.
+- A clause verb whose next word is "me", "us" or "from", and "let ... know" with "me" or "us"
+  inside, does not count: "ask me before you send it", "let me know when it is done",
+  "message from Clay".
+
+The words are all of the request, an app's name too: "open Send Files and press return"
+holds "send", so it approves the Return.
+
+A quick request (the loop runs it with no model call; docs/agent-loop.md, "Quick requests")
+is reviewed with its own words like any request: a quick "press return" in a chat composer
+asks. Only the request that runs counts: the record of finished requests that the roles and
+the actor are given (`Earlier request (finished): ...`, a quick request's finished note) is
+never read as request words.
+
+When the request approves a command, the loop says so once for it
+(`AgentUpdate.approvedByRequest(seq:)`, `SessionEvent.approvedByRequest`), with no text; the
+CLI's trace prints `confirm: not asked, the request asked for this` where a prompt's
+`confirm: <reason> -> approved` would be.
+
+A send request does not approve a delete. The option is `AgentSettings.requestCanApprove`
+(on); in the app "Skip the OK when I asked for it" (Settings > General > Asking first), and
+`secondhand run --ask-always` turns it off. With it on, the actor's prompt has one more
+sentence after its `confirm` rule: "Do not write `confirm` for a step the user's request asked
+for in plain words, such as the send in "send Sam a message", unless it spends or moves
+money." Off, the prompt is the one before the option existed, byte for byte. A spoken request
+approves like a typed one; voice still never answers a prompt that is on screen.
 
 `ExecutionGate` wraps a policy for Hands' optional `InputGate` (a last check with a
 fresh context right before events are posted). It passes only hard blocks, since
@@ -2555,8 +2750,9 @@ without a handoff (the script runner) always looks up itself.
 **Audit log.** `AuditLog` appends one JSON line per input command (command, frame,
 policy verdict, target app/title/role, receipt, duration) to
 `~/Library/Application Support/SecondHand/Audit/audit-YYYY-MM-DD.jsonl`, file mode
-0600. Credential-looking typed text is written as `[redacted]`. Write failures are
-counted, never thrown into the loop.
+0600. Credential-looking typed text is written as `[redacted]`. A command the user's request
+approved is `allow` with the reason "The request asked for this."; the request's text is
+never written. Write failures are counted, never thrown into the loop.
 
 ## Contract changes (additive)
 
@@ -2570,6 +2766,13 @@ counted, never thrown into the loop.
   `JSONValue`.
 - `LatencyRecorder` moved from SecondHandBench to SecondHandCore so the agent can use
   it (AGENTS.md forbids Agent → Bench); Bench keeps typealiases.
+- Phase 10: `SafetyVerdict.allowedByRequest` and `requestApprovedReason`;
+  `SafetyPolicy.review(_:context:focus:request:)` (by default the words are not used); the
+  Safety types `RequestWords`, `RequestApprovalMatcher`, `RequestApprovalLanguage`,
+  `FramedVerb`; `RiskyWordMatcher.matches(_:)`; `subrole` on `FocusFacts`, `TargetIdentity`
+  and `AXTarget`; `AgentSettings.requestCanApprove`; `LiveConfiguration.requestCanApprove`;
+  `requestCanApprove` on `ActionLanguagePrompt.render` and `AgentPrompts.system`;
+  `AgentUpdate.approvedByRequest(seq:)` and `SessionEvent.approvedByRequest(seq:)`.
 
 ## Tests
 
@@ -3004,10 +3207,11 @@ let place = await source.locate(ElementID(7), in: snap!)   // .success(frame) or
 ```
 
 **What a snapshot holds.** `ElementSnapshot`: a serial number, the app's pid and name, the
-window title, the elements in reading order, `truncated`, and how long the read took
-(`elapsedMs`). Each `ScreenElement` has an id (1-based, `e1`...), a one-word role, a label
-of at most 40 characters on one line, its frame in screen points, and `enabled`. Ids
-mean something only inside their own snapshot.
+window title, the elements in reading order, `truncated`, how long the read took
+(`elapsedMs`), and `dropped`: the elements the walk found that the cut left out (`seen` is
+the listed ones plus the dropped ones). Each `ScreenElement` has an id (1-based, `e1`...), a
+one-word role, a label of at most 40 characters on one line, its frame in screen points, and
+`enabled`. Ids mean something only inside their own snapshot.
 
 **What is read.** The frontmost app's focused window (its main window when none has
 focus). When that window has a sheet, only the sheet: the window behind it takes no
@@ -3016,30 +3220,64 @@ or a menu from its menu bar, only that menu, since a click anywhere else just cl
 Nothing at all when the front app is Second Hand itself, when it has no window, or
 when Accessibility is not granted.
 
-**How.** On its own queue, off the main thread. A breadth-first walk from each root, one
-batched read per element (`AXUIElementCopyMultipleAttributeValues`: role, subrole, title,
-description, help, placeholder, enabled, position, size), and the children only of
-containers. Tables and outlines give their visible rows, at most 400 children are read
-from any element, and a container whose frame lies outside what is visible is not opened.
-Every element gets a messaging timeout of at most 0.15 s, so one slow app cannot hold up
-the walk for long. The walk stops at the time budget (default 80 ms) or the cap (default
-150 elements) and marks the snapshot `truncated`; it makes no call once the budget is
-spent, so it never blocks longer than the budget plus one call. At most 30 rows are kept.
+**How.** On its own queue, off the main thread. A walk from each root, one batched read per
+element (`AXUIElementCopyMultipleAttributeValues`: role, subrole, title, description, help,
+placeholder, enabled, position, size), and the children only of containers. Tables and
+outlines give their visible rows, at most 400 children are read from any element, a
+container whose frame lies outside what is visible is not opened, and a container more
+than 60 levels down is not opened either. Every element gets a messaging timeout of at most
+0.15 s, so one slow app cannot hold up the walk for long. It makes no call once the time
+budget (default 80 ms) is spent, so it never blocks longer than the budget plus one call.
+
+**The walk's order.** Breadth first (by depth, then in document order), except inside long
+lists. A long list is a list, table, outline, grid or column browser, or any other container
+with more than 50 children below the root (`ElementRules.isLongList`; a web area never
+counts by its size). What lies inside a long list waits until the rest of the window has been
+read, and a long list inside one waits again (up to three levels). So the window's own
+controls (a top bar with its search field, a toolbar, a composer under a conversation) are
+reached first, even when they sit deeper than hundreds of rows or messages, and the time
+budget runs out in the long lists, not before the chrome. The walk also stops once it has
+found twice the cap (300 by default).
+
+**The element with keyboard focus.** The app's focused element is read in the same call as
+its windows (`AXFocusedUIElement`). The walk reads it once more before it starts, so it is
+listed even when the walk does not get to it in time; when the walk meets it, it is listed
+once, from there. It is exempt from the row cap. When the walk read the whole window and did
+not meet it, it lies elsewhere and is not listed.
+
+**When the list is cut.** At most 150 elements (the cap) and at most 30 rows are kept. When
+more are found the cut keeps them in this order, in document order inside each class
+(`ElementRules.rank`):
+
+1. the element with keyboard focus;
+2. places to type: text fields and areas, search fields, combo boxes, password fields;
+3. controls outside long lists: buttons, menu and pop-up buttons, tabs, toolbar items,
+   links, check boxes, radio buttons, switches, sliders, menu items;
+4. rows, and every element inside a long list (a conversation's links and buttons, a feed's).
+
+Visible rows over the row cap are dropped as they are found (they are not read further). The
+kept elements are then listed in reading order as before, so a list that is not cut is the
+same as it always was. `truncated` is true when the cut dropped any (`dropped` above 0) or the
+walk stopped before it read everything it could reach (the budget, the depth limit, twice the
+cap). Static text, cells and plain list items are never listed: only their rows are.
 
 **What is kept.** Buttons and disclosure triangles, links, text fields and areas, search
-fields, combo boxes, password fields, check boxes, radio buttons, tabs (radio buttons of
-a tab group), pop-up and menu buttons, menu items of an open menu, sliders and rows of
-lists and tables. An element is kept only when it is visible: at least 6 points each way
+fields (role word `search`: a text field or combo box with the subrole `AXSearchField`),
+combo boxes, password fields, check boxes, radio buttons, tabs (radio buttons of a tab
+group), pop-up and menu buttons, menu items of an open menu, sliders and rows of lists and
+tables. An element is kept only when it is visible: at least 6 points each way
 inside its window (and inside any scroll area or web page viewport around it) with its
 center inside the window and on a screen. Controls are not opened: what is inside a
 button is not read. Web content is walked the same way (links, buttons, fields).
 
-**Labels.** The title, else the description, else a short text value (40 characters at
-most, such as a pop-up button's choice), else the help text. A text field with none of
-those uses its placeholder, else `(empty)` or the first 30 characters of its value. A row
-or a link with no label takes the first text inside it (its cell's text). Elements with
-no label are left out, except text fields. Whitespace runs become one space and labels
-over 40 characters end in an ellipsis.
+**Labels.** The title, else the description, else the placeholder, else a short text value
+(40 characters at most, such as a pop-up button's choice), else the help text. A text or
+search field with no title, description or placeholder uses its help text, else `(empty)`
+or the first 30 characters of its value (so a search field with no name at all reads
+`search "(empty)"`). A row or a link with no label takes the first text inside it (its
+cell's text). Elements with no label are left out, except text fields; an element listed
+with an empty label is clicked by its id. Whitespace runs become one space and labels over
+40 characters end in an ellipsis.
 
 **What it never does.** It never reads the value of a password field (`AXSecureTextField`
 as role or subrole); one with no name is labeled `password field`. It never sets
@@ -3087,15 +3325,19 @@ picture's encode, sends its text with the picture, and picks and finds an elemen
 the model writes `click "Label"` or `click eN` (docs/agent-loop.md, "The element list in a
 turn"). `secondhand elements
 [--budget-ms N] [--max N] [--list]` takes one snapshot of the front window and prints the app,
-the count, the time the read took and whether it was cut short (with `--list` the text, centers
-in screen points), to measure real apps (docs/app.md, CLI).
+the count, how many elements the walk saw and the cut dropped, whether it was cut short and
+the time the read took (with `--list` the text, centers in screen points), to measure real
+apps (docs/app.md, CLI).
 
 What only a live run can show: how long a walk takes in a large native window, a browser
-and an Electron app; whether a Chromium-based app shows an `AXWebArea` before it is asked
-(if it shows none, the request above never fires for it) and how full its web tree is on the
-turn after the request; and whether open menus are found in every app. Tests:
-`Tests/SecondHandInputTests/ElementWalkTests.swift` (the rules and the walk on a fake
-tree, the web-content rule), `Tests/SecondHandProtocolTests/ElementListTests.swift` (the text).
+and an Electron app; whether a web app's lists show as lists or as wide containers, and so
+whether its chrome is reached first; whether a Chromium-based app shows an `AXWebArea` before
+it is asked (if it shows none, the request above never fires for it) and how full its web tree
+is on the turn after the request; and whether open menus are found in every app. Tests:
+`Tests/SecondHandInputTests/ElementWalkTests.swift` (the rules and the walk on a fake tree,
+the web-content rule; `ElementCutTests`: a chat app in a web view, the cut's order, a small
+window as before, a shallow control after a long subtree, the focused element),
+`Tests/SecondHandProtocolTests/ElementListTests.swift` (the text).
 
 ## Opening apps
 
@@ -3118,6 +3360,15 @@ application folders, `/Applications` and its subfolders, `~/Applications`,
 attribute lacks the user-approved flag (downloaded, never opened); other copies come back
 with a `refusal`, and each app lists the bundle ids of the app bundles it lies inside, so a
 helper of a protected app is protected too.
+
+Reading the folders reads every bundle's Info.plist and quarantine attribute: about 50 ms a
+lookup on a Mac with a few hundred apps (measured 22 Dec 2026: 45 to 58 ms warm, 200 to 400 ms
+the first time in a process). Each opener keeps what it read (`InstalledAppCache`; the live
+app makes one opener per session): the folders' apps, and each other bundle a lookup read (a
+running app, LaunchServices' copy). The copy is read again once it is 60 s old, so an app
+installed or removed meanwhile is found or dropped then. Whether an app runs is read on every
+lookup, and so is the list of running apps, so an app started meanwhile is found at once.
+With the copy a lookup takes 2 to 3 ms. `AppOpener(cache: nil)` keeps nothing.
 
 ## Overlay
 
@@ -3209,7 +3460,7 @@ One single-consumer `events` stream of `VoiceEvent`:
 | `speechStarted` | The first words of an utterance were recognized. |
 | `draft(VoiceDraft)` | The utterance so far: `finalized` text plus the `volatile` tail. |
 | `stableDraft(String)` | The words have not changed for a while: a good moment to plan ahead. |
-| `utteranceEnded(Utterance)` | The user paused: `text` (empty for noise) and `isStopCommand`. |
+| `utteranceEnded(Utterance)` | The user paused: `text` (empty for noise) and `isStopCommand`; for the timing log, `lastWordsAt` (when its last new words were recognised) and `endPauseMs` (the end pause in force), nil when a source does not say. Two utterances are equal when `text` and `isStopCommand` are. |
 | `audio(AudioChunk)` | Raw 16-bit mono PCM, only while `rawAudio` is on. |
 | `error(String)` | Safe to show; never contains audio or recognized text. |
 
@@ -3268,6 +3519,7 @@ the measured bursts above).
 | Backstop: no result at all for `endSilenceMs + resultGapMs` of wall time. | 2.3 s |
 | Results inside the audio of the last ended utterance are late corrections and are ignored; a result that repeats it from its start loses those words. | |
 | An utterance of only "stop" or "cancel" (up to three times, any case and punctuation) is a stop command. | |
+| The utterance carries when the result that last changed its words arrived (`lastWordsAt`) and `endSilenceMs` (`endPauseMs`). A spoken request writes them to the timing log as `lastSpeechToRequestMs` and `speechEndPauseMs` (docs/agent-loop.md): a next request in a session that stays open through `userFinishedSpeaking`, the first one through `VoiceHooks.commitSpoken` (the app passes the utterance to `Session.run(task:spoken:)`). Numbers only, never the words. | |
 
 Both pauses are measured on the recognizer's audio clock because of the bursts: a
 wall-clock "no result for 800 ms" rule ended utterances between two bursts, in the
@@ -3510,13 +3762,17 @@ Also in the runtime:
   list may ask a Chromium-based app once per run to build its web tree; `LiveConfiguration`,
   docs/hands.md), and one more, off: `doneUnseen` (a `done` is taken at once after keys and
   clicks on listed elements; `AgentSettings.doneUnseen` and `LiveConfiguration.doneUnseen`;
-  faster by one model call, but a wrong result can be reported as done). "Keep the session
+  faster by one model call, but a wrong result can be reported as done), and `quickRequests`,
+  on (a request that is only opening an app, pressing a key or scrolling runs with no model
+  call; `AgentSettings.quickRequests`, docs/agent-loop.md "Quick requests"). "Keep the session
   open after a task" (`keepsSessionOpen`, on) sets both `AgentSettings.staysOpenAfterDone` and
   `LiveConfiguration.staysOpenAfterDone`, and its silence limit (`silenceLimitSeconds`, 30,
   60, 120 or 300, default 120) sets `AgentSettings.nextRequestIdleMs` to the limit plus 10 s
   (`NextRequestClock.loopIdleMs`): the app's own clock ends the wait, and the loop's limit is
-  a backstop after it. Missing or bad fields decode as their defaults. API keys are never in settings: Keychain
-  only.
+  a backstop after it. "Skip the OK when I asked for it" (`requestCanApprove`, on) sets both
+  `AgentSettings.requestCanApprove` and `LiveConfiguration.requestCanApprove` (docs/brain.md,
+  "The request can approve"). Missing or bad fields decode as their defaults. API keys are
+  never in settings: Keychain only.
 - `LiveEnvironment` gives each live run its own `AXElementSource`
   (`SessionComponents.elements`), which the session hands the loop
   (`AgentDependencies.elements`), and the live context (`LiveContext`) answers the near-miss
@@ -3776,8 +4032,10 @@ while the page is longer than the window.
   while the switch is off); turning the switch off ends a session that waits; Voice
   (listen when the bar opens, run when I stop talking, plan while I talk, end-of-speech
   pause, and a status line such as "Needs macOS 26"; where voice cannot be used the voice
-  controls are off and dimmed, and how to talk is not shown); cursor speed, overlay,
-  blocked apps, audit log location.
+  controls are off and dimmed, and how to talk is not shown); cursor speed, overlay; Asking
+  first: "Skip the OK when I asked for it" (on; "If your request says to send, post or delete
+  something, Second Hand does it without asking. It still asks before a payment, and before
+  anything you did not ask for."), right above blocked apps; audit log location.
 - **Permissions**: the same rows as the Permissions window.
 
 ### Permissions and Restart
@@ -3957,8 +4215,8 @@ secondhand run "<task>" --setup <preset|path.json> [--max-turns N] [--timeout s]
                [--classic] [--plan-first] [--verify-done always|unseen|never]
                [--latency-json out.json] [--audit out.jsonl] [--base-url URL]
                [--run-anyway] [--no-overlay] [--on-confirm deny|approve|ask]
-               [--auto-deny-confirms] [--no-elements] [--done-unseen] [--quiet]
-               [--then "<next request>" ...]
+               [--auto-deny-confirms] [--no-elements] [--done-unseen] [--no-quick]
+               [--ask-always] [--quiet] [--then "<next request>" ...]
 secondhand check-setup <preset|path.json> [--measure] [--base-url URL]
 secondhand transcribe <audio-file> [--locale en-US]
 secondhand elements [--budget-ms N] [--max N] [--list]
@@ -3976,8 +4234,9 @@ secondhand permissions
   if needed and needs no microphone.
 - `elements` takes one element-list snapshot of the front window (docs/hands.md, "The
   element list"; default budget 80 ms and cap 150, `--budget-ms` and `--max` change them)
-  and prints the app's name, the count, the time the read took and whether it was cut short:
-  `app: Calculator`, `elements: 34`, `time: 12.3 ms`, `truncated: no`. With `--list` it also
+  and prints the app's name, the count, how many elements the walk saw and the cut dropped,
+  whether it was cut short, and the time the read took, one per line: `app: Calculator`,
+  `elements: 34`, `seen: 34`, `dropped: 0`, `truncated: no`, `time: 12.3 ms`. With `--list` it also
   prints the list as the model would read it, centers in screen points. It reads only: no
   model, no server, no input, and it never asks an app to build its web tree. Exit 1 when
   there is no list (no usable front window, or Accessibility is not allowed for the terminal).
@@ -3987,15 +4246,24 @@ secondhand permissions
   the terminal (y/N) when stdin and stderr are a terminal, and denied when not
   (SSH without a TTY, CI, the e2e runner); `--auto-deny-confirms` (= `--on-confirm
   deny`) denies without asking, `--on-confirm approve` approves. Questions get a
-  "nobody can answer" reply.
+  "nobody can answer" reply. A send, post or delete that the task itself asks for in plain
+  words ("send Sam a message saying hi") runs without a confirmation, as in the app, and the
+  trace has `confirm: not asked, the request asked for this` where the prompt would have been;
+  never a payment, a transfer or text that looks like a credential (docs/brain.md, "The
+  request can approve").
+- `--ask-always`: the task's words never approve anything, so every send, post and delete
+  the rules flag asks (`AgentSettings.requestCanApprove` and
+  `LiveConfiguration.requestCanApprove` off; the actor's prompt then lacks the sentence about
+  it). The app's "Skip the OK when I asked for it" off is the same.
 - `--plan-first`: the setup's planner writes a plan before the first action and the actor
   waits for it (`AgentSettings.planFirst`). Without it the actor starts at once; recovery
   planning after failed turns runs either way. The app's "Plan before acting" is the same.
 - `--verify-done always|unseen|never`: when the watcher checks a `done` against the
   screen. `never` (the default, `AgentSettings.verifyDone` off) makes no watcher call: a
   `done` with no input in its turn is taken at once; one in the same reply as input that ran
-  (keys, typing, clicks, drags, scrolls, `open-app`) does not run, and the next turn, with the
-  picture after it, may say `done`.
+  (keys, typing, clicks, drags, scrolls, an `open-app` that failed) does not run, and the next
+  turn, with the picture after it, may say `done`. After `open-app` alone that came to the front
+  it is taken at once.
   `always` checks every `done`, and always one written in the same turn as input; `unseen`
   skips the check when the turn that wrote `done` ran no input and the screen did not change.
 - `--done-unseen`: a `done` is taken at once after keys and clicks on listed elements, and
@@ -4013,6 +4281,12 @@ secondhand permissions
   request starts and `result: Done: <summary>` when each request ends in `done`; stdout has
   the one outcome line, as without `--then`. `--latency-json` (with `then` in its metadata)
   and `--audit` cover the whole session. Without `--then`, `run` is one task, as before.
+- `--no-quick`: every request goes to the model, also one the loop would run itself
+  (`AgentSettings.quickRequests` off), for measuring. By default a request that is only
+  opening an app, pressing a key or scrolling ("open Slack", "press command k", "scroll down
+  a page", up to four of them joined by "and" or "then") runs with no model call, through the
+  same safety review, focus checks, receipts and audit as a model's commands; the trace shows
+  its step as `turn 1 (quick request, no model call)` (docs/agent-loop.md, "Quick requests").
 - `--no-elements`: the actor's turns carry no element list and `click "Label"` and
   `click eN` are not run (`AgentSettings.elementList` off). By default every turn has one (docs/agent-loop.md, "The
   element list in a turn").

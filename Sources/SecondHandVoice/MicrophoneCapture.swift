@@ -78,8 +78,9 @@ private final class EngineBox: @unchecked Sendable {
 
 /// What the microphone tap does with each buffer, in order: the level for the meter (15 a
 /// second), the buffer converted to the analyzer's format, the voice-activity detector
-/// (`VoiceActivity` updates: the first one of each stretch of speech, then one per buffer
-/// of silence, for up to 10 s), and while raw audio is on a 16-bit mono chunk. Used from
+/// (`VoiceActivity` updates: the first one of each stretch of speech, one every 200 ms while
+/// it goes on, then one per buffer of silence, for up to 10 s), and while raw audio is on a
+/// 16-bit mono chunk. Used from
 /// one thread at a time (the audio thread); a file replayed in place of the microphone goes
 /// through the same path. Nothing is stored.
 final class AudioInputPath: @unchecked Sendable {
@@ -124,11 +125,12 @@ final class AudioInputPath: @unchecked Sendable {
         }
     }
 
-    /// Sends the first update of each stretch of speech and every update of the silence after
-    /// it, for up to 10 s.
+    /// Sends the first update of each stretch of speech, one every 200 ms of audio while it
+    /// goes on (so the tracker can tell sound that brings no words), and every update of the
+    /// silence after it, for up to 10 s.
     private func report(_ a: VoiceActivity) {
         guard let silence = a.silenceMs else { return }
-        if a.speaking, lastSent?.speaking == true { return }
+        if a.speaking, let last = lastSent, last.speaking, a.through - last.through < 0.2 { return }
         if !a.speaking, silence > 10_000 { return }
         lastSent = a
         handlers.activity(a)

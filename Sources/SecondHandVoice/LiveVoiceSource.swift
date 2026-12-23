@@ -59,6 +59,7 @@ public actor LiveVoiceSource: VoiceSource {
     public func setTrackerSettings(_ settings: UtteranceTracker.Settings) {
         configuration.tracker = settings
         tracker.settings = settings
+        if isListening { trackerChanged() } // the utterance in progress runs on the new timers
     }
 
     // MARK: - VoiceSource

@@ -249,3 +249,41 @@ private func kinds(_ text: String) -> Set<RiskCategory> { matcher.kinds(in: Requ
     #expect(found == [.send, .transfer])
     #expect(m.matches("Save").isEmpty)
 }
+
+// MARK: - A click that names the control
+
+@Test func aClickThatNamesTheControlIsApprovedByTheRequest() {
+    let policy = DefaultSafetyPolicy()
+    let send = ActionContext(frontmostBundleID: "com.apple.mail", targetAXTitle: "Send", targetAXRole: "AXButton")
+    let delete = ActionContext(frontmostBundleID: "com.apple.finder", targetAXTitle: "Delete", targetAXRole: "AXButton")
+    let asksSend = DefaultSafetyPolicy().review(click, context: send, focus: nil, request: nil)
+    #expect(asksSend != .allowedByRequest, "without words it asks")
+    for words in ["click the send button", "Click on the Send button.", "tap send", "select the send button now", "please choose Send",
+                  "hit the send button and close the window"] {
+        #expect(policy.review(click, context: send, focus: nil, request: RequestWords(words)) == .allowedByRequest, "\(words)")
+    }
+    #expect(policy.review(click, context: delete, focus: nil, request: RequestWords("press the Delete button")) == .allowedByRequest)
+    for words in ["don't click the send button", "never press the send button", "click the blue button", "click the sender button",
+                  "click the send money button", "look at the send button", "click the send"] {
+        let verdict = policy.review(click, context: send, focus: nil, request: RequestWords(words))
+        if words == "click the send" {
+            #expect(verdict == .allowedByRequest, "\(words): the title, at the end")
+        } else {
+            #expect(verdict == asksSend, "\(words)")
+        }
+    }
+    #expect(policy.review(click, context: send, focus: nil, request: RequestWords(["open Mail", "and click the send button"])) == .allowedByRequest,
+            "words added while it ran")
+}
+
+@Test func namingAControlNeverApprovesAPaymentATransferOrANonClick() {
+    let policy = DefaultSafetyPolicy()
+    let sendMoney = ActionContext(frontmostBundleID: "com.apple.Safari", targetAXTitle: "Send money", targetAXRole: "AXButton")
+    #expect(policy.review(click, context: sendMoney, focus: nil, request: RequestWords("click the send money button")) != .allowedByRequest,
+            "a transfer always asks")
+    let pay = ActionContext(frontmostBundleID: "com.apple.Safari", targetAXTitle: "Pay now", targetAXRole: "AXButton")
+    #expect(policy.review(click, context: pay, focus: nil, request: RequestWords("click the pay now button")) != .allowedByRequest)
+    let send = ActionContext(frontmostBundleID: "com.apple.mail", targetAXTitle: "Send", targetAXRole: "AXButton")
+    #expect(policy.review(enter, context: send, focus: nil, request: RequestWords("click the send button")) != .allowedByRequest,
+            "only a click: Return on it is not named")
+}

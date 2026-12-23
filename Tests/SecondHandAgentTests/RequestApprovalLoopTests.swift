@@ -3,6 +3,7 @@ import Foundation
 import SecondHandCore
 import SecondHandProtocol
 import SecondHandSafety
+import SecondHandTesting
 import Synchronization
 import Testing
 @testable import SecondHandAgent
@@ -164,5 +165,47 @@ struct RequestApprovalLoopTests {
         await loop.confirmPending(false)
         #expect(await run.value == .done(summary: "not sent", verified: nil))
         #expect(await rig.hands.records.count == 1, "only the first click ran")
+    }
+}
+
+// MARK: - A click that names the control
+
+private let sendButton = ActionContext(frontmostBundleID: "com.apple.mail", targetAXTitle: "Send", targetAXRole: "AXButton")
+
+@Suite(.serialized)
+struct NamedControlApprovalLoopTests {
+    @Test(.timeLimit(.minutes(1)))
+    func aModelsClickOnTheNamedControlRunsWithoutAPrompt() async {
+        let rig = Rig(turns: [VM.turn(["click 10,10"]), VM.turn(["done \"sent\""])], roles: safetyAsks, context: sendButton)
+        let (prompts, follower) = countPrompts(rig.loop)
+        defer { follower.cancel() }
+        #expect(await rig.loop.run(task: "click the send button") == .done(summary: "sent", verified: nil))
+        #expect(await rig.hands.records.count == 1, "the click ran")
+        #expect(prompts.seen == 0)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aQuickClickOnTheNamedControlRunsWithoutAPrompt() async {
+        var s = AgentSettings.testing
+        s.quickRequests = true
+        let list = FakeElementSource(snapshot: FakeElementSource.makeSnapshot([(.button, "Send", CGRect(x: 300, y: 300, width: 80, height: 30))]))
+        let rig = Rig(turns: [], roles: safetyAsks, settings: s, context: sendButton, elements: list)
+        let (prompts, follower) = countPrompts(rig.loop)
+        defer { follower.cancel() }
+        #expect(await rig.loop.run(task: "click the send button") == .done(summary: QuickRequests.clicked("Send"), verified: nil))
+        #expect(await rig.actor.sent.isEmpty, "no model call")
+        #expect(prompts.seen == 0)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func withAskAlwaysTheNamedControlStillAsks() async {
+        var s = AgentSettings.testing
+        s.requestCanApprove = false // `--ask-always`, "Skip the OK when I asked for it" off
+        let rig = Rig(turns: [VM.turn(["click 10,10"]), VM.turn(["done \"sent\""])], roles: safetyAsks, settings: s, context: sendButton)
+        async let outcome = rig.loop.run(task: "click the send button")
+        #expect(await waitForConfirmation(rig.loop) != nil, "it asks")
+        await rig.loop.confirmPending(false)
+        _ = await outcome
+        #expect(await rig.hands.records.isEmpty)
     }
 }

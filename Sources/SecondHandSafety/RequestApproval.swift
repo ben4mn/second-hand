@@ -59,11 +59,20 @@ public struct RequestApprovalLanguage: Hashable, Sendable {
     public var selfWords: Set<String>
     /// A clause verb followed by one of these is a noun: "message from Clay".
     public var nounFollowers: Set<String>
+    /// Verbs that click a control the request names ("click the Send button": `namesControl`).
+    public var clickVerbs: Set<String>
+    /// Words that may stand between such a verb and the control's title ("on", "the").
+    public var controlLead: [String]
+    /// Role words that may follow the title ("button").
+    public var roleWords: Set<String>
 
     public init(verbs: [String: Set<RiskCategory>], clauseVerbs: [String: Set<RiskCategory>], framedVerbs: [FramedVerb] = [],
                 clauseWords: Set<String> = [], leadWords: Set<String> = [], determiners: Set<String> = [], possessiveSuffix: String? = nil,
                 negations: Set<String> = [], negationSuffix: String? = nil, negationReach: Int = 3, selfWords: Set<String> = [],
-                nounFollowers: Set<String> = []) {
+                nounFollowers: Set<String> = [], clickVerbs: Set<String> = [], controlLead: [String] = [], roleWords: Set<String> = []) {
+        self.clickVerbs = clickVerbs
+        self.controlLead = controlLead
+        self.roleWords = roleWords
         self.verbs = verbs
         self.clauseVerbs = clauseVerbs
         self.framedVerbs = framedVerbs
@@ -94,8 +103,38 @@ public struct RequestApprovalLanguage: Hashable, Sendable {
             clauseWords: ["and", "then"], leadWords: ["please", "also", "now", "just"],
             determiners: ["a", "an", "the", "my", "your", "his", "her", "their", "this", "that", "our", "its"], possessiveSuffix: "'s",
             negations: ["don't", "dont", "not", "never", "without", "no", "before"], negationSuffix: "n't", negationReach: 3,
-            selfWords: ["me", "us"], nounFollowers: ["from"])
+            selfWords: ["me", "us"], nounFollowers: ["from"],
+            clickVerbs: ["click", "tap", "press", "hit", "select", "choose"], controlLead: ["on", "the"],
+            roleWords: ["button", "link", "tab", "icon", "menu", "item", "option", "checkbox", "field"])
     }()
+
+    /// True when `text` (one part of a request) clicks the control titled `title` by name: a
+    /// click verb (`clickVerbs`), then optionally "on", optionally "the" (`controlLead`, in that
+    /// order), then the title's words exactly (case and diacritics ignored), then nothing more in
+    /// that clause, a clause word ("and", "then") or one role word (`roleWords`); with no
+    /// negation within `negationReach` words before the verb. "click the Send button" names
+    /// "Send"; "click the blue button", "click the send money button" and "don't click the send
+    /// button" do not.
+    func namesControl(_ title: String, in text: String) -> Bool {
+        let clause = Set(clauseWords.map(Self.fold))
+        let words = Self.words(text, clauseWords: clause, leadWords: Set(leadWords.map(Self.fold)))
+        let name = Self.words(title, clauseWords: [], leadWords: []).map(\.text)
+        guard !name.isEmpty else { return false }
+        let verbs = Set(clickVerbs.map(Self.fold)), lead = controlLead.map(Self.fold), roles = Set(roleWords.map(Self.fold))
+        let negations = Set(self.negations.map(Self.fold)), negationSuffix = self.negationSuffix.map(Self.fold)
+        func isNegation(_ w: String) -> Bool { negations.contains(w) || negationSuffix.map { w.hasSuffix($0) } == true }
+        /// The word at `j` in the same clause piece as the verb (no stop before it), if any.
+        func word(_ j: Int) -> String? { j < words.count && !words[j].afterStop ? words[j].text : nil }
+        for (i, w) in words.enumerated() where verbs.contains(w.text) {
+            guard !words[max(0, i - negationReach)..<i].contains(where: { isNegation($0.text) }) else { continue }
+            var j = i + 1
+            for l in lead where word(j) == l { j += 1 }
+            guard (0..<name.count).allSatisfy({ word(j + $0) == name[$0] }) else { continue }
+            guard let after = word(j + name.count) else { return true }
+            if roles.contains(after) || clause.contains(after) { return true }
+        }
+        return false
+    }
 
     /// One word of the request, and what comes right before it.
     struct Word {
@@ -223,6 +262,15 @@ public struct RequestApprovalMatcher: Hashable, Sendable {
     /// True if the words ask for `kind` and a request may approve it.
     public func approves(_ kind: RiskCategory, in words: RequestWords) -> Bool {
         approves([kind], in: words)
+    }
+
+    /// True if a click on the control titled `title`, whose risky words are of `kinds`, is
+    /// named by the words (`RequestApprovalLanguage.namesControl`, in any part, any language) and
+    /// a request may approve every one of those kinds. False for none at all: text that looks
+    /// like a credential, a payment or a transfer always asks.
+    public func approvesClick(on title: String, kinds: Set<RiskCategory>, in words: RequestWords) -> Bool {
+        guard !kinds.isEmpty, kinds.isSubset(of: Self.approvableKinds) else { return false }
+        return words.parts.contains { part in languages.contains { $0.namesControl(title, in: part) } }
     }
 
     /// True if the words ask for every one of `kinds`, and a request may approve each. False for

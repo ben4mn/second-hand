@@ -372,6 +372,17 @@ ignoring case, diacritics and width; each part of the request is read on its own
   inside, does not count: "ask me before you send it", "let me know when it is done",
   "message from Clay".
 
+- A click on a control the words name by its title is approved too
+  (`RequestApprovalMatcher.approvesClick`, `RequestApprovalLanguage.namesControl`): a click verb
+  (click, tap, press, hit, select, choose), optionally "on", optionally "the", then the
+  control's exact title (ignoring case), then the end of the clause, "and", "then" or one role
+  word (button, link, tab, icon, menu, item, option, checkbox, field), with no negation among
+  the three words before the verb. "click the Send button" and "press the Delete button"
+  approve a click on Send and on Delete; "don't click the send button", "click the blue
+  button" (on Send) and "click the sender button" do not. Only for a click, and only for the
+  kinds a request can approve: every risky word of the title must be of those kinds, so "click
+  the Send money button" still asks (a transfer).
+
 The words are all of the request, an app's name too: "open Send Files and press return"
 holds "send", so it approves the Return.
 
@@ -379,8 +390,8 @@ A quick request (the loop runs it with no model call; docs/agent-loop.md, "Quick
 is reviewed with its own words like any request: a quick "press return" in a chat composer
 asks. A quick click is the model's `click "Label"` and a quick `type` is the model's `type`, so
 "click send" on a Send button is approved by "send" as it would be for the model's click, and
-"click the send button" asks, because "send" after "the" is a noun; with `requestCanApprove`
-off both ask. "type hello and press return" in a composer asks before the Return, as any Return
+"click the send button" by the named-control rule above; with `requestCanApprove` off both
+ask. "type hello and press return" in a composer asks before the Return, as any Return
 there does. Only the request that runs counts: the record of finished requests that the roles and
 the actor are given (`Earlier request (finished): ...`, a quick request's finished note) is
 never read as request words.

@@ -277,7 +277,11 @@ public struct DefaultSafetyPolicy: SafetyPolicy {
     /// the verdict is the rules' own.
     public func review(_ command: ParsedCommand, context: ActionContext, focus: FocusFacts?, request: RequestWords?) -> SafetyVerdict {
         let found = judge(command, context: context, focus: focus)
-        if case .confirm = found.verdict, let request, requestApproval.approves(found.kinds, in: request) { return .allowedByRequest }
+        guard case .confirm = found.verdict, let request else { return found.verdict }
+        if requestApproval.approves(found.kinds, in: request) { return .allowedByRequest }
+        // "click the Send button": a click on the control the words name by its title.
+        if case .click = command.command, let title = context.targetAXTitle,
+           requestApproval.approvesClick(on: title, kinds: found.kinds, in: request) { return .allowedByRequest }
         return found.verdict
     }
 

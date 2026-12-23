@@ -382,6 +382,11 @@ public struct AgentSettings: Hashable, Sendable {
     /// focus to arrive at the clicked element; if it does not, that keyboard input waits for a
     /// new frame.
     public var clickFocusWaitMs: Int = 500
+    /// After a click, when the next keyboard command types, how long (from the click) it waits
+    /// for the focus to land on something that takes typing and stay there for two reads in a
+    /// row (a web page's text area gets the focus a moment after the click; until then the page,
+    /// an ancestor of it, has it). As long as a turn's settle wait by default.
+    public var clickTypingFocusWaitMs: Int = 800
     /// After Tab, how long the loop waits for the focus to settle; after Return, Enter, Space
     /// or Escape, how long before the next keyboard command reads the focus again (rule 1).
     public var keyFocusWaitMs: Int = 150
@@ -3487,7 +3492,8 @@ public actor AgentLoop {
             return false
         case .afterClick(let target, let point, let at):
             guard let targets = dependencies.targets else { return true }
-            t.expectedFocus = await focusAfterClick(target, point: point, since: at, targets)
+            let typing = step.map(Self.isTypedText) ?? false
+            t.expectedFocus = await focusAfterClick(target, point: point, since: at, typing: typing, targets)
             if case .reading(let now, _) = t.expectedFocus { // just read: that is where it is
                 t.workingApp = now.frontmostPID // the app the agent clicked into
                 return true
@@ -3665,27 +3671,51 @@ public actor AgentLoop {
 
     /// Rule C: the focus once it arrived at the clicked element (the same element, an ancestor
     /// or descendant of it, or where that cannot be read an element whose frame holds the click
-    /// point), in the same app and window; `.none` if it did not within `clickFocusWaitMs`.
-    private func focusAfterClick(_ target: TargetIdentity?, point: CGPoint, since: MonotonicInstant, _ targets: any TargetIdentifying) async -> ExpectedFocus {
+    /// point), in the same app and window, and stayed there for two reads in a row; `.none` if it
+    /// did not arrive within `clickFocusWaitMs`. When the next step types (`typing`), an arrived
+    /// focus that takes no typing is not the end of the wait: right after a click on a web page's
+    /// text area the page itself (its ancestor) still has the focus, and the text area gets it a
+    /// moment later. So it waits, up to `clickTypingFocusWaitMs`, for a focus that takes typing,
+    /// stable for two reads; at that cap it gives the newest arrived focus (the caller then judges
+    /// it as before: a quick `type` hands over, a model's `type` goes where the focus is).
+    private func focusAfterClick(_ target: TargetIdentity?, point: CGPoint, since: MonotonicInstant, typing: Bool,
+                                 _ targets: any TargetIdentifying) async -> ExpectedFocus {
         guard let target, target.isUsableFocus else { return .none }
-        let deadline = since.nanoseconds &+ UInt64(max(0, settings.clickFocusWaitMs)) * 1_000_000
+        let arriveBy = since.nanoseconds &+ UInt64(max(0, settings.clickFocusWaitMs)) * 1_000_000
+        let typeWait = typing ? max(settings.clickFocusWaitMs, settings.clickTypingFocusWaitMs) : settings.clickFocusWaitMs
+        let deadline = since.nanoseconds &+ UInt64(max(0, typeWait)) * 1_000_000
+        var previous: TargetIdentity? // the last read, when it had arrived
         while !stopRequested {
-            if let found = await untilStopped({ await targets.identity(at: nil) }), let now = found, now.isUsableFocus,
-               now.pid == target.pid, now.window == target.window {
-                guard let te = target.element else { return .reading(now, .seen) } // an app without element data: its window
-                if let ne = now.element {
-                    if ne == te { return .reading(now, .seen) }
-                    switch await targets.related(ne, te) {
-                    case true?: return .reading(now, .seen)
-                    case nil: if now.frame?.contains(point) == true { return .reading(now, .seen) }
-                    case false?: break
-                    }
-                }
+            var arrived: TargetIdentity?
+            if let found = await untilStopped({ await targets.identity(at: nil) }), let now = found,
+               await clickPutFocus(now, at: target, point: point, targets) {
+                arrived = now
             }
-            if clock.now().nanoseconds >= deadline { return .none }
+            if let now = arrived {
+                let stable = previous.map { $0.isSameFocus(as: now) } ?? false
+                if stable, !typing || now.takesText == true { return .reading(now, .seen) }
+            }
+            previous = arrived
+            let t = clock.now().nanoseconds
+            if t >= deadline || (t >= arriveBy && previous == nil) { return previous.map { .reading($0, .seen) } ?? .none }
             await pause(ms: 25)
         }
         return .none
+    }
+
+    /// The focus `now` is where a click on `target` at `point` puts it: the same app and window,
+    /// and the element itself, an ancestor or descendant of it (where that cannot be read, an
+    /// element whose frame holds the point), or any element of an app without element data.
+    private func clickPutFocus(_ now: TargetIdentity, at target: TargetIdentity, point: CGPoint, _ targets: any TargetIdentifying) async -> Bool {
+        guard now.isUsableFocus, now.pid == target.pid, now.window == target.window else { return false }
+        guard let te = target.element else { return true }
+        guard let ne = now.element else { return false }
+        if ne == te { return true }
+        switch await targets.related(ne, te) {
+        case true?: return true
+        case nil: return now.frame?.contains(point) == true
+        case false?: return false
+        }
     }
 
     /// Posts a keyboard command step by step: each step after the first only if the focus read

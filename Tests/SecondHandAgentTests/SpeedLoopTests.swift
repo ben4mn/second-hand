@@ -230,6 +230,46 @@ struct SpeedLoopTests {
         #expect(written.hasPrefix("{\"at\":2,\"commands\":4,\"end\":\"continued\","), "\(written)")
     }
 
+    /// One line with every field: the speed fields, the element list's (with what the walk saw
+    /// and the cut dropped), a session's request number, a quick request's `local` and a spoken
+    /// request's speech timing. On a real line `local` and the element fields never meet (a
+    /// quick request reads no list); the format holds them all.
+    @Test func aFullTimingLineCarriesEveryField() throws {
+        let folder = scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let utc = TimeZone(identifier: "UTC")!
+        let today = ISO8601DateFormatter().date(from: "2026-12-22T12:00:00Z")!
+        let log = TimingLog(directory: folder, timeZone: utc, now: { today })
+        let elements = TurnElementNumbers(elementsMs: 41.5, elementsCount: 150, elementsTruncated: true, elementClicks: 2, labelClicks: 1,
+                                          pointClicks: 1, elementsSeen: 212, elementsDropped: 62)
+        var full = TurnTiming(run: 1, at: 2, turn: 3, retries: 1, settleMs: 80.2, sendToFirstTokenMs: 900.5, firstTokenToFirstCommandMs: 12.1,
+                              turnTotalMs: 1500, commands: 4, end: .done, pictureLongSide: 1440, requestsSent: 2, elements: elements,
+                              lastInputToFrameMs: 35.4, request: 2)
+        full.local = 1
+        full.lastSpeechToRequestMs = 950.3
+        full.speechEndPauseMs = 800
+        log.append(full)
+        log.flush()
+        let written = try String(contentsOf: folder.appending(path: "latency-2026-12-22.jsonl"), encoding: .utf8)
+        let lines = written.split(separator: "\n")
+        try #require(lines.count == 1)
+        let object = try #require(try JSONSerialization.jsonObject(with: Data(lines[0].utf8)) as? [String: Any])
+        let keys = Set(object.keys)
+        let expected: Set<String> = [
+            "run", "at", "turn", "retries", "settleMs", "sendToFirstTokenMs", "firstTokenToFirstCommandMs", "turnTotalMs", "commands", "end",
+            "pictureLongSide", "requestsSent", "elementsMs", "elementsCount", "elementsTruncated", "elementsSeen", "elementsDropped",
+            "elementClicks", "pointClicks", "labelClicks", "lastInputToFrameMs", "request", "local", "lastSpeechToRequestMs", "speechEndPauseMs",
+        ]
+        #expect(keys == expected, "missing \(expected.subtracting(keys)), extra \(keys.subtracting(expected))")
+        let read = try JSONDecoder().decode(TurnTiming.self, from: Data(lines[0].utf8))
+        #expect(read == full, "it reads back as written")
+        #expect(read.elementsSeen == 212)
+        #expect(read.elementsDropped == 62)
+        #expect(read.local == 1)
+        #expect(read.lastSpeechToRequestMs == 950.3)
+        #expect(read.speechEndPauseMs == 800)
+    }
+
     @Test func millisecondsKeepOneDecimal() {
         #expect(TurnTiming.milliseconds(1_234_567) == 1.2)
         #expect(TurnTiming.milliseconds(1_250_000) == 1.3)

@@ -22,6 +22,35 @@ private let before: [(CoordinateSpace, Bool, String, Int)] = [
     (.norm1000, true, "50e3aac8ef704aa3f76b0fd0660f15063431d400f571f880e8d9310513cfb6e4", 5171),
 ]
 
+/// The prompt a run has by default, for each coordinate space and `done` rule: `before` with
+/// the one sentence of `requestCanApprove` (`ActionLanguagePrompt.askedForRule`, 158 bytes) after
+/// the `confirm` rule. Both phase 10 additions are in it: that sentence and the one about `done`
+/// right after `open-app`.
+private let byDefault: [(CoordinateSpace, Bool, String, Int)] = [
+    (.pixels, false, "5971963b9d0e086e4af7e5bfd4863db38abd00af192acba44f1fb8c3b475a128", 5283),
+    (.pixels, true, "e3da162a39f725e53ecfca30f9497bf1e2978e110c327e21992d848ef6dd5c93", 5263),
+    (.norm1000, false, "40df9d013550d4640aaf14f317bc902cf5b3fb1521388fd66d767412e0fc04bd", 5349),
+    (.norm1000, true, "180ee269b95635b0ea35e8bf3f35db8a263dffa9d2d8911e3e5f38fa7bcdf385", 5329),
+]
+
+@Test func byDefaultThePromptHasBothAdditionsAndNothingElse() throws {
+    let sentence = ActionLanguagePrompt.askedForRule
+    for (on, off) in zip(byDefault, before) {
+        let (space, doneUnseen, hash, count) = on
+        let prompt = try ActionLanguagePrompt.render(coordinateSpace: space, doneUnseen: doneUnseen)
+        #expect(prompt.utf8.count == count, "\(space) doneUnseen \(doneUnseen)")
+        #expect(sha256(prompt) == hash, "\(space) doneUnseen \(doneUnseen)")
+        let added: Int = count - off.3
+        #expect(added == sentence.utf8.count, "only the one sentence")
+        let withoutIt = try ActionLanguagePrompt.render(coordinateSpace: space, doneUnseen: doneUnseen, requestCanApprove: false)
+        let removed: String = prompt.replacingOccurrences(of: sentence, with: "")
+        #expect(removed == withoutIt, "\(space) doneUnseen \(doneUnseen)")
+        let flat = prompt.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        #expect(flat.contains("write `done` right after `open-app`, in the same reply"))
+        #expect(flat.contains("Do not write `confirm` for a step the user's request asked for in plain words"))
+    }
+}
+
 @Test func withTheOptionOffThePromptIsByteIdentical() throws {
     for (space, doneUnseen, hash, count) in before {
         // `requestCanApprove` off too: the prompt as it was before either option existed.

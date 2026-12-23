@@ -376,7 +376,8 @@ func longerPhrasesAreNotStopCommands(text: String) {
     #expect(u == Utterance(text: "Open notes."), "equal to the words alone")
     var other = UtteranceTracker(settings: .init(endSilenceMs: 1200))
     _ = other.receive(heard("open notes", 0, 0.7), at: at(0))
-    let late = try #require(ended(other.advance(to: at(1200 + 1500))))
+    let lateMs: Int = 1200 + 1500
+    let late = try #require(ended(other.advance(to: at(lateMs))))
     #expect(late.lastWordsAt == at(0))
     #expect(late.endPauseMs == 1200)
 }

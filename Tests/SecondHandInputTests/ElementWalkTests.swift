@@ -85,7 +85,9 @@ private func fullWalk(_ tree: FakeTree, roots: [Int] = [1], focused: Int? = nil,
         #expect(role("AXLink") == .link)
         #expect(["AXTextField", "AXTextArea", "AXComboBox", "AXSecureTextField"].allSatisfy { role($0) == .field })
         // A search field has its own role word, so the model can tell it from other fields.
-        #expect(role("AXTextField", "AXSearchField") == .search && role("AXSearchField") == .search && role("AXComboBox", "AXSearchField") == .search)
+        #expect(role("AXTextField", "AXSearchField") == .search)
+        #expect(role("AXSearchField") == .search)
+        #expect(role("AXComboBox", "AXSearchField") == .search)
         #expect(role("AXTextField", "AXSecureTextField") == .field)
         #expect(role("AXCheckBox") == .checkbox && role("AXCheckBox", "AXSwitch") == .checkbox)
         #expect(role("AXRadioButton") == .radio)
@@ -404,8 +406,12 @@ private func chatApp() -> FakeTree {
         t.add(13, "AXPopUpButton", title: "Theme", frame: box(120, 220, 120, 20))
         let w = fullWalk(t, focused: 8)
         #expect(w.found.map(\.label) == ["General", "Search", "Show icons", "Name", "One", "Two", "Three", "Theme"], "breadth first, as before")
-        #expect(w.found.map(\.role) == [.button, .search, .checkbox, .field, .row, .row, .row, .popup])
-        #expect(!w.truncated && w.dropped == 0 && w.seen == 8)
+        let roles: [ElementRole] = w.found.map(\.role)
+        let expectedRoles: [ElementRole] = [.button, .search, .checkbox, .field, .row, .row, .row, .popup]
+        #expect(roles == expectedRoles)
+        #expect(!w.truncated)
+        #expect(w.dropped == 0)
+        #expect(w.seen == 8)
     }
 
     /// A toolbar control a few levels down still comes before the hundreds of nodes of a
@@ -468,7 +474,9 @@ private func chatApp() -> FakeTree {
         var walker = ElementWalker(tree: t, screens: [screen], now: { t.now }, deadline: 1_000_000_000, maxElements: 150, maxRows: 30)
         walker.maxDepth = 10
         let w = walker.run([.init(node: 1, clip: windowFrame)])
-        #expect(w.found.map(\.label) == ["OK"] && w.truncated)
+        let labels: [String] = w.found.map(\.label)
+        #expect(labels == ["OK"])
+        #expect(w.truncated)
     }
 }
 

@@ -16,6 +16,7 @@ func thePromptTellsTheModelNotToConfirmWhatTheRequestAskedFor(_ space: Coordinat
     #expect(try ActionLanguagePrompt.render(coordinateSpace: space, requestCanApprove: true) == on)
     // One sentence, right after the rule it qualifies.
     #expect(sentence.filter { $0 == "." }.count == 1, "\(sentence)")
-    #expect(flat(on).contains("or account settings. " + sentence))
+    let afterTheRule: String = "or account settings. " + sentence
+    #expect(flat(on).contains(afterTheRule))
     #expect(!on.contains("{{") && !off.contains("{{"))
 }

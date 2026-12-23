@@ -454,10 +454,15 @@ public protocol AppLauncher: Sendable {
     /// quick request: the loop does not look the app up twice. It returns the apps to use; a
     /// wrapper that reports `apps(named:)` as a step reports this one the same way.
     func reuse(_ found: [LaunchableApp], named name: String) async -> [LaunchableApp]
+    /// The display names of the installed apps, from the lookup's own list, for the rule that a
+    /// pause after "open Safari" opens nothing while "Safari Technology Preview" is installed
+    /// (`EarlyStart.isNamePrefixOfLonger`). Nil: not known; then such a pause opens nothing early.
+    func installedAppNames() async -> [String]?
 }
 
 extension AppLauncher {
     public func activate(_ app: LaunchableApp) async -> Bool { false }
+    public func installedAppNames() async -> [String]? { nil }
     public func candidates(named name: String) async -> [LaunchableApp] { await apps(named: name) }
     public func reuse(_ found: [LaunchableApp], named name: String) async -> [LaunchableApp] { found }
 }

@@ -704,7 +704,12 @@ public actor AgentLoop {
     /// The `open-app` step for the utterance in progress, while it runs.
     private var earlyOpenStep: Task<Void, Never>?
     /// The clauses already tried for the utterance in progress (each is looked up once).
-    private var earlyOpenTried: Set<[String]> = []
+    private var earlyOpenTried: Set<String> = []
+    /// The `earlyGeneration` whose one early `open-app` started.
+    private var earlyOpenAttempt: Int?
+    /// The early `open-app` that ran for an utterance (its generation, its step, when it ended):
+    /// the early model call's picture comes after it and its settle wait.
+    private var earlyOpenRan: (generation: Int, turn: TurnState, endedAt: MonotonicInstant)?
     /// Counts utterances that ended without a request: a step started for an earlier one
     /// keeps nothing.
     private var earlyGeneration = 0
@@ -757,8 +762,6 @@ public actor AgentLoop {
         let now = clock.now().nanoseconds
         let requested = MonotonicInstant(nanoseconds: now > startupNanoseconds ? now - startupNanoseconds : 0)
         hasRun = true
-        // An app being opened while the user spoke finishes first: nothing runs beside it.
-        if let step = earlyOpenStep { await step.value }
         requestedAt = requested
         // From the last words to when the run was requested (the caller's start, not ours).
         requestSpeech = spoken?.lastWordsAt.map {
@@ -1115,7 +1118,9 @@ public actor AgentLoop {
         await releaseEverything(reason: Self.requestDoneReason)
         clearRequestState()
         await dropAdoptedEarly() // never left over, normally: the request's first turn took it
-        guard let next = await waitForNextRequest() else {
+        // A stop or an end that came while the request was being handed over ends it unbegun.
+        let given = await waitForNextRequest()
+        guard let next = given, !conversationOver else {
             endConversationNow()
             closing = false
             if state != .idle { handle(.stop) }
@@ -1209,8 +1214,6 @@ public actor AgentLoop {
     /// needs no picture: `pictureAfter`).
     private func beginRequest(_ r: NextRequest) async {
         let startedAt = clock.now()
-        // An app being opened while the user spoke finishes first: nothing runs beside it.
-        if let step = earlyOpenStep { await step.value }
         requestSpeech = r.lastWordsAt.map { (TurnTiming.milliseconds(startedAt.nanoseconds >= $0.nanoseconds ? startedAt.nanoseconds - $0.nanoseconds : 0),
                                              r.endPauseMs) }
         requestNumber += 1
@@ -1984,7 +1987,8 @@ public actor AgentLoop {
     private var mayStartEarly: Bool {
         guard !stopRequested, !actorCaps.liveAudioIn else { return false }
         if state == .idle { return !hasRun }
-        return state == .waitingForUser(.nextRequest) && nextRequestWaiter != nil && !conversationOver && !closing
+        guard state == .waitingForUser(.nextRequest), nextRequestWaiter != nil else { return false }
+        return !conversationOver && !closing
     }
 
     /// A model call may start early: the actor session can take a turn back, and no planner
@@ -1994,27 +1998,43 @@ public actor AgentLoop {
         return dependencies.roles[.planner] == nil && !(settings.planFirst && planningEnabled)
     }
 
+    /// Starts the early `open-app` for the words so far, if they begin with a clause for one
+    /// (`EarlyStart.openClauseParts`). At most one opens per utterance (`earlyOpenAttempt`),
+    /// whatever came of it; words that name no app are looked up once.
     private func startEarlyOpen(_ words: String, stable: Bool) {
-        guard earlyOpen == nil, earlyOpenStep == nil, let names = EarlyStart.openClause(words, stable: stable),
-              earlyOpenTried.insert(names).inserted else { return }
+        guard earlyOpenStep == nil, earlyOpenAttempt != earlyGeneration,
+              let clause = EarlyStart.openClauseParts(words, stable: stable) else { return }
+        let key = (clause.joined ? "and|" : "pause|") + clause.names.joined(separator: "|")
+        guard earlyOpenTried.insert(key).inserted else { return }
         let generation = earlyGeneration
-        earlyOpenStep = Task { await self.runEarlyOpen(names, generation: generation) }
+        earlyOpenStep = Task { await self.runEarlyOpen(clause.names, joined: clause.joined, generation: generation) }
     }
 
-    private func runEarlyOpen(_ names: [String], generation: Int) async {
-        await openEarly(names, generation: generation)
+    private func runEarlyOpen(_ names: [String], joined: Bool, generation: Int) async {
+        await openEarly(names, joined: joined, generation: generation)
         earlyOpenStep = nil
     }
 
     /// The early `open-app`: the one app `names` names (as a quick request finds it), opened as a
     /// model's `open-app` would be, in a step of its own that shows nothing, asks nothing and
-    /// leaves no note. Kept (`earlyOpen`) only when the app came to the front.
-    private func openEarly(_ names: [String], generation: Int) async {
-        guard let plan = await QuickRequests.resolvePlan([.openApp(names: names)], launcher: dependencies.launcher),
+    /// leaves no note, with the user's input winning as for any command (`userInterrupted`). After
+    /// a pause with no joiner (`joined` false) it opens only when no installed app's name goes on
+    /// from the spoken one ("Safari" while "Safari Technology Preview" is installed,
+    /// `EarlyStart.isNamePrefixOfLonger`), and not at all when the installed names are not known.
+    /// Kept (`earlyOpen`) only when the app came to the front.
+    private func openEarly(_ names: [String], joined: Bool, generation: Int) async {
+        guard let launcher = dependencies.launcher, let plan = await QuickRequests.resolvePlan([.openApp(names: names)], launcher: launcher),
               case .openApp(let name)? = plan.commands.first, mayStartEarly, generation == earlyGeneration, turn == nil else { return }
+        if !joined {
+            guard let installed = await launcher.installedAppNames() else { return }
+            let spoken = names + [name]
+            if spoken.contains(where: { EarlyStart.isNamePrefixOfLonger($0, installed: installed) }) { return }
+        }
         // The window after an answer is the request's: nothing runs early in it.
         if let latch = dependencies.latch, await latch.windowActed() != nil { return }
         guard let sent = await encodeLatest(for: actorCaps), mayStartEarly, generation == earlyGeneration, turn == nil else { return }
+        earlyOpenAttempt = generation // this utterance's one open, whatever comes of it
+        startInterruptMonitor() // the user's input wins, also before the first request
         let (_, sink) = AsyncStream<TurnItem>.makeStream()
         let t = TurnState(number: 0, sentFrame: sent.frame, items: sink)
         t.modelFinished.set() // no model turn: nothing to interrupt
@@ -2026,10 +2046,26 @@ public actor AgentLoop {
         sink.finish()
         turn = nil
         await releaseEverything(reason: Self.earlyStepReason)
-        guard t.abort == nil, t.receipts.last?.outcome == .ok, let done = t.openAppWords[1], generation == earlyGeneration else { return }
+        if t.inputExecuted > 0 { earlyOpenRan = (generation, t, clock.now()) } // the early picture comes after it
+        let ok = t.receipts.last?.outcome == .ok
+        guard t.abort == nil, ok, let done = t.openAppWords[1], generation == earlyGeneration else { return }
         var after: ExpectedFocus?
         if case .afterOpenApp = t.expectedFocus { after = t.expectedFocus }
-        earlyOpen = EarlyOpen(names: names, app: name, words: done, focusAfter: after)
+        let app = plan.apps[name]?.first { $0.refusal == nil }
+        earlyOpen = EarlyOpen(names: names, app: name, launchable: app, words: done, focusAfter: after)
+    }
+
+    /// An `open-app` running for words that will make no request ends where it is (it finishes
+    /// as interrupted at its next look).
+    private func abortEarlyOpen() {
+        guard let t = turn, t.quiet, t.abort == nil else { return }
+        t.abort = .stopped
+    }
+
+    /// The early app is still in front (the request may skip opening it again).
+    private func earlyAppInFront(_ open: EarlyOpen) async -> Bool {
+        guard let launcher = dependencies.launcher, let app = open.launchable else { return false }
+        return await launcher.isInFront(app)
     }
 
     private func startEarlyCall(_ text: String, key: String) {
@@ -2055,7 +2091,16 @@ public actor AgentLoop {
         if let step = earlyOpenStep { await step.value }
         guard !call.dropped, !stopRequested else { return }
         if settings.quickRequests, await QuickRequests.prepare(call.text, launcher: dependencies.launcher) != nil { return }
-        if call.nextRequest { await waitForPicture(after: clock.now()) }
+        if let ran = earlyOpenRan, ran.generation == call.generation {
+            // The picture shows what the early `open-app` did: after its settle wait (not counted
+            // towards the request's settle time).
+            let kept = settleSinceRequest
+            await settleAfterTurn(ran.turn, turn: 0)
+            settleSinceRequest = kept
+            await waitForPicture(after: ran.endedAt)
+        } else if call.nextRequest {
+            await waitForPicture(after: clock.now())
+        }
         guard !call.dropped, !stopRequested else { return }
         if case .sent(let s) = await sendTurn(userText: call.text, receipts: [], notes: earlyNotes(for: call), early: call) {
             call.turn = s // the request takes it, or it is taken back (also when it was dropped meanwhile)
@@ -2118,9 +2163,11 @@ public actor AgentLoop {
     /// The words in progress make no request (nothing said, the end words, the end of the
     /// conversation): what started early is not used. An app opened stays open.
     private func forgetEarlyStart() {
+        abortEarlyOpen()
         dropEarlyCall(counted: false)
         earlyOpen = nil
         earlyOpenTried = []
+        earlyOpenRan = nil
         earlyGeneration += 1
         earlyCallsCancelled = 0
     }
@@ -2160,6 +2207,13 @@ public actor AgentLoop {
     /// taken when its words are the request's (waiting for its send if it is still on its way);
     /// otherwise it is taken back before anything else goes out.
     private func takeEarlyStart(for text: String, requestedAt start: MonotonicInstant) async {
+        // An app being opened while the user spoke finishes first: nothing runs beside it. The
+        // request has started (thinking), so a stop now stops it, and ends the open too.
+        if let step = earlyOpenStep { await step.value }
+        if stopRequested {
+            await cancelEarlyStart()
+            return
+        }
         var sentBefore: Double?
         if let call = earlyCall {
             earlyCall = nil
@@ -2178,7 +2232,9 @@ public actor AgentLoop {
         }
         takenEarlyOpen = nil
         var appOpened = false
-        if let open = earlyOpen, EarlyStart.openClause(text, stable: true) == open.names {
+        // Only while that app is still in front: else a chain opens it again, and the model is not
+        // told it is open.
+        if let open = earlyOpen, EarlyStart.openClause(text, stable: true) == open.names, await earlyAppInFront(open) {
             takenEarlyOpen = open
             appOpened = true
             pendingNotes.append(.text(EarlyStart.openedNote(open.words)))
@@ -2188,6 +2244,8 @@ public actor AgentLoop {
         await settleDroppedCalls()
         requestEarly = (sentBefore, earlyCallsCancelled, appOpened)
         earlyCallsCancelled = 0
+        earlyOpenRan = nil
+        earlyGeneration += 1 // the next utterance starts afresh
     }
 
     /// The early call the request took, for its first model turn: used when the turn would send
@@ -2200,8 +2258,15 @@ public actor AgentLoop {
         if same { same = s.input.receipts == pendingReceipts }
         if same { same = s.input.notes == notes }
         if same, let targets = dependencies.targets {
+            // Read one by one: Swift 6.2 refuses a non-Sendable turn inside `&&`'s right-hand side.
             let now = await focusOutsideUs(targets)
-            same = now?.frontmostPID == s.focus?.frontmostPID && now?.window == s.focus?.window
+            let frontNow: Int32? = now?.frontmostPID
+            let frontThen: Int32? = s.focus?.frontmostPID
+            let windowNow: TargetToken? = now?.window
+            let windowThen: TargetToken? = s.focus?.window
+            let sameFront = frontNow == frontThen
+            let sameWindow = windowNow == windowThen
+            same = sameFront && sameWindow
         }
         if same { return s }
         await retract(s)
@@ -4652,6 +4717,10 @@ public actor AgentLoop {
         lastInterruptKind = i.kind
         interruptCount += 1
         defer { wakeInterruptWaiters() }
+        if let t = turn, t.quiet, i.kind == .mouse || i.kind == .keyboard || i.kind == .doubleEscape {
+            // An app being opened while the user speaks: their own input wins, as over any command.
+            await abortTurn(.userInterrupt(i.kind))
+        }
         if state == .waitingForUser(.nextRequest) {
             // The user's own mouse and keyboard do nothing to a session waiting for the next
             // request (it posts nothing); a double Escape ends it.
@@ -5187,6 +5256,8 @@ private struct EarlyOpen {
     let names: [String]
     /// The app's display name, as its `open-app` carried it.
     let app: String
+    /// The app the step opened, to check it is still in front (nil: not known).
+    let launchable: LaunchableApp?
     /// What the step did: "Opened Slack." or "Slack was already in front."
     let words: String
     /// Where the next key's focus is read (rule 3), as after an `open-app` in the same chain.

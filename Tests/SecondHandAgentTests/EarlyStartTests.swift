@@ -16,24 +16,49 @@ private let slackPID: Int32 = 50
 private let safariPID: Int32 = 55
 private let window = CGRect(x: 200, y: 100, width: 800, height: 600)
 
-/// A desk: TextEdit in front with its document focused; Slack, Safari and Keychain Access can be
-/// opened. Counts the apps it opened.
+/// A desk: TextEdit in front with its document focused; Slack, Safari, Safari Technology Preview,
+/// Keychain Access and an app that never comes to the front can be opened. Counts the apps it
+/// opened and how often the loop looked or pushed; can open slowly.
 private final class Desk: TargetIdentifying, AppLauncher, @unchecked Sendable {
     private let front = Mutex<Int32>(textEditPID)
     private let opened = Mutex<[String]>([])
+    private let state = Mutex<(slowChecks: Int, pending: Int, activations: Int, inFrontAt: MonotonicInstant?)>((0, 0, 0, nil))
     let slack = LaunchableApp(name: "Slack", bundleID: "com.tinyspeck.slackmacgap", path: "/Applications/Slack.app", isRunning: true)
     let safari = LaunchableApp(name: "Safari", bundleID: "com.apple.Safari", path: "/Applications/Safari.app")
+    let preview = LaunchableApp(name: "Safari Technology Preview", bundleID: "com.apple.SafariTechnologyPreview",
+                                path: "/Applications/Safari Technology Preview.app")
     let keychain = LaunchableApp(name: "Keychain Access", bundleID: "com.apple.keychainaccess",
                                  path: "/System/Applications/Utilities/Keychain Access.app")
+    let laggy = LaunchableApp(name: "Laggy", bundleID: "com.example.laggy", path: "/Applications/Laggy.app")
+    /// The display names `installedAppNames` gives (nil: not known).
+    let installed: [String]?
+    /// Runs when an app is opened (the test makes the screen change).
+    let onOpen: (@Sendable () -> Void)?
+    /// The loop's clock, to note when an opened app came to the front.
+    let now: (@Sendable () -> MonotonicInstant)?
+
+    init(installed: [String]? = nil, onOpen: (@Sendable () -> Void)? = nil, now: (@Sendable () -> MonotonicInstant)? = nil) {
+        self.installed = installed
+        self.onOpen = onOpen
+        self.now = now
+    }
 
     var frontPID: Int32 { front.withLock { $0 } }
     /// The apps `open` was asked for, by name, in order.
     var opens: [String] { opened.withLock { $0 } }
+    /// How often the loop pushed an app forward another way (`activate`).
+    var activations: Int { state.withLock { $0.activations } }
+    /// When an opened app was first seen in front.
+    var inFrontAt: MonotonicInstant? { state.withLock { $0.inFrontAt } }
+    /// From now on, an opened app comes to the front only after the loop looked `checks` times.
+    func openSlowly(_ checks: Int) { state.withLock { $0.slowChecks = checks } }
 
     private func pid(_ app: LaunchableApp) -> Int32 {
         switch app.bundleID {
         case slack.bundleID: slackPID
         case safari.bundleID: safariPID
+        case preview.bundleID: 57
+        case laggy.bundleID: 70
         default: 99
         }
     }
@@ -49,18 +74,38 @@ private final class Desk: TargetIdentifying, AppLauncher, @unchecked Sendable {
     func apps(named name: String) async -> [LaunchableApp] { find(name) }
     func candidates(named name: String) async -> [LaunchableApp] { find(name) }
     func reuse(_ found: [LaunchableApp], named name: String) async -> [LaunchableApp] { found }
+    func installedAppNames() async -> [String]? { installed }
 
     private func find(_ name: String) -> [LaunchableApp] {
-        [slack, safari, keychain].filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+        [slack, safari, preview, keychain, laggy].filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }
     }
 
     func open(_ app: LaunchableApp) async -> Bool {
         opened.withLock { $0.append(app.name) }
-        front.withLock { $0 = pid(app) }
+        onOpen?()
+        let p = pid(app)
+        let slow = state.withLock { s -> Int in s.pending = s.slowChecks; return s.slowChecks }
+        if slow == 0, app.bundleID != laggy.bundleID { front.withLock { $0 = p } }
         return true
     }
 
-    func isInFront(_ app: LaunchableApp) async -> Bool { front.withLock { $0 } == pid(app) }
+    func isInFront(_ app: LaunchableApp) async -> Bool {
+        let p = pid(app)
+        let arrived: Bool = state.withLock { s in
+            guard s.pending > 0 else { return false }
+            s.pending -= 1
+            return s.pending == 0
+        }
+        if arrived, app.bundleID != laggy.bundleID { front.withLock { $0 = p } }
+        let inFront = front.withLock { $0 } == p
+        if inFront, let now { state.withLock { if $0.inFrontAt == nil { $0.inFrontAt = now() } } }
+        return inFront
+    }
+
+    func activate(_ app: LaunchableApp) async -> Bool {
+        state.withLock { $0.activations += 1 }
+        return false
+    }
 
     /// Another app comes to the front (the user switched while talking).
     func bringToFront(_ pid: Int32) { front.withLock { $0 = pid } }
@@ -210,7 +255,7 @@ struct EarlyOpenAppTests {
 
     @Test(.timeLimit(.minutes(1)))
     func aChainOfOnlyTheOpenedAppEndsWithNothingMoreToRun() async {
-        let desk = Desk()
+        let desk = Desk(installed: ["Slack", "Safari"]) // no longer name begins with "Slack": a pause ends it
         let rig = Rig(turns: [], settings: .early, targets: desk, launcher: desk)
         await rig.loop.hearDraft("open Slack", stable: true)
         #expect(await eventually { desk.frontPID == slackPID })
@@ -520,4 +565,307 @@ private final class WordsPolicy: SafetyPolicy, @unchecked Sendable {
         words.withLock { $0.append(request) }
         return .allow
     }
+}
+
+// MARK: - Review fixes
+
+/// The outcome of the newest audit line, once there is one.
+private func lastAuditOutcome(_ rig: Rig) async -> String? { await rig.audit.records.last?.outcome }
+
+/// A loop in a session that stays open, with its first request done and waiting for the next.
+private func waitingRig(_ turns: [[VM.Step]], desk: Desk? = nil, configure: (inout AgentSettings) -> Void = { _ in }) async -> (Rig, Task<RunOutcome, Never>) {
+    var s = AgentSettings.earlyOpen
+    s.openAppWaitMs = 5000 // a slow app has time to be stopped
+    configure(&s)
+    let rig = Rig(turns: [VM.turn(["done \"first\""])] + turns, settings: s, targets: desk, launcher: desk)
+    let run = Task { await rig.loop.run(task: "type the date") }
+    _ = await eventually { await rig.loop.state == .waitingForUser(.nextRequest) }
+    return (rig, run)
+}
+
+@Test func onlyTheMarksARecognizerMovesAreIgnored() {
+    #expect(EarlyStart.normalized("Reduce the price by 50") != EarlyStart.normalized("Reduce the price by 50%."))
+    #expect(EarlyStart.normalized("set it to 5") != EarlyStart.normalized("set it to -5"))
+    for mark in ["#", "@", "/", "$", "+", "=", "*", "-", "%"] {
+        #expect(EarlyStart.normalized("go to 5") != EarlyStart.normalized("go to \(mark)5"), "\(mark)")
+    }
+    #expect(EarlyStart.normalized("\u{201C}Send it,\u{201D} she said!") == EarlyStart.normalized("send it she said"))
+    #expect(EarlyStart.normalized("Open Slack; then: search?") == EarlyStart.normalized("open slack then search"))
+    #expect(EarlyStart.normalized("'quoted'") == "quoted")
+    #expect(EarlyStart.normalized("Clay's notes") == "clay's notes", "a mark inside a word stays")
+}
+
+@Test func aSpokenNameThatBeginsALongerInstalledNameIsNotFinished() {
+    let installed = ["Safari", "Safari Technology Preview", "Slack", "Notes"]
+    #expect(EarlyStart.isNamePrefixOfLonger("Safari", installed: installed))
+    #expect(EarlyStart.isNamePrefixOfLonger("safari", installed: installed), "ignoring case")
+    #expect(!EarlyStart.isNamePrefixOfLonger("Slack", installed: installed))
+    #expect(!EarlyStart.isNamePrefixOfLonger("Safari Technology Preview", installed: installed))
+    #expect(!EarlyStart.isNamePrefixOfLonger("Note", installed: installed), "a longer word is not a longer name")
+    #expect(!EarlyStart.isNamePrefixOfLonger("", installed: installed))
+    #expect(EarlyStart.openClauseParts("open Safari", stable: true)?.joined == false)
+    #expect(EarlyStart.openClauseParts("open Safari and search", stable: false)?.joined == true)
+}
+
+@Suite(.serialized)
+struct EarlyStartReviewTests {
+    // MARK: Fix 1: any stop ends an early open, and nothing more of the utterance runs
+
+    @Test(.timeLimit(.minutes(1)))
+    func aStopWhileTheNextRequestWaitsForTheEarlyOpenStopsTheRequest() async {
+        let desk = Desk()
+        let (rig, run) = await waitingRig([VM.turn(["key cmd+k"]), VM.turn(["done \"sent\""])], desk: desk)
+        desk.openSlowly(10_000)
+        await rig.loop.userStartedSpeaking()
+        await rig.loop.hearDraft("open Slack and send hi", stable: false)
+        #expect(await eventually { desk.opens == ["Slack"] }, "the slow open is under way")
+        rig.clock.freeze() // the open goes on while the request waits for it
+        await rig.loop.userFinishedSpeaking(Utterance(text: "open Slack and send hi to Clay"))
+        #expect(await eventually(2) { await rig.loop.state == .thinking }, "the request has started: a stop is a stop")
+        // As `Session.stop()` does.
+        if await !rig.loop.endIfWaitingForNextRequest() { await rig.loop.stop() }
+        rig.clock.thaw()
+        #expect(await run.value == .stopped)
+        #expect(await rig.actor.sent.count == 1, "no model turn for the stopped request")
+        #expect(await rig.hands.records.isEmpty, "no command")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aStopWhileTheFirstRunWaitsForTheEarlyOpenStopsIt() async {
+        let desk = Desk()
+        var s = AgentSettings.early
+        s.openAppWaitMs = 5000
+        let rig = Rig(turns: [VM.turn(["key cmd+k"])], settings: s, targets: desk, launcher: desk, actorCanRetract: false)
+        desk.openSlowly(10_000)
+        await rig.loop.hearDraft("open Slack and send hi", stable: false)
+        #expect(await eventually { desk.opens == ["Slack"] })
+        rig.clock.freeze() // the open goes on while the run waits for it
+        let run = Task { await rig.loop.run(task: "open Slack and send hi to Clay") }
+        #expect(await eventually(2) { await rig.loop.state == .thinking }, "the run has started: a stop is a stop")
+        await rig.loop.stop()
+        rig.clock.thaw()
+        #expect(await run.value == .stopped)
+        #expect(await rig.actor.sent.isEmpty, "no model turn")
+        #expect(await rig.hands.records.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: ["end words", "double Escape", "idle limit", "nothing said"])
+    func anEndOfTheConversationDuringAnEarlyOpenEndsTheOpen(_ how: String) async {
+        let desk = Desk()
+        let (rig, run) = await waitingRig([VM.turn(["done \"sent\""])], desk: desk) { s in
+            s.maxSpeechWaitMs = 1000
+            s.nextRequestIdleMs = 500
+        }
+        desk.openSlowly(10_000)
+        await rig.loop.userStartedSpeaking()
+        await rig.loop.hearDraft("open Slack and send hi", stable: false)
+        #expect(await eventually { desk.opens == ["Slack"] })
+        switch how {
+        case "end words": await rig.loop.userFinishedSpeaking(Utterance(text: "That's all."))
+        case "double Escape": await rig.hands.simulateInterrupt(.doubleEscape)
+        case "nothing said": await rig.loop.userFinishedSpeaking(Utterance(text: ""))
+        default: break // the speech wait, then the idle limit
+        }
+        #expect(await eventually { await lastAuditOutcome(rig) == "interrupted" }, "\(how): the open ends where it is")
+        if how == "nothing said" { await rig.loop.endConversation() }
+        #expect(await run.value == .done(summary: "first", verified: nil), "\(how)")
+        #expect(await rig.actor.sent.count == 1, "\(how): no model turn")
+        #expect(desk.frontPID == textEditPID, "\(how): the app was not pushed to the front")
+    }
+
+    // MARK: Fix 3: the user's input wins over an early open
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func userInputDuringAnEarlyOpenEndsIt(_ waiting: Bool) async {
+        let desk = Desk()
+        let rig: Rig
+        var run: Task<RunOutcome, Never>?
+        if waiting {
+            (rig, run) = await waitingRig([], desk: desk)
+            await rig.loop.userStartedSpeaking()
+        } else {
+            var s = AgentSettings.early
+            s.openAppWaitMs = 5000
+            rig = Rig(turns: [], settings: s, targets: desk, launcher: desk, actorCanRetract: false)
+        }
+        desk.openSlowly(10_000) // never on its own: the loop pushes it, about every 500 ms
+        await rig.loop.hearDraft("open Slack and send hi", stable: false)
+        #expect(await eventually { desk.opens == ["Slack"] })
+        await rig.hands.simulateInterrupt(.keyboard)
+        #expect(await eventually { await lastAuditOutcome(rig) == "interrupted" }, "waiting \(waiting): the open ends")
+        let pushes = desk.activations
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        #expect(desk.activations == pushes, "nothing pushes the app forward any more")
+        if let run {
+            await rig.loop.endConversation()
+            _ = await run.value
+        }
+    }
+
+    // MARK: Fix 4: one open per utterance, whatever came of it
+
+    @Test(.timeLimit(.minutes(1)), arguments: ["Keychain Access", "Laggy"])
+    func aFailedOrBlockedFirstOpenLetsNoOtherAppOpen(_ first: String) async {
+        let desk = Desk()
+        let rig = Rig(turns: [], settings: .early, targets: desk, launcher: desk, actorCanRetract: false)
+        await rig.loop.hearDraft("open \(first) and copy it", stable: false)
+        #expect(await eventually { await rig.audit.records.count == 1 })
+        #expect(await eventually { await lastAuditOutcome(rig) != nil })
+        try? await Task.sleep(nanoseconds: 50_000_000) // the step is over
+        await rig.loop.hearDraft("open Slack and copy it", stable: false) // the recognizer changed its mind
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        #expect(!desk.opens.contains("Slack"), "\(first): one open per utterance")
+        #expect(await rig.audit.records.count == 1)
+    }
+
+    // MARK: Fix 5: a pause inside an app name opens nothing
+
+    @Test(.timeLimit(.minutes(1)))
+    func aPauseAfterANameThatBeginsALongerOneOpensNothing() async {
+        let desk = Desk(installed: ["Safari", "Safari Technology Preview", "Slack"])
+        let rig = Rig(turns: [], settings: .early, targets: desk, launcher: desk, actorCanRetract: false)
+        await rig.loop.hearDraft("please open Safari", stable: true)
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        #expect(desk.opens.isEmpty, "the name may go on: Safari Technology Preview")
+        await rig.loop.hearDraft("please open Safari and search", stable: false)
+        #expect(await eventually { desk.opens == ["Safari"] }, "a joiner ends the name")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aPauseAfterANameOpensOnlyWhenTheInstalledNamesAreKnown() async {
+        for installed in [nil, ["Slack", "Safari"]] as [[String]?] {
+            let desk = Desk(installed: installed)
+            let rig = Rig(turns: [], settings: .early, targets: desk, launcher: desk, actorCanRetract: false)
+            await rig.loop.hearDraft("now open Slack", stable: true)
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            #expect(desk.opens == (installed == nil ? [] : ["Slack"]), "\(String(describing: installed))")
+        }
+    }
+
+    // MARK: Fix 6: the early picture comes after the early open
+
+    @Test(.timeLimit(.minutes(1)))
+    func theFirstRequestsEarlyPictureIsTakenAfterTheEarlyOpen() async throws {
+        let screenBox = Box<VirtualScreen>()
+        let clockBox = Box<VirtualClock>()
+        let desk = Desk(onOpen: { screenBox.value?.react() }, now: { clockBox.value?.now() ?? MonotonicInstant(nanoseconds: 0) })
+        let rig = Rig(turns: [VM.turn(["done \"ok\""])], settings: .early, targets: desk, launcher: desk)
+        screenBox.value = rig.screen
+        clockBox.value = rig.clock
+        await rig.loop.hearDraft("open Slack and search for Clay", stable: true)
+        #expect(await eventually { await rig.actor.sent.count == 1 })
+        let picture = try #require(await rig.actor.sent.first?.frames.first)
+        let opened = try #require(desk.inFrontAt)
+        #expect(picture.info.capturedAt >= opened, "the picture shows the app the step opened")
+        #expect(picture.info.id.rawValue > 1, "a frame after the open's change")
+    }
+
+    // MARK: Fix 7: the chain opens the app again if it is no longer in front
+
+    @Test(.timeLimit(.minutes(1)))
+    func aChainOpensTheAppAgainWhenItIsNoLongerInFront() async {
+        let desk = Desk()
+        let rig = Rig(turns: [], settings: .early, targets: desk, launcher: desk, actorCanRetract: false)
+        await rig.loop.hearDraft("open Slack and press command k", stable: false)
+        #expect(await eventually { desk.frontPID == slackPID })
+        #expect(await eventually { await lastAuditOutcome(rig) == "ok" })
+        desk.bringToFront(textEditPID) // the user went back to TextEdit before finishing
+        #expect(await rig.loop.run(task: "open Slack and press command k") == .done(summary: "Opened Slack. Pressed Command-K.", verified: nil))
+        #expect(desk.opens == ["Slack", "Slack"], "opened again, not skipped")
+        #expect(desk.frontPID == slackPID)
+    }
+
+    // MARK: The early call, taken in every way
+
+    @Test(.timeLimit(.minutes(1)))
+    func theUtteranceEndsWhileTheEarlyReplyStillStreams() async {
+        let rig = Rig(turns: [VM.turn(ttftMs: 2000, msPerLine: 500, ["click 10,10", "click 20,20"]), VM.turn(["done \"ok\""])])
+        await rig.loop.hearDraft("click the two buttons", stable: true)
+        #expect(await eventually { await rig.actor.sent.count == 1 })
+        rig.clock.freeze() // the reply has not come yet when the request starts
+        let run = Task { await rig.loop.run(task: "Click the two buttons.") }
+        #expect(await eventually { await rig.loop.state == .thinking })
+        #expect(await rig.actor.finishedAt.isEmpty, "still streaming")
+        rig.clock.thaw()
+        #expect(await run.value == .done(summary: "ok", verified: nil))
+        #expect(await rig.actor.sent.count == 2, "one call for the first turn")
+        #expect(await rig.hands.records.count == 2, "each held command ran once")
+        #expect(await rig.actor.retractions == 0)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func theUtteranceEndsWhileTheEarlyCallIsStillBeingPrepared() async {
+        let rig = Rig(turns: [VM.turn(["click 10,10"]), VM.turn(["done \"ok\""])], configure: { _, screen in screen.encodeMs = 400 })
+        rig.clock.freeze() // its picture is still being encoded when the request starts
+        await rig.loop.hearDraft("click the blue button", stable: true)
+        let run = Task { await rig.loop.run(task: "click the blue button") }
+        #expect(await eventually { await rig.loop.state == .thinking })
+        #expect(await rig.actor.sent.isEmpty, "still being prepared")
+        rig.clock.thaw()
+        #expect(await run.value == .done(summary: "ok", verified: nil))
+        #expect(await rig.actor.sent.count == 2, "the early call was sent once and taken: one call for the first turn")
+        #expect(await rig.hands.records.count == 1)
+        #expect(await rig.actor.retractions == 0)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aWaitingSessionsEarlyCallIsTakenAndItsHeldCommandsRun() async throws {
+        let (rig, run) = await waitingRig([VM.turn(["click 10,10"]), VM.turn(["done \"clicked\""])])
+        await rig.loop.userStartedSpeaking()
+        await rig.loop.hearDraft("click the blue button", stable: true)
+        #expect(await eventually { await rig.actor.sent.count == 2 })
+        #expect(await rig.hands.records.isEmpty, "held")
+        await rig.loop.userFinishedSpeaking(Utterance(text: "Click the blue button."))
+        #expect(await eventually { await rig.actor.sent.count == 3 })
+        await rig.loop.endConversation()
+        _ = await run.value
+        let sent = await rig.actor.sent
+        #expect(sent[1].userText == "click the blue button")
+        #expect(sent[1].notes.first == .nextRequest)
+        #expect(sent[2].receipts.map(\.modelText) == ["#1 ok"], "the held click ran")
+        #expect(await rig.hands.records.count == 1)
+        #expect(await rig.actor.retractions == 0)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func notesThatDoNotMatchAtTheFirstTurnTakeTheCallBack() async {
+        let desk = Desk()
+        // No element identities: only the words, receipts and notes are compared.
+        let rig = Rig(turns: [VM.turn(["done \"early\""]), VM.turn(["done \"fresh\""])], settings: .early, launcher: desk)
+        await rig.loop.hearDraft("open Slack and search for Clay", stable: true)
+        #expect(await eventually { await rig.actor.sent.count == 1 })
+        let early = await rig.actor.sent.first?.notes ?? []
+        #expect(early.contains(openedNote(AgentLoop.opened("Slack"))), "sent with the note")
+        desk.bringToFront(textEditPID) // Slack is no longer in front: the request does not take the early open
+        #expect(await rig.loop.run(task: "open Slack and search for Clay") == .done(summary: "fresh", verified: nil))
+        #expect(await rig.actor.retractions == 1)
+        let fresh = await rig.actor.sent.last?.notes ?? []
+        #expect(!fresh.contains(openedNote(AgentLoop.opened("Slack"))), "the app is not in front: not said")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func everyCallTakenBackCountsForTheRequest() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "sh-early-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var s = AgentSettings.testing
+        s.timingLogDirectory = folder
+        let rig = Rig(turns: [VM.turn(ttftMs: 3000, ["done \"a\""]), VM.turn(ttftMs: 3000, ["done \"b\""]), VM.turn(ttftMs: 3000, ["done \"c\""]),
+                              VM.turn(["done \"final\""])], settings: s)
+        for (i, words) in ["search for", "search for the", "search for the latest"].enumerated() {
+            await rig.loop.hearDraft(words, stable: true)
+            let n = i + 1
+            #expect(await eventually { await rig.actor.sent.count == n })
+        }
+        #expect(await rig.loop.run(task: "search for the latest report") == .done(summary: "final", verified: nil))
+        #expect(await rig.actor.retractions == 3)
+        rig.loop.flushTimingLog()
+        let line = try #require(try timingLines(folder).first)
+        #expect(line.earlyCallsCancelled == 3)
+        #expect(line.earlyRequest == nil)
+    }
+}
+
+/// A value a closure made before it exists can read later (tests only).
+private final class Box<T>: @unchecked Sendable {
+    var value: T?
 }

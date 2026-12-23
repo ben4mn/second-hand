@@ -79,3 +79,40 @@ private func app(_ path: String, _ name: String) -> AppOpener.Candidate {
         #expect(InstalledAppCache.maxAgeSeconds == 60)
     }
 }
+
+// MARK: - Installed names
+
+/// The names each fresh read gave the cache's listener.
+private final class Heard: Sendable {
+    private let lists = Mutex<[[String]]>([])
+    func add(_ names: [String]) { lists.withLock { $0.append(names) } }
+    var all: [[String]] { lists.withLock { $0 } }
+}
+
+@Suite struct InstalledAppNamesTests {
+    @Test func eachAppGivesItsNamesOnceIgnoringCase() {
+        let apps = [
+            AppOpener.Candidate(url: URL(fileURLWithPath: "/Applications/Safari.app"), names: ["Safari", "safari", "Safari"], bundleID: "com.apple.Safari",
+                                isRunning: false),
+            AppOpener.Candidate(url: URL(fileURLWithPath: "/Applications/Safari Technology Preview.app"),
+                                names: ["Safari Technology Preview", "STP"], bundleID: "com.apple.SafariTechnologyPreview", isRunning: false),
+            AppOpener.Candidate(url: URL(fileURLWithPath: "/Applications/Old/Safari.app"), names: ["Safari"], bundleID: "com.apple.Safari",
+                                isRunning: false),
+        ]
+        #expect(AppOpener.names(of: apps) == ["Safari", "Safari Technology Preview", "STP", "Safari"],
+                "one entry per app and name: two apps named Safari are two entries")
+    }
+
+    @Test func aFreshReadTellsTheListenerAndACopyDoesNot() {
+        let clock = Seconds()
+        let heard = Heard()
+        let cache = InstalledAppCache(now: { clock.now }, onRefresh: { heard.add(AppOpener.names(of: $0)) })
+        let read = { [app("/Applications/Notes.app", "Notes")] }
+        _ = cache.folders(read: read)
+        _ = cache.folders(read: read)
+        #expect(heard.all == [["Notes"]], "once per read of the folders")
+        clock.advance(61)
+        _ = cache.folders(read: read)
+        #expect(heard.all.count == 2, "and again when the copy is renewed")
+    }
+}

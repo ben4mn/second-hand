@@ -161,6 +161,24 @@ public struct AppOpener: Sendable {
         return Self.choose(q, from: candidates, ownPath: Bundle.main.bundleURL.standardizedFileURL.path, ownID: Bundle.main.bundleIdentifier)
     }
 
+    /// The names of the apps of the Applications folders (`names(of:)`), from `cache` when it has
+    /// a copy: for the rule that a pause after "open Safari" does not end the request while
+    /// "Safari Technology Preview" is installed. Running apps elsewhere are not in it.
+    public func installedAppNames() -> [String] {
+        Self.names(of: folderApps())
+    }
+
+    /// Each app's names (display name, display-name key, bundle name), once per app ignoring
+    /// case: two apps with one name are two entries, so a count says how many apps have it.
+    public static func names(of apps: [Candidate]) -> [String] {
+        var out: [String] = []
+        for app in apps {
+            var seen = Set<String>()
+            for n in app.names where !n.isEmpty && seen.insert(n.lowercased()).inserted { out.append(n) }
+        }
+        return out
+    }
+
     /// The apps of the Applications folders (`readFolders`), from `cache` when it has a copy.
     func folderApps() -> [Candidate] {
         cache?.folders(read: Self.readFolders) ?? Self.readFolders()
@@ -318,12 +336,17 @@ public final class InstalledAppCache: Sendable {
     public let maxAgeSeconds: Double
     private let now: @Sendable () -> Double
     private let state = Mutex(State())
+    /// Told the folders' apps each time they are read afresh (not when a copy is used).
+    private let onRefresh: (@Sendable ([AppOpener.Candidate]) -> Void)?
 
     /// `now`: seconds on a clock that only goes forward (by default the time since boot).
+    /// `onRefresh`: told the folders' apps after each fresh read, outside the lock.
     public init(maxAgeSeconds: Double = InstalledAppCache.maxAgeSeconds,
-                now: @escaping @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime }) {
+                now: @escaping @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime },
+                onRefresh: (@Sendable ([AppOpener.Candidate]) -> Void)? = nil) {
         self.maxAgeSeconds = maxAgeSeconds
         self.now = now
+        self.onRefresh = onRefresh
     }
 
     /// The folders' apps: the copy while it is younger than `maxAgeSeconds`, else `read()`'s
@@ -335,6 +358,7 @@ public final class InstalledAppCache: Sendable {
         state.withLock { s in
             s = State(readAt: t, folders: found)
         }
+        onRefresh?(found)
         return found
     }
 

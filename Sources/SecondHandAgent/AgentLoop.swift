@@ -1981,6 +1981,7 @@ public actor AgentLoop {
             return nil
         }
         marks.elementsTruncated = snapshot.truncated
+        (marks.elementsSeen, marks.elementsDropped) = (snapshot.seen, snapshot.dropped)
         let mapper = mapper(for: sent)
         guard let text = ElementListText.render(snapshot, mapper: mapper) else {
             dropList(frame)
@@ -4552,6 +4553,8 @@ private struct TurnMarks {
     var elementsMs: Double?
     var elementsCount: Int?
     var elementsTruncated: Bool?
+    var elementsSeen: Int?
+    var elementsDropped: Int?
     /// Clicks that ran: on listed elements (of them, by label), and by coordinates.
     var elementClicks = 0
     var labelClicks = 0
@@ -4559,6 +4562,7 @@ private struct TurnMarks {
 
     var elementNumbers: TurnElementNumbers {
         TurnElementNumbers(elementsMs: elementsMs, elementsCount: elementsCount, elementsTruncated: elementsTruncated,
-                           elementClicks: elementClicks, labelClicks: labelClicks, pointClicks: pointClicks)
+                           elementClicks: elementClicks, labelClicks: labelClicks, pointClicks: pointClicks, elementsSeen: elementsSeen,
+                           elementsDropped: elementsDropped)
     }
 }

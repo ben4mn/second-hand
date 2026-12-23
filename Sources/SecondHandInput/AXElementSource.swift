@@ -8,10 +8,13 @@ import Synchronization
 /// plus an open menu, sheet, dialog or popover of that app (docs/hands.md, "The element list").
 ///
 /// - Off the main thread, on its own queue.
-/// - A breadth-first walk with batched reads (`AXUIElementCopyMultipleAttributeValues`) and a
-///   messaging timeout of at most 0.15 s on every element, so a slow app cannot hang it. It
-///   stops at the time budget or the element cap and says the list is `truncated`; it never
-///   makes a call after the budget is spent, so it blocks at most the budget plus one call.
+/// - A breadth-first walk (`ElementWalker`; the inside of long lists last) with batched reads
+///   (`AXUIElementCopyMultipleAttributeValues`) and a messaging timeout of at most 0.15 s on
+///   every element, so a slow app cannot hang it. It stops at the time budget or at twice the
+///   element cap, cuts to the cap by rank (the focused element, places to type, controls, then
+///   rows and long lists' content) and says the list is `truncated` when anything was left out;
+///   it never makes a call after the budget is spent, so it blocks at most the budget plus one
+///   call.
 /// - It reads, and never reads a password field's value. One write, behind
 ///   `askAppsForAccessibility`: when a window shows a web area with fewer than 3 listed elements
 ///   inside it, it sets `AXManualAccessibility` on that app (once per app, after the snapshot is
@@ -83,8 +86,9 @@ public final class AXElementSource: ElementSource {
         guard let plan = Self.roots(app: app, tree: tree, screens: screens, deadline: deadline) else { return (nil, nil) }
         let roots = plan.roots
 
-        let walker = ElementWalker(tree: tree, screens: screens, now: { MonotonicInstant.now().nanoseconds }, deadline: deadline,
+        var walker = ElementWalker(tree: tree, screens: screens, now: { MonotonicInstant.now().nanoseconds }, deadline: deadline,
                                    maxElements: max(0, maxElements), maxRows: maxRows)
+        walker.focused = plan.focused
         let walk = walker.run(roots)
         let (found, truncated) = (walk.found, walk.truncated)
         let ask = webTree.shouldAsk(pid: pid, sawWebArea: walk.sawWebArea, webElements: walk.webElements) ? pid : nil
@@ -109,16 +113,19 @@ public final class AXElementSource: ElementSource {
         let name = front.localizedName ?? front.bundleIdentifier ?? "the app"
         let elapsed = MonotonicInstant.now().seconds(since: start) * 1000
         return (ElementSnapshot(serial: serial, pid: pid, appName: name, windowTitle: plan.windowTitle, elements: elements, truncated: truncated,
-                                elapsedMs: elapsed), ask)
+                                elapsedMs: elapsed, dropped: walk.dropped), ask)
     }
 
     /// What to walk: an open menu of the app alone (a click elsewhere only closes it); else
-    /// the app's dialogs and popovers, then its focused window (or main window). Nil: no window.
+    /// the app's dialogs and popovers, then its focused window (or main window). Also the
+    /// element with keyboard focus, read in the same call. Nil: no window.
     private static func roots(app: AXUIElement, tree: AXTree, screens: [CGRect], deadline: UInt64)
-        -> (roots: [ElementWalker<AXTree>.Root], windowTitle: String?)? {
-        let attrs = [kAXFocusedWindowAttribute, kAXMainWindowAttribute, kAXChildrenAttribute, kAXMenuBarAttribute] as [String]
+        -> (roots: [ElementWalker<AXTree>.Root], windowTitle: String?, focused: AXUIElement?)? {
+        let attrs = [kAXFocusedWindowAttribute, kAXMainWindowAttribute, kAXChildrenAttribute, kAXMenuBarAttribute,
+                     kAXFocusedUIElementAttribute] as [String]
         let v = AXTree.batch(app, attrs)
         guard let window = AXTree.element(v[0]) ?? AXTree.element(v[1]) else { return nil }
+        let focused = AXTree.element(v[4])
         let windowFacts = tree.facts(window)
         let all = screens.reduce(CGRect.null) { $0.union($1) }
         func clip(_ f: ElementNodeFacts?) -> CGRect {
@@ -148,8 +155,8 @@ public final class AXElementSource: ElementSource {
             }
         }
         let title = ElementRules.clean(windowFacts?.title).map { ElementRules.capped($0, 80) }
-        if !menus.isEmpty { return (menus, title) }
-        return (floating + [.init(node: window, clip: clip(windowFacts))], title)
+        if !menus.isEmpty { return (menus, title, focused) }
+        return (floating + [.init(node: window, clip: clip(windowFacts))], title, focused)
     }
 
     // MARK: Finding again
@@ -232,6 +239,8 @@ struct AXTree: ElementTree {
         guard AXUIElementCopyAttributeValue(e, kAXValueAttribute as CFString, &v) == .success, let v else { return nil }
         return Self.string(v)
     }
+
+    func same(_ a: AXUIElement, _ b: AXUIElement) -> Bool { CFEqual(a, b) }
 
     func children(_ e: AXUIElement, role: String?) -> [AXUIElement] {
         AXUIElementSetMessagingTimeout(e, timeout)

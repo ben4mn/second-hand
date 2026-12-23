@@ -46,8 +46,8 @@ private final class FakeTree: ElementTree {
 
     /// `node` with `facts` and `children`.
     func add(_ node: Int, _ role: String, title: String? = nil, frame: CGRect? = nil, subrole: String? = nil, description: String? = nil,
-             placeholder: String? = nil, enabled: Bool? = true, children: [Int] = []) {
-        facts[node] = ElementNodeFacts(role: role, subrole: subrole, title: title, description: description, placeholder: placeholder,
+             help: String? = nil, placeholder: String? = nil, enabled: Bool? = true, children: [Int] = []) {
+        facts[node] = ElementNodeFacts(role: role, subrole: subrole, title: title, description: description, help: help, placeholder: placeholder,
                                        enabled: enabled, frame: frame)
         kids[node] = children
     }
@@ -65,6 +65,15 @@ private func walk(_ tree: FakeTree, roots: [Int] = [1], budgetNs: UInt64 = 1_000
     return walker.walk(roots.map { .init(node: $0, clip: tree.facts[$0]?.frame ?? screen) })
 }
 
+/// The whole walk (what was found, cut and counted), with the element that has keyboard focus.
+private func fullWalk(_ tree: FakeTree, roots: [Int] = [1], focused: Int? = nil, budgetNs: UInt64 = 1_000_000_000, maxElements: Int = 150,
+                      maxRows: Int = 30) -> ElementWalker<FakeTree>.Walk {
+    var walker = ElementWalker(tree: tree, screens: [screen], now: { tree.now }, deadline: tree.now + budgetNs, maxElements: maxElements,
+                               maxRows: maxRows)
+    walker.focused = focused
+    return walker.run(roots.map { .init(node: $0, clip: tree.facts[$0]?.frame ?? screen) })
+}
+
 // MARK: - Rules
 
 @Suite struct ElementRuleTests {
@@ -75,7 +84,9 @@ private func walk(_ tree: FakeTree, roots: [Int] = [1], budgetNs: UInt64 = 1_000
         #expect(role("AXButton") == .button && role("AXDisclosureTriangle") == .button)
         #expect(role("AXLink") == .link)
         #expect(["AXTextField", "AXTextArea", "AXComboBox", "AXSecureTextField"].allSatisfy { role($0) == .field })
-        #expect(role("AXTextField", "AXSearchField") == .field && role("AXTextField", "AXSecureTextField") == .field)
+        // A search field has its own role word, so the model can tell it from other fields.
+        #expect(role("AXTextField", "AXSearchField") == .search && role("AXSearchField") == .search && role("AXComboBox", "AXSearchField") == .search)
+        #expect(role("AXTextField", "AXSecureTextField") == .field)
         #expect(role("AXCheckBox") == .checkbox && role("AXCheckBox", "AXSwitch") == .checkbox)
         #expect(role("AXRadioButton") == .radio)
         #expect(role("AXRadioButton", parent: "AXTabGroup") == .tab && role("AXRadioButton", "AXTabButton") == .tab)
@@ -100,6 +111,21 @@ private func walk(_ tree: FakeTree, roots: [Int] = [1], budgetNs: UInt64 = 1_000
         #expect(label(.button, ElementNodeFacts(help: "Shows the sidebar")).0 == "Shows the sidebar")
         #expect(label(.button, ElementNodeFacts()).0 == nil, "nothing to name it: not listed")
         #expect(label(.button, ElementNodeFacts(title: "Save")).valueRead == false, "the value is read only when needed")
+    }
+
+    /// An element with no title is named by its description, then its placeholder, then its
+    /// help text, so it can be clicked by label; a place to type the same way.
+    @Test func labelsFallBackFromTheTitleToTheDescriptionThePlaceholderAndTheHelp() {
+        for role in [ElementRole.button, .field, .search] {
+            #expect(label(role, ElementNodeFacts(title: "Save", description: "Saves", help: "Saves it", placeholder: "Name")).0 == "Save")
+            #expect(label(role, ElementNodeFacts(description: "Saves", help: "Saves it", placeholder: "Name")).0 == "Saves")
+            #expect(label(role, ElementNodeFacts(help: "Saves it", placeholder: "Name")).0 == "Name", "\(role): the placeholder before the help")
+            #expect(label(role, ElementNodeFacts(help: "Saves it")).0 == "Saves it")
+        }
+        let search = label(.search, ElementNodeFacts(role: "AXTextField", subrole: "AXSearchField", placeholder: "Search Acme"), value: "x")
+        #expect(search.0 == "Search Acme" && !search.valueRead, "a named field's value is not read")
+        #expect(label(.search, ElementNodeFacts(role: "AXTextField", subrole: "AXSearchField"), value: "").0 == "(empty)")
+        #expect(label(.search, ElementNodeFacts(role: "AXTextField", subrole: "AXSearchField"), value: "weekly report").0 == "weekly report")
     }
 
     @Test func labelsAreOneShortLine() {
@@ -284,6 +310,165 @@ private func walk(_ tree: FakeTree, roots: [Int] = [1], budgetNs: UInt64 = 1_000
         t.add(3, "AXButton", title: "Still here", frame: box(200, 200))
         t.add(4, "AXButton", title: "Under a gone node", frame: box(300, 200))
         #expect(walk(t).found.map(\.label) == ["Still here"])
+    }
+}
+
+// MARK: - What survives a cut
+
+/// A chat app in a web view: a top bar (a search field with no title, two buttons), a side list
+/// of 300 rows, a conversation of 400 text nodes, and a composer (a text area, a Send button and
+/// an icon button with no name). The top bar and the composer sit deeper than the rows and the
+/// text. Row 33 has keyboard focus. Each call to the app takes 0.15 ms, so 80 ms holds about
+/// 530 calls: fewer than the rows and the text take.
+private func chatApp() -> FakeTree {
+    let t = FakeTree()
+    t.tick = 150_000
+    let window = CGRect(x: 0, y: 0, width: 1200, height: 800)
+    t.add(1, "AXWindow", title: "Acme", frame: window, children: [2])
+    t.add(2, "AXGroup", frame: window, children: [3])
+    t.add(3, "AXWebArea", frame: window, children: [4])
+    t.add(4, "AXGroup", frame: window, children: [10, 20, 30])
+    // The top bar: the search field is three levels down.
+    t.add(10, "AXGroup", frame: box(0, 0, 1200, 50), children: [11])
+    t.add(11, "AXGroup", frame: box(0, 0, 1200, 50), children: [12])
+    t.add(12, "AXGroup", frame: box(0, 0, 1200, 50), children: [13, 14, 15])
+    t.add(13, "AXTextField", frame: box(400, 10, 400, 30), subrole: "AXSearchField", placeholder: "Search Acme")
+    t.add(14, "AXButton", frame: box(10, 10, 30, 30), description: "Back")
+    t.add(15, "AXButton", title: "Help", frame: box(1150, 10, 30, 30))
+    // The side list: 300 rows of 20 points; rows 0 to 36 are on screen.
+    t.add(20, "AXList", frame: box(0, 50, 250, 6000), children: Array(1000..<1300))
+    for n in 0..<300 { t.add(1000 + n, "AXRow", title: "Channel \(n)", frame: box(0, 50 + CGFloat(n) * 20, 250, 20)) }
+    // The conversation (400 text nodes) and the composer.
+    t.add(30, "AXGroup", frame: box(250, 50, 950, 750), children: [31, 40])
+    t.add(31, "AXGroup", frame: box(250, 50, 950, 650), children: Array(2000..<2400))
+    for n in 0..<400 { t.add(2000 + n, "AXStaticText", title: "Message \(n)", frame: box(260, 60 + CGFloat(n) * 20, 600, 18)) }
+    t.add(40, "AXGroup", frame: box(250, 700, 950, 100), children: [41])
+    t.add(41, "AXGroup", frame: box(250, 700, 950, 100), children: [42, 43, 44])
+    t.add(42, "AXTextArea", frame: box(260, 710, 700, 40), description: "Message #general")
+    t.add(43, "AXButton", frame: box(980, 715, 60, 30), description: "Send")
+    t.add(44, "AXButton", frame: box(1050, 715, 30, 30)) // an icon with no name: not listed
+    return t
+}
+
+@Suite struct ElementCutTests {
+    @Test func aChatAppInAWebViewKeepsItsPlacesToTypeAndItsControls() throws {
+        let t = chatApp()
+        let w = fullWalk(t, focused: 1033, budgetNs: 80_000_000)
+        let labels = w.found.map(\.label)
+        for name in ["Search Acme", "Message #general", "Back", "Help", "Send", "Channel 33"] {
+            #expect(labels.contains(name), "\(name) is listed")
+        }
+        let search = try #require(w.found.first { $0.label == "Search Acme" })
+        #expect(search.role == .search)
+        #expect(w.truncated, "the time ran out in the conversation, and rows were left out")
+        #expect(t.calls.allSatisfy { $0.at < 80_000_000 }, "no call at or after the deadline")
+        // Only rows are cut: 30 rows (the row cap) plus the focused one, and the rest of the 37
+        // rows on screen are counted as dropped. The text is never listed.
+        let rows: Int = w.found.filter { $0.role == .row }.count
+        let others: Int = w.found.count - rows
+        let seen: Int = w.found.count + 6
+        #expect(rows == 31)
+        #expect(others == 5)
+        #expect(w.dropped == 6)
+        #expect(w.seen == seen)
+    }
+
+    /// With a small cap the cut keeps the places to type and the focused element first, then
+    /// the controls, then rows in document order.
+    @Test func theCutKeepsPlacesToTypeThenControlsThenRows() {
+        let w = fullWalk(chatApp(), focused: 1033, budgetNs: 80_000_000, maxElements: 20)
+        let firstRows = (0..<14).map { "Channel \($0)" }
+        let expected = Set(["Search Acme", "Message #general", "Channel 33", "Back", "Help", "Send"] + firstRows)
+        let kept = Set(w.found.map(\.label))
+        #expect(kept == expected)
+        #expect(w.found.count == 20 && w.truncated)
+        // Rows 14 to 29 lost to the cap, and 6 more rows on screen to the row cap.
+        #expect(w.dropped == 22)
+    }
+
+    /// A small window is listed as before: nothing dropped, the walk's order, not truncated.
+    @Test func aSmallWindowIsListedAsBefore() {
+        let t = FakeTree()
+        t.add(1, "AXWindow", title: "Prefs", frame: windowFrame, children: [2, 3, 4])
+        t.add(2, "AXToolbar", frame: box(100, 50, 800, 40), children: [5, 6])
+        t.add(3, "AXGroup", frame: box(100, 100, 800, 200), children: [7, 8, 9])
+        t.add(4, "AXTable", frame: box(100, 300, 800, 300), children: [10, 11, 12])
+        t.add(5, "AXButton", title: "General", frame: box(110, 55))
+        t.add(6, "AXTextField", frame: box(700, 55, 150, 24), subrole: "AXSearchField", placeholder: "Search")
+        t.add(7, "AXCheckBox", title: "Show icons", frame: box(120, 120, 120, 20))
+        t.add(8, "AXTextField", title: "Name", frame: box(120, 160, 200, 24))
+        t.add(9, "AXGroup", frame: box(100, 200, 800, 100), children: [13])
+        t.add(10, "AXRow", title: "One", frame: box(100, 300, 800, 20))
+        t.add(11, "AXRow", title: "Two", frame: box(100, 320, 800, 20))
+        t.add(12, "AXRow", title: "Three", frame: box(100, 340, 800, 20))
+        t.add(13, "AXPopUpButton", title: "Theme", frame: box(120, 220, 120, 20))
+        let w = fullWalk(t, focused: 8)
+        #expect(w.found.map(\.label) == ["General", "Search", "Show icons", "Name", "One", "Two", "Three", "Theme"], "breadth first, as before")
+        #expect(w.found.map(\.role) == [.button, .search, .checkbox, .field, .row, .row, .row, .popup])
+        #expect(!w.truncated && w.dropped == 0 && w.seen == 8)
+    }
+
+    /// A toolbar control a few levels down still comes before the hundreds of nodes of a
+    /// long list that sits before it in document order.
+    @Test func theWalkReachesAShallowControlAfterADeepLongSubtree() {
+        let t = FakeTree()
+        t.tick = 100_000 // 0.1 ms per call: 800 calls in 80 ms
+        t.add(1, "AXWindow", frame: windowFrame, children: [2, 3])
+        // A list of 600 entries, each a chain of groups 70 levels deep.
+        t.add(2, "AXGroup", frame: box(100, 100, 800, 500), children: [4])
+        t.add(4, "AXGroup", frame: box(100, 100, 800, 500), children: Array(10_000..<10_600))
+        for n in 0..<600 {
+            let top = 10_000 + n
+            t.add(top, "AXGroup", frame: box(100, 100, 800, 20), children: [100_000 + n * 100])
+            for d in 0..<70 {
+                let id = 100_000 + n * 100 + d
+                t.add(id, "AXGroup", frame: box(100, 100, 800, 20), children: d < 69 ? [id + 1] : [])
+            }
+        }
+        // After it, the toolbar: the Settings button three levels down.
+        t.add(3, "AXGroup", frame: box(100, 50, 800, 40), children: [5])
+        t.add(5, "AXGroup", frame: box(100, 50, 800, 40), children: [6])
+        t.add(6, "AXButton", title: "Settings", frame: box(800, 55))
+        let w = fullWalk(t, budgetNs: 80_000_000)
+        #expect(w.found.map(\.label) == ["Settings"])
+        #expect(w.truncated)
+    }
+
+    /// The element with keyboard focus is listed even where the walk does not get to it in time.
+    @Test func theFocusedElementIsListedWhenTheWalkDoesNotReachIt() {
+        let t = FakeTree()
+        t.tick = 1_000_000 // 1 ms per call
+        t.add(1, "AXWindow", frame: windowFrame, children: [2, 3])
+        t.add(2, "AXGroup", frame: windowFrame, children: Array(100..<200))
+        for n in 100..<200 { t.add(n, "AXGroup", frame: windowFrame, children: [n + 1000]) }
+        t.add(1150, "AXTextField", frame: box(300, 300, 200, 24), placeholder: "Reply")
+        t.add(3, "AXButton", title: "Close", frame: box(110, 55))
+        let w = fullWalk(t, focused: 1150, budgetNs: 20_000_000)
+        #expect(w.found.map(\.label).contains("Reply"))
+        #expect(w.found.map(\.label).contains("Close"))
+        #expect(w.truncated)
+        // Read once, before the walk: it is not listed twice when the walk meets it too.
+        let met = fullWalk(t, focused: 1150)
+        let replies: Int = met.found.filter { $0.label == "Reply" }.count
+        #expect(replies == 1)
+        // Outside the window and the walk complete: not listed.
+        let other = FakeTree()
+        other.add(1, "AXWindow", frame: windowFrame, children: [2])
+        other.add(2, "AXButton", title: "OK", frame: box(150, 150))
+        other.add(9, "AXTextField", title: "Elsewhere", frame: box(300, 300, 200, 24))
+        #expect(fullWalk(other, focused: 9).found.map(\.label) == ["OK"])
+    }
+
+    /// The row cap still holds, and a container too deep to open makes the list truncated.
+    @Test func tooDeepToOpenIsTruncated() {
+        let t = FakeTree()
+        t.add(1, "AXWindow", frame: windowFrame, children: [2, 3])
+        t.add(3, "AXButton", title: "OK", frame: box(150, 150))
+        for d in 0..<70 { t.add(2 + d * 10, "AXGroup", frame: windowFrame, children: d < 69 ? [2 + (d + 1) * 10] : []) }
+        var walker = ElementWalker(tree: t, screens: [screen], now: { t.now }, deadline: 1_000_000_000, maxElements: 150, maxRows: 30)
+        walker.maxDepth = 10
+        let w = walker.run([.init(node: 1, clip: windowFrame)])
+        #expect(w.found.map(\.label) == ["OK"] && w.truncated)
     }
 }
 

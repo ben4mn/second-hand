@@ -146,8 +146,9 @@ public struct CLIRunner: Sendable {
     public static func readOnlyElementSource() -> any ElementSource { AXElementSource(askAppsForAccessibility: false) }
 
     /// Takes one snapshot of the front window and prints the app, the count, the time the read
-    /// took and whether it was cut short; with `--list`, the list too (centers in screen
-    /// points). Reads only; sends nothing anywhere. Exit 0 with a snapshot, 1 without one.
+    /// took, whether it was cut short, and how many elements the walk saw and the cut dropped;
+    /// with `--list`, the list too (centers in screen points). Reads only; sends nothing
+    /// anywhere. Exit 0 with a snapshot, 1 without one.
     public func elements(_ args: ElementsArguments, source: any ElementSource) async -> Int32 {
         guard let snap = await source.snapshot(budgetMs: args.budgetMs, maxElements: args.maxElements) else {
             log("secondhand: no element list: no usable front window, or Accessibility is not allowed (see secondhand permissions)")
@@ -157,6 +158,8 @@ public struct CLIRunner: Sendable {
         print("elements: \(snap.elements.count)")
         print(String(format: "time: %.1f ms", snap.elapsedMs))
         print("truncated: \(snap.truncated ? "yes" : "no")")
+        print("seen: \(snap.seen)")
+        print("dropped: \(snap.dropped)")
         if args.list {
             let text = ElementListText.render(snap) { ActionPoint(Int($0.x.rounded()), Int($0.y.rounded())) }
             print("")

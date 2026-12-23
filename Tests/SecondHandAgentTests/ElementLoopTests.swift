@@ -523,6 +523,31 @@ struct ElementListTurnTests {
         }, "only the turn's own record")
     }
 
+    /// The log says how many elements the walk saw and how many the cut left out.
+    @Test(.timeLimit(.minutes(1)))
+    func theTimingLogCountsWhatTheWalkSawAndDropped() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "sh-elements-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var s = AgentSettings.testing
+        s.timingLogDirectory = folder
+        var cut = keys
+        cut.truncated = true
+        cut.dropped = 40
+        let rig = Rig(turns: [VM.turn(["click 300,300"]), VM.turn(["done \"ok\""])], settings: s, elements: FakeElementSource(snapshot: cut))
+        #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
+        rig.loop.flushTimingLog()
+        let names = try FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))
+        let text = try String(contentsOf: folder.appending(path: try #require(names.first)), encoding: .utf8)
+        let found = try text.split(separator: "\n").map { try JSONDecoder().decode(TurnTiming.self, from: Data($0.utf8)) }
+        #expect(found.map(\.elementsSeen) == [43, 43] && found.map(\.elementsDropped) == [40, 40])
+        #expect(found.map(\.elementsCount) == [3, 3])
+        // No list asked for: absent.
+        let off = TurnTiming(run: 1, at: 2, turn: 1, retries: 0, settleMs: nil, sendToFirstTokenMs: nil, firstTokenToFirstCommandMs: nil,
+                             turnTotalMs: 3, commands: 0, end: .continued, pictureLongSide: nil)
+        let line = String(decoding: try JSONEncoder().encode(off), as: UTF8.self)
+        #expect(!line.contains("elementsSeen") && !line.contains("elementsDropped"))
+    }
+
     /// `labelClicks` counts clicks picked by label (also an id with its label); a click by a
     /// shown id is an element click but not a label click.
     @Test(.timeLimit(.minutes(1)))

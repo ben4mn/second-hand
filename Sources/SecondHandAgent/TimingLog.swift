@@ -78,6 +78,10 @@ public struct TurnTiming: Hashable, Sendable, Codable {
     public var elementsCount: Int?
     /// The read stopped at its budget or its cap. Absent when no snapshot came.
     public var elementsTruncated: Bool?
+    /// Elements the read found that the list could show, before the cut, and of them those the
+    /// cut left out. Absent when no snapshot came, and in lines written before they existed.
+    public var elementsSeen: Int?
+    public var elementsDropped: Int?
     /// Clicks on listed elements that found their element and ran, and clicks by coordinates
     /// (or where the pointer is) that ran. Absent in lines written before they existed.
     public var elementClicks: Int?
@@ -111,6 +115,8 @@ public struct TurnTiming: Hashable, Sendable, Codable {
         elementsMs = elements?.elementsMs
         elementsCount = elements?.elementsCount
         elementsTruncated = elements?.elementsTruncated
+        elementsSeen = elements?.elementsSeen
+        elementsDropped = elements?.elementsDropped
         elementClicks = elements?.elementClicks
         pointClicks = elements?.pointClicks
         labelClicks = elements?.labelClicks

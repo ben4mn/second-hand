@@ -835,6 +835,69 @@ match nothing has run and nothing is logged.
   (quick request, no model call)` and the commands and receipts as usual. The step has its own
   timing line, with `local` 1 and `requestsSent` 0 (below).
 
+## Starting while the user talks
+
+A model call costs 0.7 to 1.3 s before its first token, and a spoken request used to start only
+once the tracker judged the sentence finished. With "Start while I'm still talking" on (the
+app's `VoiceSettings.planWhileTalking`, `VoiceOptions.planAhead`; on by default) the words of the
+request still being spoken reach the session that will run it (`VoiceAction.earlyWords`,
+`Session.hear(draft:stable:)`, `AgentLoop.hearDraft(_:stable:)`): every `VoiceEvent.draft`, and
+each stable draft. That is before the first request of a warm session (for the first request
+only with "Run when I stop talking" on: a request that waits for Run opens nothing), and while
+a session that stays open waits for the next request; never in another state, and never for a
+live audio session, which hears the speech itself. The speech still going on is never a
+barge-in: the first request's session is not running yet, and a waiting session holds its idle
+limit as before. Two things may start:
+
+- **The app the request begins with opens.** When the words so far begin with a clause that is
+  a complete quick `open-app` request ("open Slack", "switch to Safari", Quick requests above)
+  and either a joiner ("and", "then", "and then") with at least one more word follows it, or the
+  draft is stable (`EarlyStart.openClause`), the loop opens that app at once, one time per
+  utterance, when the name is exactly one app (`QuickRequests.resolvePlan`). It runs as a
+  model's `open-app` does (`process`, `runOpenApp`): the same lookup, safety review,
+  protected-app and own-app blocks, audit line and user-input-wins watch, in a step of its own
+  that shows no receipt, never asks for an OK (one that would need it does not run early) and
+  leaves no note; Hands stops watching when it ends (`earlyStepReason`). Only `open-app`, only
+  with `quickRequests`: a key, a scroll, a click or typing never runs on a partial sentence.
+  When the request starts it waits for that step to end. If the request still begins with that
+  clause, a quick chain runs only its other parts ("open Slack and press command k" presses the
+  key, its focus read as after an `open-app` in the chain, rule 3; "open Slack" alone finishes
+  with the step's summary), and a request for the model has the note "While the user was still
+  speaking, Second Hand ran the start of this request itself, without asking you: Opened Slack.
+  Do not open that app again. Look at the picture and do the rest of the request."
+  (`EarlyStart.openedNote`). If the recognizer changed its mind and the request no longer
+  begins with it, nothing is undone and nothing is said: the model sees the screen.
+- **The first model turn goes out on a pause.** A stable draft that is not a quick request
+  sends the request's first actor turn with the draft as its text: picture, element list,
+  focus line and the notes that turn would carry (`.nextRequest`, the early `open-app`'s note,
+  the quick requests the actor never saw), after the early `open-app` if one runs, and while a
+  session waits, a picture taken then (`waitForPicture`). Its reply is read as it streams
+  (`sendTurn`, `SentTurn`) but nothing of it is taken: no command runs, no `say`, question,
+  confirmation or `done` shows, no receipt, audit line, thought or `turnStarted`, no state
+  change. When the request starts (`takeEarlyStart`) and its words equal the draft's
+  (`EarlyStart.normalized`: case, spaces and punctuation, except a mark between two letters or
+  digits), that turn is the request's first: its held commands run at once and it goes on as a
+  normal turn, numbered 1 when the request starts, its settle wait the request's. It is still
+  checked when the turn begins: the same text, receipts and notes as the turn would send, and
+  the same app and window in front (`TargetIdentifying`); otherwise it is taken back and the
+  turn is sent as usual. Other words, newer words (a draft whose words differ), a quick request
+  after all, a stop (`stop()`, `Session.discard()` when the bar closes mid-sentence), the end of
+  the conversation (the end words, nothing said, `maxSpeechWaitMs`, the idle limit, a stop while
+  waiting) take it back (`TurnRetracting.retractTurn`): it leaves nothing in the actor
+  session's history and nothing in the record of requests, and every later request waits until
+  it is taken back (`settleDroppedCalls`). Only when the actor session can take a turn back
+  (`TurnRetracting.canRetract`), and only without a planner: a setup with a planner keeps the
+  planner path ("Voice" below), because its plan belongs in the first turn, and a first turn
+  sent before the plan would either go without it or be paid for twice; with `planFirst` (and
+  planning on) the first turn waits for a plan anyway. The request's limits and timing count
+  from its start, not from the early send; approval by the request's words reads the final
+  utterance, never the draft (`requestWords`). The cost: a pause in the middle of a sentence
+  can spend one extra model call, taken back when the words go on.
+
+`TurnRetracting` (docs/model-setups.md) is the session's half: every HTTP session takes back
+the turn of its newest `send`, open or finished, and restores its history exactly as it was
+before that send; tokens already reported stay counted.
+
 ## Held input
 
 The loop tracks what the agent holds (`hold` that ran, not yet released).
@@ -928,7 +991,9 @@ or more requests. Off, every behaviour, every prompt byte and every timing line 
   it is finished when the run starts. It never waits for it: a call still in flight is
   interrupted and dropped. Only with `planFirst` does the run wait for it, and plan
   afresh for a task that does not match. The question is the same one `run` would ask.
-  Nothing is sent to the screen before the run starts.
+  No input is sent before the run starts. In a setup with a planner this is how a pause
+  starts work early; without one, the first actor turn goes out instead ("Starting while the
+  user talks").
 
 Commands run strictly in `seq` order, one at a time. Parsing never waits for
 execution: the parser buffers, the executor drains. Receipts accumulate and go
@@ -1038,6 +1103,9 @@ empty reply, a retryable error) has a line for each try.
 | `local` | 1 on the line of a quick request's local step: the loop ran the request itself, `requestsSent` is 0, and there is no picture sent and no element list; absent on a model's turn |
 | `lastSpeechToRequestMs` | on the first line of a spoken request: from the arrival of its last recognised words to the start of the request (a next request: when the loop takes it; the first: when the session was asked to run it, through `VoiceHooks.commitSpoken` and `Session.run(task:spoken:)`, before its components are built); absent for a typed request |
 | `speechEndPauseMs` | with it: the pause that ended the utterance, as the tracker had it then (`UtteranceTracker.Settings.endSilenceMs`) |
+| `earlyRequest`, `earlyRequestMs` | on the first line of a request: 1, and how many ms before the request started (the end of the utterance) its first model turn went out, when that turn was sent while the user was still speaking and used ("Starting while the user talks"); absent otherwise |
+| `earlyCallsCancelled` | on the first line of a request: the model calls started early for it and taken back (newer words, other final words, another app in front); absent when none was |
+| `appOpenedEarly` | 1 on the first line of a request whose first app was opened while the user was still speaking, and that still begins with it; absent otherwise |
 
 Numbers, booleans and those words only: never the task, a command, a receipt, an element's
 label, an app's name or any text from a model.

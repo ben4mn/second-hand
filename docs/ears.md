@@ -5,7 +5,7 @@ Voice input: the microphone, on-device speech to text, and utterance tracking.
 (`Sources/SecondHandProtocol/Voice.swift`, next to `AudioChunk`, because a source also
 hands raw microphone audio to live model sessions). The runtime routes what the user
 says (`Sources/SecondHandRuntime/Voice.swift`) and the agent loop handles barge-in and
-speculative planning (docs/agent-loop.md).
+starting while the user talks (docs/agent-loop.md).
 
 On-device speech needs macOS 26. On macOS 15 the source reports "Needs macOS 26", the
 app disables its voice controls with that reason, and the microphone never turns on.
@@ -113,7 +113,8 @@ implements):
 | Voice event | No task | Agent thinking or acting | Waiting for speech | Question | Confirmation | Paused |
 |---|---|---|---|---|---|---|
 | `speechStarted` | - | barge in | - | - | - | - |
-| `stableDraft` | plan ahead | - | - | - | - | - |
+| `draft` | the words so far to the session (`earlyWords`; "Start while I'm still talking" and "Run when I stop talking") | caption | caption | caption | caption | caption |
+| `stableDraft` | to the session too (`earlyWords`, stable); only plan ahead without "Run when I stop talking" | - | - | - | - | - |
 | `utteranceEnded`, text | start the task (if "Run when I stop talking") | to the agent | to the agent | answer it | - (never by voice) | - |
 | `utteranceEnded`, noise | - | to the agent (it resumes) | to the agent | - | - | - |
 | `utteranceEnded`, stop | forget the draft | stop | stop | stop | stop | stop |
@@ -129,7 +130,7 @@ A session that stays open after `done` (`AgentSettings.staysOpenAfterDone`, docs
 | Voice event | Waiting for the next request | Paused after the user took over (mouse or keyboard) |
 |---|---|---|
 | `speechStarted` | to the agent: the idle limit holds (`listenForRequest`; not a barge-in) | - |
-| `stableDraft` | - | - |
+| `draft`, `stableDraft` | to the agent (`earlyWords`; "Start while I'm still talking", not for a live audio session) | - |
 | `utteranceEnded`, text | to the agent: the next request | resume, with the words as the user's new instruction (`resumeWith`) |
 | `utteranceEnded`, noise | to the agent: the idle limit starts again | - |
 | `utteranceEnded`, stop or "that's all", "that is all", "all done" | end the conversation, as done (`endConversation`) | stop |
@@ -168,24 +169,43 @@ starts before the first turn goes out keeps the task text, and speech during the
 of `done` continues the task. The transcript becomes part of the task the watcher, planner
 and safety model read (`The user added: ...`).
 
-## Speculative planning
+## Starting while the user talks
 
-A stable draft while nothing runs plans ahead, if "Plan while I talk" is on (the
-default; Settings > General > Voice). The app builds a session early
-(`Session.warmUp()`: readiness gate, components, model sessions, capture, the agent
-loop, no task) for setups with a planner, and `AgentLoop.prepare(draft:)` starts the
-planner call with the same question a run would ask. A newer draft interrupts the older
-call. When the utterance ends, `run(task:)` reuses the plan (or waits for it) if the
-task matches the draft after lowercasing, collapsing whitespace and dropping trailing
-punctuation; otherwise it plans afresh. No input is sent before the run starts. An
-unused warm session is torn down (`discard()`) when the draft is cancelled or the
-command bar closes, or when the settings change.
-Voice starts a task only while the command bar is open, so closing it mid-sentence runs
-nothing.
+With "Start while I'm still talking" on (the default; Settings > General > Voice; the saved
+key is still `planWhileTalking`, so an earlier choice carries over), the words of a request
+still being spoken go to the session that will run it: every `.draft` and each `.stableDraft`
+(`VoiceAction.earlyWords`, `VoiceTarget.hear(draft:stable:)`). While nothing runs that is a
+session built early (`Session.warmUp()`: readiness gate, components, model sessions, capture,
+the agent loop, no task) for any setup that may run now, as soon as a stable draft arrives or
+the words begin with a verb that opens an app ("open", "switch to", ...); only with "Run when
+I stop talking" on (a request that waits for Run opens nothing; a stable draft then only plans,
+with a planner). While a session that stays open waits for the next request, the words go to
+it. The agent loop then may (docs/agent-loop.md, "Starting while the user talks"):
 
-Cost: one planner call per real pause of 0.4 s or more, each interrupting the one
-before. Only setups with a planner role plan ahead. With "Plan while I talk" off, a
-stable draft does nothing: no warm session, no capture, no planner call.
+- open the app the words begin with, once, as soon as a complete "open <app>" clause is
+  followed by "and" or "then" and one more word, or the draft is stable; only `open-app`,
+  through the same safety review and protected-app block, never a key, a scroll, a click or
+  typing;
+- on a stable draft that is not a quick request, send the request's first model turn with the
+  draft as its text and hold its reply; when the utterance ends with the same words (ignoring
+  case, spaces and punctuation) the held commands run at once, with no second call. Other
+  words, newer words, a stop, closing the bar or the end of the conversation take the call
+  back, and it leaves nothing in the model's history. Only for a session that can take a turn
+  back, and not in a setup with a planner: there `AgentLoop.prepare(draft:)` starts the planner
+  call as before, and `run(task:)` reuses the plan if the task matches the draft after
+  lowercasing, collapsing whitespace and dropping trailing punctuation.
+
+No prompt, receipt or pill change comes from the held reply before the utterance ends; the
+speech still going on is never a barge-in. An unused warm session is torn down (`discard()`,
+which takes an early call back) when the draft is cancelled or the command bar closes, or when
+the settings change. Voice starts a task only while the command bar is open, so closing it
+mid-sentence runs nothing more.
+
+Cost: a pause of 0.4 s or more in the middle of a sentence can spend one extra model call (or
+planner call), taken back when the words go on. A two-word "open Slack" never makes a stable
+draft (the tracker needs three words), so it opens when the utterance ends, as a quick request.
+With the setting off, the words in progress do nothing: no warm session, no capture, no app
+opened, no model or planner call.
 
 ## Live-session seam
 

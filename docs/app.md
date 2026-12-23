@@ -78,7 +78,7 @@ Also in the runtime:
 - `AppSettings` (+ `UserDefaultsSettingsStore`): preset, per-role overrides,
   compatible-server URL, hotkey, cursor speed, blocked apps, audit location,
   overlay on/off, measured checks, voice (`VoiceSettings`: listen when the bar opens,
-  run when I stop talking, end-of-speech pause, plan while I talk), plan before acting
+  run when I stop talking, end-of-speech pause, start while I'm still talking), plan before acting
   (`planFirst`), key commands per server, and two hidden settings with no UI, both on:
   `elementList` (each actor turn carries the element list and the model may click listed
   elements by label; `AgentSettings.elementList`) and `askAppsForAccessibility` (the element
@@ -353,8 +353,10 @@ while the page is longer than the window.
   the result, or after the silence below. With the microphone off, it ends when the result
   goes away.") and "End after silence of" (30 seconds, 1 minute, 2 minutes, 5 minutes; off
   while the switch is off); turning the switch off ends a session that waits; Voice
-  (listen when the bar opens, run when I stop talking, plan while I talk, end-of-speech
-  pause, and a status line such as "Needs macOS 26"; where voice cannot be used the voice
+  (listen when the bar opens, run when I stop talking, "Start while I'm still talking"
+  ("Opens the app you name and prepares the first step before you finish the sentence. A pause
+  in the middle of a sentence can cost one extra model call."), end-of-speech pause, and a
+  status line such as "Needs macOS 26"; where voice cannot be used the voice
   controls are off and dimmed, and how to talk is not shown); cursor speed, overlay; Asking
   first: "Skip the OK when I asked for it" (on; "If your request says to send, post or delete
   something, Second Hand does it without asking. It still asks before a payment, and before
@@ -527,8 +529,8 @@ secrets, off the main thread, when a screen that shows keys opens. A secret is r
 when a run or a check is about to send it (`SavedKeyReader`), and only for a key that is
 saved: a setup that takes its key from a command, or a server on this Mac with no saved
 key, never touches the Keychain. Saving and removing a key happen off the main thread.
-"Plan while I talk" reads and sends the bound key while the person speaks a task: that is
-use at the person's request, not launch.
+"Start while I'm still talking" reads and sends the bound key while the person speaks a
+task: that is use at the person's request, not launch.
 
 ## CLI
 

@@ -96,7 +96,8 @@ model.events:
      .overlay: overlay.draw(cmd, mapper)
      .user:    say ─► UI/TTS; ask/confirm ─► waitingForUser; done ─► remember done
                (without verifyDone, after input in the same turn: not run, the next turn looks
-               first; see "`done` waits for the picture after the last input")
+               first, unless that input was only open-app that came to the front; see
+               "`done` waits for the picture after the last input")
   .textDelta ─► UI only;  .speech ─► audio out
   .turnFinished ─► parser.finish() (run the rest) ─► turnDrained(done:)
   .retrying(error, afterSeconds:) ─► not a reply: the first-byte clock restarts when the
@@ -502,6 +503,15 @@ anything after it in that reply; the turn ends as a normal turn, the screen sett
 next turn, with the picture after that input, may say `done` (taken at once if it runs no
 input). The prompt says so: after a command that acts, end the reply and look at the new frame.
 
+One exception: when the only input of the turn was `open-app` and the loop saw each app come
+to the front (an `ok` receipt, "Opened X." or "X was already in front."), a `done` later in
+the same reply is taken at once. The loop checked that result itself, so there is no second
+turn just to say `done`, and that turn skips the settle after its input (the next request
+waits for its own picture). An `open-app` that failed, or any other input in the turn (keys,
+typing, a click, a scroll), keeps the rule above. The prompt says so too: "When opening the
+app is the whole request, write `done` right after `open-app`, in the same reply: Second Hand
+checks that the app came to the front."
+
 `doneUnseen` (off; `secondhand run --done-unseen`, the settings file's hidden `doneUnseen`)
 restores the earlier rule, for measurement: a `done` is taken at once unless input by
 coordinates ran in its turn (keyboard input, `open-app` and clicks on listed elements that ran
@@ -533,6 +543,8 @@ Cost, in actor turns, for a model that looks:
 
 | Flow | Turns |
 |---|---|
+| A quick request ("open Slack", "press command k", "scroll down"; "Quick requests") | 0 |
+| `open-app` and `done` in one reply, when opening the app is the whole request | 1 |
 | `open-app`, a shortcut, the text and Return (Safari: Command-L, an address) | 1 |
 | Open an app with `open-app`, then type where its focus takes typing | 1 |
 | Open an app whose focus takes no typing (Calculator), then type | 2 |
@@ -741,6 +753,78 @@ workspace: `AppOpener`).
   keys and typing wait for the next turn's frame (after the usual settle), whose focus line
   names the app.
 
+## Quick requests
+
+Every model call costs 0.7 to 1.3 s before its first token, so requests that need no model
+are run by the loop itself (`AgentSettings.quickRequests`, on; `secondhand run --no-quick`
+and the settings file's hidden `quickRequests` turn it off). When the whole request, once
+normalized, matches a small strict grammar (`QuickRequests`, version 1), the loop runs it as
+one local step with no model call and finishes the request. Anything else goes to the model
+exactly as before: the check runs before the planner and the first turn, and when it does not
+match nothing has run and nothing is logged.
+
+- **Normalizing.** Lower case, single spaces, no punctuation at either end, and none of the
+  polite words at the start ("please", "can you", "could you", "would you", "hey", "ok",
+  "okay", "now", "and", "then", "also") or at the end ("please", "for me", "now", "real
+  quick"), as often as they repeat: "Could you please open Slack for me?" is "open slack".
+- **Open an app.** `(open|launch|start|run|switch to|go to|bring up|pull up|show|show me|focus)
+  [the] <name> [app|application]`, only when `<name>` (at most four words) is exactly one
+  installed or running app by its display name, ignoring case: the lookup `open-app` uses
+  (`AppLauncher.candidates(named:)`, which the runtime's observer does not report as a step),
+  with "the" dropped first and kept second ("open the unarchiver"). Every app the lookup
+  finds counts: two different apps with the name, or one found by another of its names, send
+  the request to the model; copies of one bundle id count once. "go to example.com", "open
+  the message from Clay" and "open settings" (the app is System Settings) go to the model.
+- **Press a key.** `(press|hit|tap) <chord>`, only when the whole rest is one chord: any
+  modifiers ("command", "control", "option", "shift", "function", or written `cmd+k`,
+  `command-l`), then exactly one key ("k", "1" or "one", "enter" or "return", "escape", "tab",
+  "space", "delete", "forward delete", "up arrow" or "arrow up" and the other arrows, "page up",
+  "page down", "home", "end", "f5", "plus", "comma"...), with "the" before it and "key" after
+  it dropped, read by the action language's own key parser (`KeyNames.chord`). "press the blue
+  button" and "press enter twice" go to the model.
+- **Scroll.** `scroll (up|down|left|right)` with an optional amount, and `page up` / `page
+  down`: `scroll`'s own default of 3 notches with no amount or "more", 1 for "a bit" or "a
+  little", 12 for "a page" or "one page" (and `page up` / `page down`), 20 for "a lot". It
+  scrolls at the center of the front app's focused window (`TargetIdentifying.appFacts`, read
+  when the scroll is next): a `scroll dy,dx at x,y` like a model's, so the safety review sees
+  what is under that point. Without element identities, while Second Hand's own window keeps
+  the focus, or with no focused window, there is no sound target: the scroll does not run
+  (`not run: Second Hand found no front window to scroll in`) and the model takes the request.
+- **Chains.** Two to four parts joined by "and then", "then" or "and", each normalized, only
+  when every part is itself a quick request ("open Slack and press command k"). "open Slack and
+  message Clay" goes to the model whole.
+- **Running it.** The parts become the commands a model would write (`open-app "Slack"`, `key
+  cmd+k`, `scroll 12 at 600,400`), bound to the newest frame, and go through `process` as a
+  model's commands do: the same safety review and protected-app blocks, confirmations, focus
+  checks (keys read the focus first, as at the start of a model's turn, marked seen; after
+  `open-app`, rule 3 holds), user input wins, receipts and audit lines. A quick request can
+  never do what a model-written command could not. The parts run in order; one that does not
+  work ends the chain.
+- **The result.** The request finishes with a short local summary ("Opened Slack.", "Pressed
+  Command-K.", "Scrolled down a page.", or the parts' summaries in order), as a taken `done`
+  would: `RunOutcome.done`, or `requestFinished` in a session that stays open. `verified` is
+  true when every part was `open-app` (the loop saw each app in front) and nil (not checked)
+  when a part pressed a key or scrolled.
+- **Failures.** A safety block (the policy's, the safety model's, Hands' own) ends the request
+  as failed with the block's reason (`paused(.error)`, as a failed request ends) and no model
+  call. Anything else (the app did not come to the front, a key held back because the focus
+  moved, a stale scroll, a declined confirmation, no window to scroll in) hands the request to
+  the model as a normal turn: the same `User:` text, the step's receipts, and the note
+  "Second Hand ran this request itself first, without asking you: #1 open-app "Slack". The
+  receipts say how far it got. Look at the new picture and finish the request." after the
+  usual settle. A takeover or a stop ends it as it ends a model's turn; talking over it goes
+  to the model with the words, as after a turn.
+- **A session that stays open** stays open after a quick request, and the next request, quick
+  or not, works. Quick requests are in the roles' record of finished requests like any other
+  (`Earlier request (finished): open Slack`), and since the actor never saw them, its next turn
+  has the note "Before this request, Second Hand ran this request itself, without asking you,
+  and it is finished: "open Slack": Opened Slack." (the newest five). A quick request needs no
+  new picture before it runs (the next model turn still waits for one).
+- **Traces.** `AgentUpdate.quickRequest(turn:)` (`SessionEvent.quickRequest`) comes in place of
+  `turnStarted` for the step, which counts as a turn of the request; the CLI prints `turn 1
+  (quick request, no model call)` and the commands and receipts as usual. The step has its own
+  timing line, with `local` 1 and `requestsSent` 0 (below).
+
 ## Held input
 
 The loop tracks what the agent holds (`hold` that ran, not yet released).
@@ -790,7 +874,8 @@ or more requests. Off, every behaviour, every prompt byte and every timing line 
   request, and a picture captured after the request arrived, never the frame the actor saw
   last: a settle wait from the newest frame makes live capture take a still frame, and the
   first frame that qualifies is used, at most `turnSettleTimeoutMs` later. `.requestStarted(
-  number:text:source:)` says so. Per-request counters start again: the turn cap (turns count
+  number:text:source:)` says so. (A quick request needs no picture; "Quick requests".)
+  Per-request counters start again: the turn cap (turns count
   from 1 in each request), failed and stalled turns, turns without a command, the watcher's
   rejections and STUCK verdicts, and the planning before the first turn. User input wins is
   armed again by the request's first command, as in any run.
@@ -811,7 +896,10 @@ or more requests. Off, every behaviour, every prompt byte and every timing line 
   the user added by talking over the agent, or by resuming by voice, are part of the current
   request there: `Task: open Notes` then `The user added: the blue one`. With one request
   and no talk-over the questions are byte for byte as before.
-- **The timing log** numbers each turn's request (`request`, below).
+- **The timing log** numbers each turn's request (`request`, below). A spoken request's
+  first line says how long after its last recognised words it started
+  (`lastSpeechToRequestMs`) and the end pause in force (`speechEndPauseMs`); the utterance
+  carries both (`Utterance.lastWordsAt`, `Utterance.endPauseMs`, docs/ears.md).
 
 ## Voice (docs/ears.md)
 
@@ -936,6 +1024,9 @@ empty reply, a retryable error) has a line for each try.
 | `elementsTruncated` | the read stopped at its budget or cap (`true`/`false`); absent when no snapshot came |
 | `elementClicks`, `pointClicks` | clicks that ran with an `ok` receipt: on listed elements (found and clicked), and by coordinates or where the pointer is |
 | `labelClicks` | of `elementClicks`, those whose element was picked by its label (`click "4"`, `click e2 "4"`); never the label itself |
+| `local` | 1 on the line of a quick request's local step: the loop ran the request itself, `requestsSent` is 0, and there is no picture sent and no element list; absent on a model's turn |
+| `lastSpeechToRequestMs` | on the first line of a spoken request: from the arrival of its last recognised words to the start of the request (a next request: when the loop takes it; the first: when the session was asked to run it, through `VoiceHooks.commitSpoken` and `Session.run(task:spoken:)`, before its components are built); absent for a typed request |
+| `speechEndPauseMs` | with it: the pause that ended the utterance, as the tracker had it then (`UtteranceTracker.Settings.endSilenceMs`) |
 
 Numbers, booleans and those words only: never the task, a command, a receipt, an element's
 label, an app's name or any text from a model.
@@ -984,7 +1075,9 @@ radius 48 pt, JPEG quality 0.7, longest wait for a barged-in utterance to end
 `done` is taken with no watcher call (`verifyDone` false; `--verify-done never`), once the model
 has seen a picture after the last input that ran: one in the same reply as input waits for the
 next turn's picture (`doneUnseen` false; `--done-unseen` takes it at once after keys and clicks
-on listed elements). Every actor turn carries the element list (`elementList` true;
+on listed elements; a `done` after `open-app` alone that came to the front is taken at once).
+A request that is only opening an app, pressing a key or scrolling runs with no model call
+(`quickRequests` true; `--no-quick` off; "Quick requests"). Every actor turn carries the element list (`elementList` true;
 `--no-elements` off), read within `elementListBudgetMs` (80 ms) and `elementListMaxElements`
 (150), and waited for at most `elementListCallMs` (150 ms) longer.
 `--verify-done always` checks every `done` with the watcher, and a `done` written in the same

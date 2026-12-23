@@ -175,7 +175,13 @@ pointer and no keyboard.
   same turn, shortcuts run, typing runs only into an element that takes it, and Return,
   Enter, Space and Escape wait for the next frame (nobody has seen that focus yet).
 - Protected apps and Second Hand itself are refused.
-- To open or switch to an app, use `open-app`, not the panel shortcut or the Dock.
+- To open or switch to an app, use `open-app`, not the panel shortcut or the Dock. When
+  opening the app is the whole request, the model writes `done` in the same reply (the
+  prompt says so): the agent checks that the app came to the front.
+- A request that is only opening an app, pressing a key or scrolling ("open Slack", "press
+  command k", "scroll down", or a short chain of them) is not sent to the model at all: the
+  agent writes these same commands itself and runs them the same way (docs/agent-loop.md,
+  "Quick requests").
 
 Rules the agent applies to keys and typing (the language itself is unchanged):
 
@@ -209,7 +215,9 @@ Rules the agent applies to keys and typing (the language itself is unchanged):
   shows the task is complete, or correct it.`), so the next turn, with the picture after it,
   may say `done`. Live, with `done` taken at once, 2 of 7 keyboard-only runs and 3 of 6
   element-click runs reported done with a wrong result. A `done` with no input in its turn
-  is taken at once. `doneUnseen` (`--done-unseen`, for measurement) restores the earlier
+  is taken at once, and so is one whose turn's only input was `open-app` that came to the
+  front (the agent saw the app in front: no extra turn just to say `done`); after an
+  `open-app` that failed, or with any other input in the turn, it waits. `doneUnseen` (`--done-unseen`, for measurement) restores the earlier
   rule: taken at once unless input by coordinates ran in the turn; faster by one model
   call, but a wrong result can be reported as done. With the watcher's check turned on
   (`--verify-done always|unseen`), a `done` in the same turn as any input is checked

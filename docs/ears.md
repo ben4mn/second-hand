@@ -34,7 +34,7 @@ One single-consumer `events` stream of `VoiceEvent`:
 | `speechStarted` | The first words of an utterance were recognized. |
 | `draft(VoiceDraft)` | The utterance so far: `finalized` text plus the `volatile` tail. |
 | `stableDraft(String)` | The words have not changed for a while: a good moment to plan ahead. |
-| `utteranceEnded(Utterance)` | The user paused: `text` (empty for noise) and `isStopCommand`. |
+| `utteranceEnded(Utterance)` | The user paused: `text` (empty for noise) and `isStopCommand`; for the timing log, `lastWordsAt` (when its last new words were recognised) and `endPauseMs` (the end pause in force), nil when a source does not say. Two utterances are equal when `text` and `isStopCommand` are. |
 | `audio(AudioChunk)` | Raw 16-bit mono PCM, only while `rawAudio` is on. |
 | `error(String)` | Safe to show; never contains audio or recognized text. |
 
@@ -93,6 +93,7 @@ the measured bursts above).
 | Backstop: no result at all for `endSilenceMs + resultGapMs` of wall time. | 2.3 s |
 | Results inside the audio of the last ended utterance are late corrections and are ignored; a result that repeats it from its start loses those words. | |
 | An utterance of only "stop" or "cancel" (up to three times, any case and punctuation) is a stop command. | |
+| The utterance carries when the result that last changed its words arrived (`lastWordsAt`) and `endSilenceMs` (`endPauseMs`). A spoken request writes them to the timing log as `lastSpeechToRequestMs` and `speechEndPauseMs` (docs/agent-loop.md): a next request in a session that stays open through `userFinishedSpeaking`, the first one through `VoiceHooks.commitSpoken` (the app passes the utterance to `Session.run(task:spoken:)`). Numbers only, never the words. | |
 
 Both pauses are measured on the recognizer's audio clock because of the bursts: a
 wall-clock "no result for 800 ms" rule ended utterances between two bursts, in the

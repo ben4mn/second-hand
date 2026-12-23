@@ -85,7 +85,9 @@ Also in the runtime:
   list may ask a Chromium-based app once per run to build its web tree; `LiveConfiguration`,
   docs/hands.md), and one more, off: `doneUnseen` (a `done` is taken at once after keys and
   clicks on listed elements; `AgentSettings.doneUnseen` and `LiveConfiguration.doneUnseen`;
-  faster by one model call, but a wrong result can be reported as done). "Keep the session
+  faster by one model call, but a wrong result can be reported as done), and `quickRequests`,
+  on (a request that is only opening an app, pressing a key or scrolling runs with no model
+  call; `AgentSettings.quickRequests`, docs/agent-loop.md "Quick requests"). "Keep the session
   open after a task" (`keepsSessionOpen`, on) sets both `AgentSettings.staysOpenAfterDone` and
   `LiveConfiguration.staysOpenAfterDone`, and its silence limit (`silenceLimitSeconds`, 30,
   60, 120 or 300, default 120) sets `AgentSettings.nextRequestIdleMs` to the limit plus 10 s
@@ -532,8 +534,8 @@ secondhand run "<task>" --setup <preset|path.json> [--max-turns N] [--timeout s]
                [--classic] [--plan-first] [--verify-done always|unseen|never]
                [--latency-json out.json] [--audit out.jsonl] [--base-url URL]
                [--run-anyway] [--no-overlay] [--on-confirm deny|approve|ask]
-               [--auto-deny-confirms] [--no-elements] [--done-unseen] [--quiet]
-               [--then "<next request>" ...]
+               [--auto-deny-confirms] [--no-elements] [--done-unseen] [--no-quick]
+               [--quiet] [--then "<next request>" ...]
 secondhand check-setup <preset|path.json> [--measure] [--base-url URL]
 secondhand transcribe <audio-file> [--locale en-US]
 secondhand elements [--budget-ms N] [--max N] [--list]
@@ -569,8 +571,9 @@ secondhand permissions
 - `--verify-done always|unseen|never`: when the watcher checks a `done` against the
   screen. `never` (the default, `AgentSettings.verifyDone` off) makes no watcher call: a
   `done` with no input in its turn is taken at once; one in the same reply as input that ran
-  (keys, typing, clicks, drags, scrolls, `open-app`) does not run, and the next turn, with the
-  picture after it, may say `done`.
+  (keys, typing, clicks, drags, scrolls, an `open-app` that failed) does not run, and the next
+  turn, with the picture after it, may say `done`. After `open-app` alone that came to the front
+  it is taken at once.
   `always` checks every `done`, and always one written in the same turn as input; `unseen`
   skips the check when the turn that wrote `done` ran no input and the screen did not change.
 - `--done-unseen`: a `done` is taken at once after keys and clicks on listed elements, and
@@ -588,6 +591,12 @@ secondhand permissions
   request starts and `result: Done: <summary>` when each request ends in `done`; stdout has
   the one outcome line, as without `--then`. `--latency-json` (with `then` in its metadata)
   and `--audit` cover the whole session. Without `--then`, `run` is one task, as before.
+- `--no-quick`: every request goes to the model, also one the loop would run itself
+  (`AgentSettings.quickRequests` off), for measuring. By default a request that is only
+  opening an app, pressing a key or scrolling ("open Slack", "press command k", "scroll down
+  a page", up to four of them joined by "and" or "then") runs with no model call, through the
+  same safety review, focus checks, receipts and audit as a model's commands; the trace shows
+  its step as `turn 1 (quick request, no model call)` (docs/agent-loop.md, "Quick requests").
 - `--no-elements`: the actor's turns carry no element list and `click "Label"` and
   `click eN` are not run (`AgentSettings.elementList` off). By default every turn has one (docs/agent-loop.md, "The
   element list in a turn").

@@ -47,7 +47,7 @@ func theElementsCommandPrintsOneSnapshot() async {
     let log = Lines(), out = Lines()
     let r = CLIRunner(catalog: TestCatalog.catalog, environment: [:], store: MemorySecretStore(), log: { log.add($0) }, print: { out.add($0) })
     #expect(await r.elements(ElementsArguments(budgetMs: 200, maxElements: 40), source: fake) == 0)
-    #expect(out.all == ["app: Calculator", "elements: 2", "time: 12.3 ms", "truncated: yes", "seen: 5", "dropped: 3"])
+    #expect(out.all == ["app: Calculator", "elements: 2", "seen: 5", "dropped: 3", "truncated: yes", "time: 12.3 ms"])
     #expect(fake.snapshotCalls.map(\.budgetMs) == [200] && fake.snapshotCalls.map(\.maxElements) == [40])
     let listed = Lines()
     let r2 = CLIRunner(catalog: TestCatalog.catalog, environment: [:], store: MemorySecretStore(), log: { log.add($0) }, print: { listed.add($0) })

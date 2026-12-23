@@ -648,6 +648,7 @@ public actor Session {
                     await self?.startRequestTimer()
                     emit(.requestStarted(number: n, text: text, source: source))
                 case .quickRequest(let n): emit(.quickRequest(turn: n))
+                case .approvedByRequest(let seq): emit(.approvedByRequest(seq: seq))
                 }
             }
         })

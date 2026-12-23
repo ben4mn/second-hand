@@ -33,6 +33,13 @@ private func countPrompts(_ loop: AgentLoop) -> (Prompts, Task<Void, Never>) {
     return (prompts, task)
 }
 
+/// The seqs the loop said the request approved.
+private final class Approvals: Sendable {
+    private let seqs = Mutex<[Int]>([])
+    func add(_ seq: Int) { seqs.withLock { $0.append(seq) } }
+    var all: [Int] { seqs.withLock { $0 } }
+}
+
 private let safetyAsks: [ModelRole: [[VirtualModel.Step]]] = [.safety: [VirtualModel.reply("CONFIRM\nsends a message")]]
 
 @Suite(.serialized)
@@ -49,6 +56,21 @@ struct RequestApprovalLoopTests {
         let line = try #require(await rig.audit.records.first { $0.command == "key return" })
         #expect(line.verdict == "allow")
         #expect(line.reason == "The request asked for this.", "the fixed reason, never the request's text")
+    }
+
+    /// The run's trace says where a prompt would have been (`AgentUpdate.approvedByRequest`):
+    /// once per command, also for a `type` that streams in pieces.
+    @Test(.timeLimit(.minutes(1)))
+    func theLoopSaysOnceForEachCommandTheRequestApproved() async throws {
+        let rig = Rig(turns: [VM.turn(["type \"see you at 5\\n\"", "key return"]), VM.turn(["done \"sent\""])], roles: safetyAsks,
+                      context: composer)
+        let approved = Approvals()
+        let follower = Task { for await u in rig.loop.updates { if case .approvedByRequest(let seq) = u { approved.add(seq) } } }
+        defer { follower.cancel() }
+        #expect(await rig.loop.run(task: "message Clay that I'm late") == .done(summary: "sent", verified: nil))
+        let both = await eventually(5) { approved.all.count >= 2 }
+        #expect(both)
+        #expect(approved.all == [1, 2], "one each: the typed line break and the Return")
     }
 
     @Test(.timeLimit(.minutes(1)))

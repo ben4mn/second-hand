@@ -150,7 +150,8 @@ public enum CLIParser {
     Confirmations are asked on the terminal when there is one and denied when not;
     --auto-deny-confirms (same as --on-confirm deny) denies them without asking. A send,
     post or delete that the task itself asks for in plain words ("send Sam a message")
-    runs without one; never a payment or a transfer. --ask-always asks for each of them.
+    runs without one, and the trace says "confirm: not asked, the request asked for this";
+    never a payment or a transfer. --ask-always asks for each of them.
 
     The actor starts at once; --plan-first asks the setup's planner for a plan first and
     waits for it. By default no watcher checks done (--verify-done never), and a done
@@ -186,8 +187,9 @@ public enum CLIParser {
     times, then the transcript (macOS 26; the speech model downloads once).
 
     elements reads the element list of the front window once and prints the app, the
-    count, the time it took and whether it was cut short; --list also prints the list,
-    centers in screen points. It only reads (Accessibility) and sends nothing.
+    count, how many elements the walk saw and the cut dropped, whether it was cut short and
+    the time it took; --list also prints the list, centers in screen points. It only reads
+    (Accessibility) and sends nothing.
     """
 
     /// Parses arguments without the program name.

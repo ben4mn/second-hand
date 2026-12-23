@@ -500,6 +500,10 @@ public enum AgentUpdate: Hashable, Sendable {
     /// the local step with this number started. It comes instead of `turnStarted` for that
     /// step; its commands, receipts and the request's end follow as for a model's turn.
     case quickRequest(turn: Int)
+    /// A command the safety rules would have asked about runs without a prompt: the request's
+    /// own words asked for it (`SafetyVerdict.allowedByRequest`, `AgentSettings.requestCanApprove`).
+    /// Once per command, by its seq; no text (the audit's reason is fixed text too).
+    case approvedByRequest(seq: Int)
 }
 
 /// The coordinator. Drives turns on the actor session and executes each command as
@@ -2578,7 +2582,11 @@ public actor AgentLoop {
                 return
             }
             t.approvedSeqs.insert(c.seq)
-        case .allow, .allowedByRequest:
+        case .allowedByRequest:
+            // Said once per command (a streamed `type` is reviewed again for each piece).
+            if !t.approvedSeqs.contains(c.seq) { updateContinuation.yield(.approvedByRequest(seq: c.seq)) }
+            t.approvedSeqs.insert(c.seq)
+        case .allow:
             break
         }
         if t.abort != nil { return }

@@ -145,6 +145,9 @@ public enum SessionEvent: Hashable, Sendable {
     /// The loop runs the request itself, with no model call (a quick request,
     /// `AgentSettings.quickRequests`): its local step `turn` started, in place of `.turnStarted`.
     case quickRequest(turn: Int)
+    /// A command the safety rules would have asked about ran without a prompt, because the
+    /// request asked for it in plain words (`AgentUpdate.approvedByRequest`): its seq, no text.
+    case approvedByRequest(seq: Int)
     case finished(SessionOutcome)
 }
 
@@ -179,6 +182,7 @@ extension SessionEvent {
         case .waitingForNextRequest: "waitingForNextRequest"
         case .requestStarted: "requestStarted"
         case .quickRequest: "quickRequest"
+        case .approvedByRequest: "approvedByRequest"
         case .finished: "finished"
         }
     }

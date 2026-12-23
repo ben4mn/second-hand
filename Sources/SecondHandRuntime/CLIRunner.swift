@@ -149,8 +149,8 @@ public struct CLIRunner: Sendable {
     /// app to build its web tree.
     public static func readOnlyElementSource() -> any ElementSource { AXElementSource(askAppsForAccessibility: false) }
 
-    /// Takes one snapshot of the front window and prints the app, the count, the time the read
-    /// took, whether it was cut short, and how many elements the walk saw and the cut dropped;
+    /// Takes one snapshot of the front window and prints the app, the count, how many elements
+    /// the walk saw and the cut dropped, whether it was cut short, and the time the read took;
     /// with `--list`, the list too (centers in screen points). Reads only; sends nothing
     /// anywhere. Exit 0 with a snapshot, 1 without one.
     public func elements(_ args: ElementsArguments, source: any ElementSource) async -> Int32 {
@@ -160,10 +160,10 @@ public struct CLIRunner: Sendable {
         }
         print("app: \(snap.appName)")
         print("elements: \(snap.elements.count)")
-        print(String(format: "time: %.1f ms", snap.elapsedMs))
-        print("truncated: \(snap.truncated ? "yes" : "no")")
         print("seen: \(snap.seen)")
         print("dropped: \(snap.dropped)")
+        print("truncated: \(snap.truncated ? "yes" : "no")")
+        print(String(format: "time: %.1f ms", snap.elapsedMs))
         if args.list {
             let text = ElementListText.render(snap) { ActionPoint(Int($0.x.rounded()), Int($0.y.rounded())) }
             print("")
@@ -290,6 +290,8 @@ public struct CLIRunner: Sendable {
         case .requestFinished(let s, let v): return "result: \(SessionOutcome.done(summary: s, verified: v).summary)"
         case .turnStarted(let n): return "turn \(n)"
         case .quickRequest(let n): return "turn \(n) (quick request, no model call)"
+        // Where a prompt would have been: `confirm: <reason> -> approved` when one was asked.
+        case .approvedByRequest: return "confirm: not asked, the request asked for this"
         case .command(let c): return c.sourceLine.isEmpty ? nil : "  > \(c.sourceLine)" // streamed type fragments have no line
         case .receipt(let r): return r.outcome == .ok ? nil : "  < \(r.modelText)"
         case .stepDone(let s): return "  \(s)"

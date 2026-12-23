@@ -48,6 +48,15 @@ import Testing
     #expect(!r.liveConfiguration(baseURL: nil, audit: nil, showOverlay: false, requestCanApprove: false).requestCanApprove)
 }
 
+/// The CLI's trace has a `confirm:` line where a prompt would have been, with fixed words: no
+/// screen text and no request text.
+@Test func theTraceSaysWhenTheRequestApprovedACommand() {
+    #expect(CLIRunner.line(for: .approvedByRequest(seq: 2)) == "confirm: not asked, the request asked for this")
+    #expect(SessionEvent.approvedByRequest(seq: 2).tag == "approvedByRequest")
+    let usage = CLIParser.usage.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    #expect(usage.contains("the trace says \"confirm: not asked, the request asked for this\""))
+}
+
 @Test func theActorsPromptSaysSoOnlyWithTheOption() throws {
     let sentence = "Do not write `confirm` for a step the user's request asked for in plain words"
     let flat = { (s: String) in s.split(whereSeparator: \.isWhitespace).joined(separator: " ") }

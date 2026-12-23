@@ -644,7 +644,7 @@ public enum QuickRequests {
             guard let first = lows.first, let last = lows.last else { return nil }
             if instructionOpeners.contains(first) { return nil }
             if joiners.contains(last) || prepositions.contains(last) || determiners.contains(last) { return nil }
-            if endsWithAPlace(lows) { return nil }
+            if endsWithAPlace(lows) || hasAPlace(lows) || hasAnInstructionAfterAJoiner(lows) { return nil }
         }
         return text
     }
@@ -685,6 +685,39 @@ public enum QuickRequests {
     }
 
     /// "... in the message box": a place preposition, a place determiner, then one to four words.
+    /// Words that start a place anywhere in a `type`'s text ("in the message box", "into my
+    /// form"): then the text is not plain dictation, and the model takes it.
+    static let anywherePlacePrepositions: Set<String> = ["in", "into", "to", "on", "at", "inside"]
+    static let anywherePlaceDeterminers: Set<String> = ["the", "my", "this", "that", "a", "an"]
+    /// Words that, right after a joiner in a `type`'s text, read as one more instruction ("and
+    /// send it", "then delete"): the model takes the request. A whole quick part after the last
+    /// joiner was split off before (`peel`), so what is left here is not one.
+    static let instructionWords: Set<String> = [
+        "send", "post", "submit", "reply", "respond", "forward", "save", "delete", "remove", "close", "open", "press", "hit", "tap",
+        "click", "select", "choose", "search", "find", "go", "enter", "return", "tab", "copy", "paste", "cut", "undo", "redo", "type",
+        "write", "scroll", "run", "start", "launch", "switch", "share", "publish", "attach", "add",
+    ]
+
+    /// A place phrase anywhere in the text: one of `anywherePlacePrepositions`, then one of
+    /// `anywherePlaceDeterminers`.
+    static func hasAPlace(_ lows: [String]) -> Bool {
+        zip(lows, lows.dropFirst()).contains { anywherePlacePrepositions.contains($0) && anywherePlaceDeterminers.contains($1) }
+    }
+
+    /// After a joiner ("and", "then", "and then") the next word is an instruction word.
+    static func hasAnInstructionAfterAJoiner(_ lows: [String]) -> Bool {
+        var i = 0
+        while i < lows.count {
+            if joiners.contains(lows[i]) {
+                var next = i + 1
+                if lows[i] == "and", next < lows.count, lows[next] == "then" { next += 1 }
+                if next < lows.count, instructionWords.contains(lows[next]) { return true }
+            }
+            i += 1
+        }
+        return false
+    }
+
     private static func endsWithAPlace(_ lows: [String]) -> Bool {
         guard lows.count >= 3 else { return false }
         for i in 0..<(lows.count - 2) where placePrepositions.contains(lows[i]) && placeDeterminers.contains(lows[i + 1]) {

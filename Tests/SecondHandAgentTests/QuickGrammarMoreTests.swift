@@ -279,12 +279,25 @@ struct QuickLooksCompleteTests {
 struct QuickDictationTests {
     private func parse(_ text: String) -> [QuickStep]? { QuickRequests.parse(text) }
 
-    @Test func aBareShortcutOrKeyAfterAJoinerIsPartOfTheText() {
-        for (text, typed) in [("type cut and paste", "cut and paste"), ("type search and save", "search and save"),
-                              ("type hello then delete", "hello then delete"), ("type ready and enter", "ready and enter"),
-                              ("type cut, copy and paste", "cut, copy and paste")] {
-            #expect(parse(text) == [.type(typed)], "\(text): dictated words, never a shortcut")
+    @Test func anInstructionWordAfterAJoinerSendsTheRequestToTheModel() {
+        // When in doubt the model decides: never a shortcut, and never typing an instruction.
+        for text in ["type cut and paste", "type search and save", "type hello then delete", "type ready and enter",
+                     "type cut, copy and paste", "type the report and then send it", "type hello and send it", "type yes and post it"] {
+            #expect(parse(text) == nil, "\(text)")
+            #expect(!QuickRequests.looksComplete(text), "\(text)")
         }
+        #expect(parse("type salt and pepper") == [.type("salt and pepper")], "pepper is no instruction")
+        #expect(parse("type \"cut and paste\"") == [.type("cut and paste")], "quoted text is dictation")
+    }
+
+    @Test func aPlaceAnywhereInTheTextSendsTheRequestToTheModel() {
+        for text in ["Type hello in the message box and send it.", "type hello in the message box", "type my address into the form and submit",
+                     "type hi inside the box please", "type hello to the team and wave", "type see you at a cafe soon"] {
+            #expect(parse(text) == nil, "\(text)")
+            #expect(!QuickRequests.looksComplete(text), "\(text)")
+        }
+        #expect(parse("type meet me at 5") == [.type("meet me at 5")], "a time, not a place")
+        #expect(parse("type \"meet me in the lobby\"") == [.type("meet me in the lobby")])
     }
 
     @Test func aTailThatStartsWithAVerbStillSplitsOff() {

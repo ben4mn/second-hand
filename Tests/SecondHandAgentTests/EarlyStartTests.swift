@@ -4,6 +4,7 @@ import SecondHandCore
 import SecondHandProtocol
 import SecondHandSafety
 import Synchronization
+import SecondHandTesting
 import Testing
 @testable import SecondHandAgent
 
@@ -22,6 +23,9 @@ private let window = CGRect(x: 200, y: 100, width: 800, height: 600)
 private final class Desk: TargetIdentifying, AppLauncher, @unchecked Sendable {
     private let front = Mutex<Int32>(textEditPID)
     private let opened = Mutex<[String]>([])
+    private let typing = Mutex(true)
+    /// The focused element takes typing (on by default).
+    func setTakesText(_ on: Bool) { typing.withLock { $0 = on } }
     private let state = Mutex<(slowChecks: Int, pending: Int, activations: Int, inFrontAt: MonotonicInstant?)>((0, 0, 0, nil))
     let slack = LaunchableApp(name: "Slack", bundleID: "com.tinyspeck.slackmacgap", path: "/Applications/Slack.app", isRunning: true)
     let safari = LaunchableApp(name: "Safari", bundleID: "com.apple.Safari", path: "/Applications/Safari.app")
@@ -67,7 +71,7 @@ private final class Desk: TargetIdentifying, AppLauncher, @unchecked Sendable {
         let f = front.withLock { $0 }
         return TargetIdentity(pid: f, frontmostPID: f, element: TargetToken("\(f)-focus"), window: TargetToken("\(f)-window"),
                               appName: "App \(f)", roleDescription: "text area", bundleID: f == slackPID ? slack.bundleID : "com.apple.TextEdit",
-                              role: "AXTextArea", takesText: true)
+                              role: "AXTextArea", takesText: typing.withLock { $0 })
     }
 
     func appFacts(pid: Int32) async -> AppFacts? { AppFacts(name: "App \(pid)", isRegular: true, focusedWindowFrame: window) }
@@ -813,15 +817,15 @@ struct EarlyStartReviewTests {
     func aWaitingSessionsEarlyCallIsTakenAndItsHeldCommandsRun() async throws {
         let (rig, run) = await waitingRig([VM.turn(["click 10,10"]), VM.turn(["done \"clicked\""])])
         await rig.loop.userStartedSpeaking()
-        await rig.loop.hearDraft("click the blue button", stable: true)
+        await rig.loop.hearDraft("drag the blue file to the bin", stable: true)
         #expect(await eventually { await rig.actor.sent.count == 2 })
         #expect(await rig.hands.records.isEmpty, "held")
-        await rig.loop.userFinishedSpeaking(Utterance(text: "Click the blue button."))
+        await rig.loop.userFinishedSpeaking(Utterance(text: "Drag the blue file to the bin."))
         #expect(await eventually { await rig.actor.sent.count == 3 })
         await rig.loop.endConversation()
         _ = await run.value
         let sent = await rig.actor.sent
-        #expect(sent[1].userText == "click the blue button")
+        #expect(sent[1].userText == "drag the blue file to the bin")
         #expect(sent[1].notes.first == .nextRequest)
         #expect(sent[2].receipts.map(\.modelText) == ["#1 ok"], "the held click ran")
         #expect(await rig.hands.records.count == 1)
@@ -869,4 +873,51 @@ struct EarlyStartReviewTests {
 /// A value a closure made before it exists can read later (tests only).
 private final class Box<T>: @unchecked Sendable {
     var value: T?
+}
+
+// MARK: - A quick draft that will not resolve still gets its early call
+
+@Suite(.serialized)
+struct EarlyQuickDraftTests {
+    private func elements(_ labels: [String]) -> FakeElementSource {
+        let rows = labels.enumerated().map { (i, l) in (ElementRole.button, l, CGRect(x: 300 + i * 120, y: 300, width: 100, height: 30)) }
+        return FakeElementSource(snapshot: FakeElementSource.makeSnapshot(rows))
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aQuickClickWithOneElementByItsLabelMakesNoEarlyCall() async {
+        let desk = Desk()
+        let rig = Rig(turns: [VM.turn(["done \"x\""])], settings: .early, targets: desk, elements: elements(["Send", "Cancel"]), launcher: desk)
+        await rig.loop.hearDraft("click the send button", stable: true)
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        #expect(await rig.actor.sent.isEmpty, "the quick path can run it")
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [[], ["Send", "Send"]])
+    func aQuickClickWithNoOneElementSendsTheEarlyCall(_ labels: [String]) async {
+        let desk = Desk()
+        let rig = Rig(turns: [VM.turn(["done \"x\""])], settings: .early, targets: desk, elements: elements(labels + ["Cancel"]), launcher: desk)
+        await rig.loop.hearDraft("click the send button", stable: true)
+        #expect(await eventually { await rig.actor.sent.count == 1 }, "\(labels): the quick path cannot run it, the model may")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aQuickTypeGetsTheEarlyCallOnlyWhenTheFocusTakesNoTyping() async {
+        let desk = Desk()
+        let rig = Rig(turns: [VM.turn(["done \"x\""])], settings: .early, targets: desk, launcher: desk)
+        await rig.loop.hearDraft("type hello there", stable: true)
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        #expect(await rig.actor.sent.isEmpty, "the focus takes typing: the quick path types it")
+        desk.setTakesText(false)
+        await rig.loop.hearDraft("type hello there friend", stable: true)
+        #expect(await eventually { await rig.actor.sent.count == 1 }, "the focus takes no typing: the model may")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func anOpenAppThatNamesNoAppSendsTheEarlyCall() async {
+        let desk = Desk()
+        let rig = Rig(turns: [VM.turn(["done \"x\""])], settings: .early, targets: desk, launcher: desk)
+        await rig.loop.hearDraft("open Photoshop Express please", stable: true)
+        #expect(await eventually { await rig.actor.sent.count == 1 }, "no such app: the quick path cannot run it")
+    }
 }

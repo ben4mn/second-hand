@@ -2142,7 +2142,10 @@ public actor AgentLoop {
         guard let call = earlyCall(id) else { return }
         if let step = earlyOpenStep { await step.value }
         guard !call.dropped, !stopRequested else { return }
-        if settings.quickRequests, await QuickRequests.prepare(call.text, launcher: dependencies.launcher) != nil { return }
+        // A quick request the loop can run itself needs no model call; one it cannot (no such
+        // app, no one element by the label, a focus that takes no typing) gets one.
+        if settings.quickRequests, await quickResolvesNow(call.text) { return }
+        guard !call.dropped, !stopRequested else { return }
         if let ran = earlyOpenRan, ran.generation == call.generation {
             // The picture shows what the early `open-app` did: after its settle wait (not counted
             // towards the request's settle time).
@@ -2157,6 +2160,47 @@ public actor AgentLoop {
         if case .sent(let s) = await sendTurn(userText: call.text, receipts: [], notes: earlyNotes(for: call), early: call) {
             call.turn = s // the request takes it, or it is taken back (also when it was dropped meanwhile)
         }
+    }
+
+    /// True when `text` is a quick request (by its words, `QuickRequests.parse`) that would run
+    /// now: every app it names is one app; a click that is the first part (or comes right after
+    /// an app now in front) finds exactly one listed element by the quick path's own matching
+    /// (`QuickRequests.matches`, the element list read once); a `type` that is the first part
+    /// (or comes right after such an app) finds a focus that takes typing. A click or a `type`
+    /// after any other part cannot be judged before it runs: counted as resolving, as before.
+    private func quickResolvesNow(_ text: String) async -> Bool {
+        guard let steps = QuickRequests.parse(text) else { return false }
+        guard let plan = await QuickRequests.resolvePlan(steps, launcher: dependencies.launcher) else { return false }
+        var onScreen = true // the screen the part will meet is the one in front now
+        for command in plan.commands {
+            if stopRequested { return true }
+            switch command {
+            case .openApp(let name):
+                let app = plan.apps[name]?.first { $0.refusal == nil }
+                var inFront = false
+                if let launcher = dependencies.launcher, let app { inFront = await launcher.isInFront(app) }
+                onScreen = inFront
+            case .click(let label):
+                guard onScreen else { return true }
+                guard let sent = await encodeLatest(for: actorCaps) else { return false }
+                var marks = TurnMarks()
+                _ = await finishElementRead(startElementRead(), for: sent.frame, marks: &marks)
+                let list = heldLists[sent.frame.encoded.frameID]
+                dropList(sent.frame.encoded.frameID)
+                guard let list, QuickRequests.matches(label, in: list.elements).count == 1 else { return false }
+                onScreen = false
+            case .type:
+                guard onScreen else { return true }
+                guard let targets = dependencies.targets else { return false }
+                let focus = await focusOutsideUs(targets)
+                let takes = focus.map { $0.isUsableFocus && $0.takesText == true } ?? false
+                guard takes else { return false }
+                onScreen = false
+            case .key, .scroll:
+                onScreen = false
+            }
+        }
+        return true
     }
 
     /// The notes the request's first turn will carry if its words are the call's: those

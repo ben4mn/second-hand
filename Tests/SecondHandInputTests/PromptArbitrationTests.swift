@@ -263,7 +263,8 @@ import SecondHandCore
         #expect(EventStamp.monotonic(ns, now: now, timebase: appleSilicon) == MonotonicInstant(nanoseconds: ns))
         let ticks = UInt64(Double(ns) * 3 / 125)
         let fromTicks = EventStamp.monotonic(ticks, now: now, timebase: appleSilicon)
-        #expect(fromTicks.map { Int64(bitPattern: $0.nanoseconds &- ns) }.map { abs($0) < 100 } == true)
+        let fromTicksOffset: Int64? = fromTicks.map { Int64(bitPattern: $0.nanoseconds &- ns) }
+        #expect(fromTicksOffset.map { abs($0) < 100 } == true)
         // Intel: one unit.
         #expect(EventStamp.monotonic(ns, now: now, timebase: (1, 1)) == MonotonicInstant(nanoseconds: ns))
         // Not stamped, or far from now: the caller uses the callback time.
@@ -283,7 +284,9 @@ import SecondHandCore
                 "ticks are nanoseconds: nothing to guess")
         let later = MonotonicInstant(nanoseconds: 60_000_000_000) // a minute up: one reading fits
         let laterTicks = UInt64(Double(later.nanoseconds - 5_000_000) * 3 / 125)
-        #expect(EventStamp.monotonic(laterTicks, now: later, timebase: appleSilicon).map { Int64(bitPattern: $0.nanoseconds &- (later.nanoseconds - 5_000_000)) }.map { abs($0) < 100 } == true)
+        let laterNs: UInt64 = later.nanoseconds - 5_000_000
+        let laterOffset: Int64? = EventStamp.monotonic(laterTicks, now: later, timebase: appleSilicon).map { Int64(bitPattern: $0.nanoseconds &- laterNs) }
+        #expect(laterOffset.map { abs($0) < 100 } == true)
     }
 
     @Test func thisMachinesTimebaseIsKnown() {

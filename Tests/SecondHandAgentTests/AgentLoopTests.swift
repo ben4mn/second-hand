@@ -966,7 +966,9 @@ struct AgentLoopTests {
         #expect(await rig.loop.run(task: "x") == .done(summary: "ok", verified: nil))
         #expect(await warned.value == "Model error (rateLimited); retrying", "the real error, not a bare timeout")
         let retryAt = try #require(await rig.actor.sentAt.last)
-        #expect(retryAt.seconds(since: start) * 1000 >= 500 + 8000 + 8000 + 500, "a provider error keeps its pause before the resend")
+        let elapsedMs: Double = retryAt.seconds(since: start) * 1000
+        let minimumMs: Double = 500 + 8000 + 8000 + 500
+        #expect(elapsedMs >= minimumMs, "a provider error keeps its pause before the resend")
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -1091,7 +1093,8 @@ struct AgentLoopTests {
         let task = try #require(report.task)
         // Plan: encode 15 ms + 300 ms reply. Turn: encode 15 ms + 700 ms to the first line.
         #expect(task.planMs == 315)
-        #expect(task.firstActionMs == Double(250 + 315 + 15 + 700), "from the run request to the first input handed to Hands")
+        let expectedFirstActionMs: Double = 250 + 315 + 15 + 700
+        #expect(task.firstActionMs == expectedFirstActionMs, "from the run request to the first input handed to Hands")
         #expect(task.doneCheckMs == 315)
         #expect(task.startupMs == nil && task.teardownMs == nil && task.totalMs == nil, "the runtime records those")
         #expect(report.summary["firstAction"]?.count == 1)
@@ -1108,7 +1111,8 @@ struct AgentLoopTests {
         #expect(await rig.loop.resume() == .done(summary: "", verified: nil))
         let task = try #require(rig.loop.latency.report().task)
         // Turn 1: encode 15 + 100 ms to the error. Turn 2: encode 15 + 700 ms to the click.
-        #expect(task.firstActionMs == Double(15 + 100 + 15 + 700), "the 5 s pause is not time to the first action")
+        let expectedFirstActionMs: Double = 15 + 100 + 15 + 700
+        #expect(task.firstActionMs == expectedFirstActionMs, "the 5 s pause is not time to the first action")
     }
 
     @Test func reportsWithTaskStagesAreVersionTwo() {

@@ -247,7 +247,8 @@ private func newCenter(_ sys: FakePermissionSystem, _ asked: MemoryAsked = Memor
 @Test func theWindowMovesBesideSystemSettings() {
     let visible = CGRect(x: 0, y: 0, width: 1440, height: 900)
     let p = PanelPlacement.besideSystemSettings(in: visible, size: CGSize(width: 520, height: 500))
-    #expect(p == CGPoint(x: 1440 - 520 - 24, y: 200), "the right edge, centred top to bottom")
+    let rightEdgeX: CGFloat = 1440 - 520 - 24
+    #expect(p == CGPoint(x: rightEdgeX, y: 200), "the right edge, centred top to bottom")
 }
 
 // MARK: - What the command bar and the menu say

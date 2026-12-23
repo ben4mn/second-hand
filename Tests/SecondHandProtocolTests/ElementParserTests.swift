@@ -297,7 +297,8 @@ private func items(_ chunks: [String], instantTyping: Bool) -> [String] {
     var out = parser.feedItems("click 1,1\nkey " + String(repeating: "a", count: 30))
     out += parser.feedItems("\nkey return\n")
     out += parser.finishItems()
-    #expect(out.map { $0.command.map { "#\($0.seq)" } ?? "line \($0.issue!.line) \($0.issue!.kind.rawValue)" } == ["#1", "line 2 lineTooLong", "#2"])
+    let described: [String] = out.map { $0.command.map { "#\($0.seq)" } ?? "line \($0.issue!.line) \($0.issue!.kind.rawValue)" }
+    #expect(described == ["#1", "line 2 lineTooLong", "#2"])
 }
 
 @Test func itemOrderDoesNotDependOnChunking() {

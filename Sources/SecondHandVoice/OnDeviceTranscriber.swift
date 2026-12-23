@@ -138,6 +138,12 @@ public final class LiveTranscription: Sendable {
         input.yield(AnalyzerInput(buffer: buffer))
     }
 
+    /// Finalizes what was heard so far (its final results follow at once, about 90 ms after
+    /// the call on macOS 26.7) and keeps listening.
+    public func finalize() async {
+        try? await analyzer.finalize(through: nil)
+    }
+
     /// Ends the input, finalizes what was heard and waits for the last results.
     public func finish() async {
         input.finish()
@@ -170,7 +176,19 @@ public enum TranscriptionError: Error, Hashable, Sendable, CustomStringConvertib
 extension TranscriptResult {
     init(_ r: SpeechTranscriber.Result) {
         self.init(text: String(r.text.characters), isFinal: r.isFinal,
-                  start: Self.seconds(r.range.start), end: Self.seconds(CMTimeRangeGetEnd(r.range)))
+                  start: Self.seconds(r.range.start), end: Self.seconds(CMTimeRangeGetEnd(r.range)),
+                  lastWordStart: r.isFinal ? Self.lastWordStart(r.text) : nil)
+    }
+
+    /// Where the last run with letters or digits starts (final results time each word;
+    /// volatile ones give every run the whole range).
+    private static func lastWordStart(_ text: AttributedString) -> Double? {
+        var start: Double?
+        for run in text.runs {
+            guard let range = run.audioTimeRange, UtteranceTracker.hasWords(String(text[run.range].characters)) else { continue }
+            start = seconds(range.start)
+        }
+        return start
     }
 
     private static func seconds(_ t: CMTime) -> Double {

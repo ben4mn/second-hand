@@ -381,3 +381,355 @@ func longerPhrasesAreNotStopCommands(text: String) {
     #expect(late.lastWordsAt == at(0))
     #expect(late.endPauseMs == 1200)
 }
+
+// MARK: - The pause in the raw audio
+
+// The detector's updates arrive every 20 ms of silent audio, on the same clock as the
+// audio (the wall time in ms is the audio time, plus `offsetMs`); recognizer results
+// arrive later than the audio they cover, as measured (30 to 120 ms after a finalize).
+
+/// The detector's view of the audio: `through` seconds processed, speech ended at `end`.
+private func audio(_ through: Double, speechEnd end: Double?) -> VoiceActivity {
+    VoiceActivity(through: through, speechEnd: end)
+}
+
+/// Feeds silent-audio updates every 20 ms of audio from `from` to `to` seconds, running the
+/// timers before each one.
+private func silentAudio(_ t: inout UtteranceTracker, from: Double, to: Double, speechEnd: Double?, offsetMs: Int = 0) -> [VoiceEvent] {
+    var out: [VoiceEvent] = []
+    var step = 0
+    while true {
+        let s: Double = from + Double(step) * 0.02
+        if s > to + 0.0001 { break }
+        let ms = Int((s * 1000).rounded()) + offsetMs
+        while let d = t.nextDeadline, d <= at(ms) { out += t.advance(to: d) }
+        out += t.receive(audio(s, speechEnd: speechEnd), at: at(ms))
+        step += 1
+    }
+    return out
+}
+
+@Test func theAudioPauseEndsTheUtteranceBeforeTheNextBurst() throws {
+    var t = UtteranceTracker(settings: .init(endSilenceMs: 500))
+    _ = t.receive(audio(0.5, speechEnd: 0.5), at: at(500))
+    _ = t.receive(heard("Open Slack", 0, 0.7), at: at(700)) // the first burst, before the last word ends
+    _ = t.receive(audio(0.76, speechEnd: 0.76), at: at(760))
+    let quiet = silentAudio(&t, from: 0.78, to: 1.24, speechEnd: 0.76)
+    #expect(ended(quiet) == nil)
+    // 500 ms of silence: the pause is over. Ask the recognizer for its final text now.
+    var e = t.receive(audio(1.26, speechEnd: 0.76), at: at(1260))
+    let asked1: Bool = t.takeFinalizeRequest()
+    #expect(asked1)
+    let again: Bool = t.takeFinalizeRequest()
+    #expect(!again, "asked once")
+    #expect(ended(e) == nil, "the volatile words wait for their final text")
+    e = t.receive(heard("Open Slack.", final: true, 0, 1.26), at: at(1330))
+    let u = try #require(ended(e))
+    #expect(u == Utterance(text: "Open Slack."))
+    #expect(u.endedBy == .audioPause)
+    #expect(u.silenceMs == 500)
+    #expect(u.endPauseMs == 500)
+    #expect(!t.isSpeaking)
+}
+
+@Test func aFinalThatAlreadyCoversTheSpeechEndsItRightAtThePause() throws {
+    var t = UtteranceTracker(settings: .init(endSilenceMs: 500))
+    _ = t.receive(audio(0.76, speechEnd: 0.76), at: at(760))
+    _ = t.receive(heard("Open Slack.", final: true, 0, 0.9), at: at(950))
+    let e = silentAudio(&t, from: 0.96, to: 1.3, speechEnd: 0.76)
+    let u = try #require(ended(e))
+    #expect(u.silenceMs == 500)
+    let asked: Bool = t.takeFinalizeRequest()
+    #expect(!asked, "nothing to ask for")
+}
+
+@Test func finalizeIsAskedOncePerPause() {
+    var t = UtteranceTracker()
+    _ = t.receive(heard("open the notes", 0, 1.0), at: at(1000))
+    _ = t.receive(audio(1.0, speechEnd: 1.0), at: at(1000))
+    _ = silentAudio(&t, from: 1.02, to: 1.7, speechEnd: 1.0)
+    let early: Bool = t.takeFinalizeRequest()
+    #expect(!early, "not before the 800 ms pause is over")
+    _ = silentAudio(&t, from: 1.72, to: 1.8, speechEnd: 1.0)
+    let asked1: Bool = t.takeFinalizeRequest()
+    #expect(asked1)
+    _ = silentAudio(&t, from: 1.82, to: 1.9, speechEnd: 1.0)
+    let asked2: Bool = t.takeFinalizeRequest()
+    #expect(!asked2)
+    _ = t.receive(audio(2.0, speechEnd: 2.0), at: at(2000)) // speech again
+    _ = silentAudio(&t, from: 2.02, to: 2.8, speechEnd: 2.0)
+    let asked3: Bool = t.takeFinalizeRequest()
+    #expect(asked3, "a new pause asks again")
+}
+
+@Test func anEarlyFinalizeCanBeAskedFor() {
+    var t = UtteranceTracker(settings: .init(finalizeAfterMs: 200))
+    _ = t.receive(heard("open the notes", 0, 1.0), at: at(1000))
+    _ = t.receive(audio(1.0, speechEnd: 1.0), at: at(1000))
+    _ = silentAudio(&t, from: 1.02, to: 1.2, speechEnd: 1.0)
+    let asked: Bool = t.takeFinalizeRequest()
+    #expect(asked)
+}
+
+@Test func silenceBeforeAnyWordsStillAsksForTheText() {
+    // A short command: the audio goes quiet before the recognizer's first burst.
+    var t = UtteranceTracker(settings: .init(endSilenceMs: 500))
+    _ = t.receive(audio(0.77, speechEnd: 0.77), at: at(770))
+    _ = silentAudio(&t, from: 0.79, to: 1.27, speechEnd: 0.77)
+    #expect(!t.isSpeaking)
+    let asked: Bool = t.takeFinalizeRequest()
+    #expect(asked)
+}
+
+@Test func aSevenHundredMillisecondPauseMidSentenceDoesNotEndIt() {
+    var t = UtteranceTracker(settings: .init(endSilenceMs: 800))
+    _ = t.receive(heard("Open the notes app", 0, 1.0), at: at(1000))
+    _ = t.receive(audio(1.05, speechEnd: 1.05), at: at(1050))
+    var e = silentAudio(&t, from: 1.07, to: 1.75, speechEnd: 1.05)
+    let split: Bool = t.takeFinalizeRequest()
+    #expect(!split, "a pause shorter than the end pause never splits the recognizer's segment")
+    #expect(ended(e) == nil)
+    // The user goes on.
+    e += t.receive(audio(2.79, speechEnd: 2.79), at: at(2790))
+    e += t.receive(heard("Open the notes app and type hello world", 0, 2.8), at: at(2800))
+    e += silentAudio(&t, from: 2.81, to: 3.59, speechEnd: 2.79)
+    let asked: Bool = t.takeFinalizeRequest()
+    #expect(asked)
+    e += t.receive(heard("Open the notes app, and type hello world.", final: true, 0, 3.59), at: at(3660))
+    let utterances = e.compactMap { if case .utteranceEnded(let u) = $0 { u } else { nil } }
+    #expect(utterances == [Utterance(text: "Open the notes app, and type hello world.")])
+}
+
+@Test func atFiveHundredTheSameMidSentencePauseEndsIt() {
+    var t = UtteranceTracker(settings: .init(endSilenceMs: 500))
+    _ = t.receive(heard("Open the notes app", 0, 1.0), at: at(1000))
+    _ = t.receive(audio(1.05, speechEnd: 1.05), at: at(1050))
+    var e = silentAudio(&t, from: 1.07, to: 1.55, speechEnd: 1.05)
+    e += t.receive(heard("Open the notes app.", final: true, 0, 1.55), at: at(1620))
+    #expect(ended(e) == Utterance(text: "Open the notes app."), "nothing marks it unfinished")
+}
+
+@Test(arguments: [500, 800])
+func wordsThatClearlyGoOnGetALongerPause(pause: Int) {
+    var t = UtteranceTracker(settings: .init(endSilenceMs: pause))
+    _ = t.receive(heard("Open Safari and", 0, 0.98), at: at(990))
+    _ = t.receive(audio(1.0, speechEnd: 1.0), at: at(1000))
+    var e = silentAudio(&t, from: 1.02, to: 1.2, speechEnd: 1.0)
+    e += t.receive(heard("Open Safari and.", final: true, 0, 1.2), at: at(1290))
+    e += silentAudio(&t, from: 1.3, to: 2.0, speechEnd: 1.0) // a whole second of silence
+    #expect(ended(e) == nil, "\"and\" is not the end")
+    #expect(t.isSpeaking)
+}
+
+@Test func theLongerPauseStillEnds() throws {
+    var t = UtteranceTracker(settings: .init(endSilenceMs: 500))
+    _ = t.receive(audio(1.0, speechEnd: 1.0), at: at(1000))
+    _ = t.receive(heard("Open Safari and.", final: true, 0, 1.2), at: at(1290))
+    let e = silentAudio(&t, from: 1.3, to: 2.3, speechEnd: 1.0)
+    let u = try #require(ended(e))
+    #expect(u.endPauseMs == 1200, "the setting plus 700 ms")
+    #expect(u.silenceMs == 1200)
+}
+
+@Test func theExtensionIsCappedByTheBackstop() {
+    let s = UtteranceTracker.Settings(endSilenceMs: 800, resultGapMs: 400)
+    #expect(s.endPause(for: "open safari and") == 1200)
+    #expect(s.endPause(for: "open safari") == 800)
+}
+
+@Test func aCompleteRequestEndsAfterTheShortPause() throws {
+    var settings = UtteranceTracker.Settings(endSilenceMs: 800)
+    settings.shape = { $0.lowercased().hasPrefix("open slack") ? .complete : .unknown }
+    var t = UtteranceTracker(settings: settings)
+    _ = t.receive(heard("Open Slack", 0, 0.7), at: at(700))
+    _ = t.receive(audio(0.76, speechEnd: 0.76), at: at(760))
+    _ = silentAudio(&t, from: 0.78, to: 1.10, speechEnd: 0.76)
+    let early: Bool = t.takeFinalizeRequest()
+    #expect(!early)
+    _ = silentAudio(&t, from: 1.12, to: 1.12, speechEnd: 0.76)
+    let asked: Bool = t.takeFinalizeRequest()
+    #expect(asked, "at 350 ms for words that look finished")
+    let e = t.receive(heard("Open Slack.", final: true, 0, 1.12), at: at(1180))
+    let u = try #require(ended(e))
+    #expect(u.endPauseMs == 350)
+    #expect(u.silenceMs == 360)
+}
+
+@Test func theShortPauseNeverExceedsTheSetting() {
+    var s = UtteranceTracker.Settings(endSilenceMs: 200)
+    s.shape = { _ in .complete }
+    #expect(s.endPause(for: "open slack") == 200)
+    s.endSilenceMs = 800
+    #expect(s.endPause(for: "open slack") == 350)
+}
+
+@Test func withoutTheFinalTextAVolatileResultThatCoversTheSpeechEndsIt() throws {
+    var t = UtteranceTracker(settings: .init(endSilenceMs: 500))
+    _ = t.receive(audio(1.0, speechEnd: 1.0), at: at(1000))
+    _ = t.receive(heard("open notes", 0, 1.3), at: at(1310)) // a burst 300 ms past the speech
+    let e = silentAudio(&t, from: 1.32, to: 1.5, speechEnd: 1.0)
+    #expect(ended(e) == nil, "the volatile words wait for their final text")
+    #expect(t.nextDeadline == at(1800), "the pause was heard at 1500: 300 ms grace")
+    let u = try #require(ended(t.advance(to: at(1800))))
+    #expect(u.text == "open notes")
+    #expect(u.endedBy == .audioPause)
+}
+
+@Test func anOlderVolatileResultNeverEndsIt() throws {
+    // The newest burst came before the last words: it may lack them. Wait for the final.
+    var t = UtteranceTracker(settings: .init(endSilenceMs: 500))
+    _ = t.receive(heard("work out 58 times 3", 0, 0.98), at: at(990))
+    _ = t.receive(audio(1.0, speechEnd: 1.0), at: at(1000))
+    _ = silentAudio(&t, from: 1.02, to: 1.5, speechEnd: 1.0)
+    _ = t.takeFinalizeRequest()
+    #expect(ended(t.advance(to: at(1800))) == nil)
+    let again: Bool = t.takeFinalizeRequest()
+    #expect(again, "asks once more")
+    let late = t.receive(heard("Work out 58 times 37.", final: true, 0, 1.5), at: at(2100))
+    let u = try #require(ended(late))
+    #expect(u.text == "Work out 58 times 37.")
+    #expect(u.endedBy == .audioPause)
+}
+
+@Test func theAudioPauseNeedsSpeechInTheAudio() {
+    // The detector heard nothing (a quiet voice): the recognizer's own clock rules.
+    var t = UtteranceTracker(settings: .init(endSilenceMs: 500))
+    _ = t.receive(audio(0.2, speechEnd: nil), at: at(200))
+    _ = t.receive(heard("open notes", 0, 1.08), at: at(1090))
+    let e = silentAudio(&t, from: 1.1, to: 1.9, speechEnd: nil)
+    #expect(ended(e) == nil)
+    let asked9: Bool = t.takeFinalizeRequest()
+    #expect(!asked9)
+}
+
+@Test func speechInAnEarlierUtteranceDoesNotCount() throws {
+    var t = UtteranceTracker(settings: .init(endSilenceMs: 500))
+    _ = t.receive(audio(0.8, speechEnd: 0.8), at: at(800))
+    _ = t.receive(heard("Open Slack.", final: true, 0, 1.0), at: at(1000))
+    let first = silentAudio(&t, from: 1.02, to: 1.4, speechEnd: 0.8)
+    #expect(ended(first)?.text == "Open Slack.")
+    // New words the detector did not hear: its silence since 0.8 s is not their pause.
+    let next = t.receive(heard(" scroll down", 1.0, 2.5), at: at(2500))
+    #expect(next.first == .speechStarted)
+    let e = silentAudio(&t, from: 2.52, to: 3.0, speechEnd: 0.8)
+    #expect(ended(e) == nil)
+}
+
+@Test func wordsAfterTheDetectedEndTurnTheAudioPauseOff() {
+    // The final text has a word that starts after the detector said speech ended: it
+    // missed quiet speech, so the audio pause no longer counts for this utterance.
+    var t = UtteranceTracker(settings: .init(endSilenceMs: 500))
+    _ = t.receive(heard("open notes", 0, 0.98), at: at(990))
+    _ = t.receive(audio(1.0, speechEnd: 1.0), at: at(1000))
+    _ = silentAudio(&t, from: 1.02, to: 1.6, speechEnd: 1.0)
+    let r = TranscriptResult(text: "Open notes and mail.", isFinal: true, start: 0, end: 1.6, lastWordStart: 1.38)
+    _ = t.receive(r, at: at(1610))
+    let e = silentAudio(&t, from: 1.62, to: 2.2, speechEnd: 1.0)
+    #expect(ended(e) == nil)
+    #expect(t.isSpeaking)
+}
+
+@Test func theAudioPauseMakesTheStableDraftOnceTheWordsAreIn() {
+    var t = UtteranceTracker(settings: .init(endSilenceMs: 800))
+    _ = t.receive(heard("send Clay a message saying I am", 0, 2.04), at: at(2040))
+    _ = t.receive(audio(2.2, speechEnd: 2.2), at: at(2200))
+    var e = silentAudio(&t, from: 2.22, to: 2.6, speechEnd: 2.2)
+    #expect(stable(e).isEmpty, "400 ms of silence, but the words so far may lack the last ones")
+    e = t.receive(heard("send Clay a message saying I am running late", 0, 2.96), at: at(2960))
+    #expect(stable(e) == ["send Clay a message saying I am running late"], "the burst covers the speech")
+    e = silentAudio(&t, from: 2.98, to: 2.98, speechEnd: 2.2)
+    #expect(stable(e).isEmpty, "once per set of words")
+    #expect(ended(e) == nil)
+}
+
+@Test func theRecognizersPauseWaitsWhileTheAudioShowsAShortPause() {
+    // The recognizer's clock says 1 s without new words, but the audio says the user
+    // has been quiet only 300 ms (the words came late): not the end yet.
+    var t = UtteranceTracker(settings: .init(endSilenceMs: 800))
+    _ = t.receive(heard("open the", 0, 1.0), at: at(1000))
+    _ = t.receive(audio(1.7, speechEnd: 1.7), at: at(1700))
+    _ = t.receive(audio(2.0, speechEnd: 1.7), at: at(2000))
+    let e = t.receive(heard("open the", 0, 2.0), at: at(2000))
+    #expect(ended(e) == nil)
+    #expect(ended(t.advance(to: at(2300))) == nil)
+}
+
+@Test func speechInTheAudioKeepsAnEndingGoing() {
+    var t = UtteranceTracker(settings: .init(endSilenceMs: 800))
+    _ = t.receive(audio(0.7, speechEnd: 0.7), at: at(700))
+    _ = t.receive(heard("open notes", 0, 0.7), at: at(700))
+    _ = t.receive(heard("open notes", 0, 1.5), at: at(1500)) // the recognizer's pause
+    _ = t.receive(audio(1.5, speechEnd: 1.5), at: at(1500)) // but the user speaks again
+    #expect(ended(t.advance(to: at(1800))) == nil)
+}
+
+@Test func theAudioPauseCanBeTurnedOff() {
+    var t = UtteranceTracker(settings: .init(endSilenceMs: 500, audioPause: false))
+    _ = t.receive(audio(1.0, speechEnd: 1.0), at: at(1000))
+    _ = t.receive(heard("Open Slack.", final: true, 0, 1.1), at: at(1100))
+    let e = silentAudio(&t, from: 1.1, to: 2.0, speechEnd: 1.0)
+    #expect(ended(e) == nil)
+    let asked10: Bool = t.takeFinalizeRequest()
+    #expect(!asked10)
+}
+
+@Test func theRecognizerPauseAndTheBackstopSayWhichRuleEnded() throws {
+    var a = UtteranceTracker()
+    _ = a.receive(heard("open notes", 0, 0.7), at: at(0))
+    _ = a.receive(heard("open notes", 0, 1.5), at: at(1000))
+    let byRecognizer = try #require(ended(a.receive(heard("Open notes.", final: true, 0, 0.9), at: at(1050))))
+    #expect(byRecognizer.endedBy == .recognizerPause)
+    #expect(byRecognizer.silenceMs == 800)
+    var b = UtteranceTracker()
+    _ = b.receive(heard("open notes", 0, 0.7), at: at(0))
+    let byBackstop = try #require(ended(b.advance(to: at(2300))))
+    #expect(byBackstop.endedBy == .backstop)
+    var c = UtteranceTracker()
+    _ = c.receive(heard("open notes", 0, 0.7), at: at(0))
+    #expect(ended(c.flush())?.endedBy == .stopped)
+}
+
+@Test func theRecognizerPauseUsesTheShapeToo() {
+    // No audio updates: "and" still gets the longer pause on the recognizer's clock.
+    var t = UtteranceTracker(settings: .init(endSilenceMs: 800))
+    var e = t.receive(heard("Open Safari and", 0, 1.09), at: at(1090))
+    e += t.receive(heard("Open Safari and.", 0, 2.05), at: at(2050))
+    e += t.receive(heard("Open Safari and.", final: true, 0, 1.3), at: at(2090))
+    #expect(ended(e) == nil, "0.96 s is shorter than 1.5 s")
+    e += t.receive(heard(" go to", 1.3, 3.0), at: at(3000))
+    #expect(ended(e) == nil)
+}
+
+@Test(arguments: [
+    ("open safari and", SpeechShape.unfinished), ("Open Safari and.", .unfinished), ("send it to", .unfinished),
+    ("move the", .unfinished), ("um", .unfinished), ("so", .unfinished), ("it says that", .unfinished),
+    ("open slack", .unknown), ("scroll down.", .unknown), ("", .unknown), ("press command K", .unknown),
+])
+func theDefaultShapeMarksTrailingConnectives(text: String, shape: SpeechShape) {
+    #expect(SpeechShape.trailingConnective(text) == shape)
+}
+
+@Test func punctuationForTheSilenceBeforeASegmentIsDropped() {
+    var t = UtteranceTracker()
+    _ = t.receive(heard("Open Safari and...", final: true, 0, 1.4), at: at(1400))
+    _ = t.receive(heard(", .. Go to the weather page.", final: true, 1.4, 3.6), at: at(3600))
+    #expect(t.draft.text == "Open Safari and... Go to the weather page.")
+    _ = t.flush()
+    let e = t.receive(heard(".. Scroll down", 3.6, 5.0), at: at(5000))
+    #expect(drafts(e) == ["Scroll down"])
+    #expect(UtteranceTracker.dropLeadingNonWords("....").isEmpty)
+}
+
+@Test func aFinalOfPunctuationAloneKeepsTheWordsHeard() {
+    // Measured after a finalize: the volatile result had the words, the final only "...".
+    var t = UtteranceTracker()
+    _ = t.receive(heard("Open Safari in.", final: true, 0, 1.98), at: at(2000))
+    _ = t.receive(heard("Go to the weather page", 1.98, 3.97), at: at(4000))
+    _ = t.receive(heard("...", final: true, 1.98, 4.02), at: at(4100))
+    #expect(t.draft.text == "Open Safari in. Go to the weather page")
+    // An empty final still retracts the guess (noise).
+    var u = UtteranceTracker()
+    _ = u.receive(heard("uh", 0, 0.3), at: at(300))
+    _ = u.receive(heard("", final: true, 0, 0.5), at: at(500))
+    #expect(u.draft.isEmpty)
+}

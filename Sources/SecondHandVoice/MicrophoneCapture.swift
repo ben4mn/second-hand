@@ -3,16 +3,12 @@ import Foundation
 import SecondHandProtocol
 import Synchronization
 
-/// The microphone through `AVAudioEngine`: an input tap whose buffers are converted to
-/// the transcriber's format, a level for the meter, and (while `rawAudio` is on) 16-bit
-/// mono chunks for live model sessions. Nothing is stored or logged.
+/// The microphone through `AVAudioEngine`: an input tap whose buffers go through
+/// `AudioInputPath` (the level for the meter, the voice-activity detector, the buffer
+/// converted to the transcriber's format and, while `rawAudio` is on, 16-bit mono chunks
+/// for live model sessions). Nothing is stored or logged.
 final class MicrophoneCapture: Sendable {
-    struct Handlers: Sendable {
-        /// A buffer in the transcriber's format.
-        var buffer: @Sendable (AVAudioPCMBuffer) -> Void
-        var level: @Sendable (Double) -> Void
-        var chunk: @Sendable (AudioChunk) -> Void
-    }
+    typealias Handlers = AudioInputPath.Handlers
 
     private let engine = EngineBox()
     private let raw = SharedFlag()
@@ -33,24 +29,10 @@ final class MicrophoneCapture: Sendable {
             let input = engine.inputNode
             let hardware = input.outputFormat(forBus: 0)
             guard hardware.sampleRate > 0, hardware.channelCount > 0 else { throw MicrophoneError.noInputDevice }
-            guard let rawFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rawSampleRate, channels: 1, interleaved: false) else {
-                throw MicrophoneError.noInputDevice
-            }
-            let toAnalyzer = AudioConverter(from: hardware, to: analyzerFormat)
-            let toRaw = AudioConverter(from: hardware, to: rawFormat)
-            let meter = Throttle(seconds: 1.0 / 15)
             let raw = self.raw
-            let rate = rawSampleRate
-            input.installTap(onBus: 0, bufferSize: 1024, format: hardware) { @Sendable buffer, _ in
-                if let ch = buffer.floatChannelData, meter.due() {
-                    let rms = AudioLevel.rms(UnsafeBufferPointer(start: ch[0], count: Int(buffer.frameLength)))
-                    handlers.level(AudioLevel.level(rms: rms))
-                }
-                if let converted = toAnalyzer.convert(buffer) { handlers.buffer(converted) }
-                if raw.value, let mono = toRaw.convert(buffer), let ch = mono.floatChannelData {
-                    handlers.chunk(PCM.chunk(UnsafeBufferPointer(start: ch[0], count: Int(mono.frameLength)), sampleRate: rate))
-                }
-            }
+            let path = try AudioInputPath(input: hardware, analyzer: analyzerFormat, rawSampleRate: rawSampleRate,
+                                          rawAudio: { raw.value }, handlers: handlers)
+            input.installTap(onBus: 0, bufferSize: 1024, format: hardware) { @Sendable buffer, _ in path.process(buffer) }
             engine.prepare()
             do {
                 try engine.start()
@@ -91,6 +73,65 @@ private final class EngineBox: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return try body(engine)
+    }
+}
+
+/// What the microphone tap does with each buffer, in order: the level for the meter (15 a
+/// second), the buffer converted to the analyzer's format, the voice-activity detector
+/// (`VoiceActivity` updates: the first one of each stretch of speech, then one per buffer
+/// of silence, for up to 10 s), and while raw audio is on a 16-bit mono chunk. Used from
+/// one thread at a time (the audio thread); a file replayed in place of the microphone goes
+/// through the same path. Nothing is stored.
+final class AudioInputPath: @unchecked Sendable {
+    struct Handlers: Sendable {
+        /// A buffer in the transcriber's format.
+        var buffer: @Sendable (AVAudioPCMBuffer) -> Void
+        var level: @Sendable (Double) -> Void
+        var chunk: @Sendable (AudioChunk) -> Void
+        /// Speech or silence in the audio, on the audio clock.
+        var activity: @Sendable (VoiceActivity) -> Void = { _ in }
+    }
+
+    private let toAnalyzer: AudioConverter
+    private let toRaw: AudioConverter
+    private let rawAudio: @Sendable () -> Bool
+    private let rawSampleRate: Double
+    private let handlers: Handlers
+    private let meter = Throttle(seconds: 1.0 / 15)
+    private var detector = VoiceActivityDetector()
+    private var lastSent: VoiceActivity?
+
+    init(input: AVAudioFormat, analyzer: AVAudioFormat, rawSampleRate: Double, rawAudio: @escaping @Sendable () -> Bool,
+         handlers: Handlers) throws(MicrophoneError) {
+        guard let rawFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rawSampleRate, channels: 1, interleaved: false) else {
+            throw MicrophoneError.noInputDevice
+        }
+        toAnalyzer = AudioConverter(from: input, to: analyzer)
+        toRaw = AudioConverter(from: input, to: rawFormat)
+        self.rawAudio = rawAudio
+        self.rawSampleRate = rawSampleRate
+        self.handlers = handlers
+    }
+
+    func process(_ buffer: AVAudioPCMBuffer) {
+        let samples = buffer.floatChannelData.map { UnsafeBufferPointer(start: $0[0], count: Int(buffer.frameLength)) }
+        if let samples, meter.due() { handlers.level(AudioLevel.level(rms: AudioLevel.rms(samples))) }
+        // Fed before the detector reports, so a finalize it leads to covers this buffer.
+        if let converted = toAnalyzer.convert(buffer) { handlers.buffer(converted) }
+        if let samples { report(detector.process(samples, sampleRate: buffer.format.sampleRate)) }
+        if rawAudio(), let mono = toRaw.convert(buffer), let ch = mono.floatChannelData {
+            handlers.chunk(PCM.chunk(UnsafeBufferPointer(start: ch[0], count: Int(mono.frameLength)), sampleRate: rawSampleRate))
+        }
+    }
+
+    /// Sends the first update of each stretch of speech and every update of the silence after
+    /// it, for up to 10 s.
+    private func report(_ a: VoiceActivity) {
+        guard let silence = a.silenceMs else { return }
+        if a.speaking, lastSent?.speaking == true { return }
+        if !a.speaking, silence > 10_000 { return }
+        lastSent = a
+        handlers.activity(a)
     }
 }
 

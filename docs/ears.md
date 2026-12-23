@@ -182,10 +182,12 @@ I stop talking" on (a request that waits for Run opens nothing; a stable draft t
 with a planner). While a session that stays open waits for the next request, the words go to
 it. The agent loop then may (docs/agent-loop.md, "Starting while the user talks"):
 
-- open the app the words begin with, once, as soon as a complete "open <app>" clause is
-  followed by "and" or "then" and one more word, or the draft is stable; only `open-app`,
-  through the same safety review and protected-app block, never a key, a scroll, a click or
-  typing;
+- open the app the words begin with, once per utterance, as soon as a complete "open <app>"
+  clause is followed by "and" or "then" and one more word, or the draft is stable and no
+  installed app's name goes on from the spoken one ("open Safari" waits while "Safari Technology
+  Preview" is installed: `EarlyStart.isNamePrefixOfLonger`, which the speech module may use to
+  judge whether such words end a sentence); only `open-app`, through the same safety review and
+  protected-app block, never a key, a scroll, a click or typing;
 - on a stable draft that is not a quick request, send the request's first model turn with the
   draft as its text and hold its reply; when the utterance ends with the same words (ignoring
   case, spaces and punctuation) the held commands run at once, with no second call. Other

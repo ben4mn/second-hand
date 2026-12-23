@@ -852,31 +852,45 @@ limit as before. Two things may start:
 - **The app the request begins with opens.** When the words so far begin with a clause that is
   a complete quick `open-app` request ("open Slack", "switch to Safari", Quick requests above)
   and either a joiner ("and", "then", "and then") with at least one more word follows it, or the
-  draft is stable (`EarlyStart.openClause`), the loop opens that app at once, one time per
-  utterance, when the name is exactly one app (`QuickRequests.resolvePlan`). It runs as a
-  model's `open-app` does (`process`, `runOpenApp`): the same lookup, safety review,
-  protected-app and own-app blocks, audit line and user-input-wins watch, in a step of its own
-  that shows no receipt, never asks for an OK (one that would need it does not run early) and
-  leaves no note; Hands stops watching when it ends (`earlyStepReason`). Only `open-app`, only
-  with `quickRequests`: a key, a scroll, a click or typing never runs on a partial sentence.
-  When the request starts it waits for that step to end. If the request still begins with that
-  clause, a quick chain runs only its other parts ("open Slack and press command k" presses the
-  key, its focus read as after an `open-app` in the chain, rule 3; "open Slack" alone finishes
-  with the step's summary), and a request for the model has the note "While the user was still
-  speaking, Second Hand ran the start of this request itself, without asking you: Opened Slack.
-  Do not open that app again. Look at the picture and do the rest of the request."
-  (`EarlyStart.openedNote`). If the recognizer changed its mind and the request no longer
-  begins with it, nothing is undone and nothing is said: the model sees the screen.
+  draft is stable (`EarlyStart.openClauseParts`), the loop opens that app at once, when the name
+  is exactly one app (`QuickRequests.resolvePlan`). After a pause with no joiner it opens only
+  when no installed app's name goes on from the spoken one: "open Safari" (pause) does not open
+  Safari while "Safari Technology Preview" is installed (`EarlyStart.isNamePrefixOfLonger`, over
+  `AppLauncher.installedAppNames()`); when the launcher does not know the installed names (nil,
+  the default), a pause with no joiner opens nothing. One open per utterance, whatever comes of
+  it (in front, blocked, timed out, waiting for an OK): a later draft that names another app
+  opens nothing. It runs as a model's `open-app` does (`process`, `runOpenApp`): the same lookup,
+  safety review, protected-app and own-app blocks and audit line, in a step of its own that
+  shows no receipt, never asks for an OK (one that would need it does not run early) and leaves
+  no note; Hands stops watching when it ends (`earlyStepReason`). The user's own mouse or
+  keyboard input during it ends it, as for any command (the interrupt monitor runs from the
+  step on, also before the first request). Only `open-app`, only with `quickRequests`: a key, a
+  scroll, a click or typing never runs on a partial sentence. The request waits for that step to
+  end once it has started (the state is `thinking`), so a stop then stops the request and the
+  open; anything that ends the words without a request (the end words, a double Escape, nothing
+  said, `maxSpeechWaitMs`, the idle limit, a stop or Close) ends a running open where it is, and
+  nothing more of that utterance runs. If the request still begins with that clause and the app
+  is still in front, a quick chain runs only its other parts ("open Slack and press command k"
+  presses the key, its focus read as after an `open-app` in the chain, rule 3; "open Slack" alone
+  finishes with the step's summary), and a request for the model has the note "While the user
+  was still speaking, Second Hand ran the start of this request itself, without asking you:
+  Opened Slack. Do not open that app again. Look at the picture and do the rest of the request."
+  (`EarlyStart.openedNote`). If the app is no longer in front, a chain opens it again and the
+  model is told nothing. If the recognizer changed its mind and the request no longer begins
+  with it, nothing is undone and nothing is said: the model sees the screen.
 - **The first model turn goes out on a pause.** A stable draft that is not a quick request
   sends the request's first actor turn with the draft as its text: picture, element list,
   focus line and the notes that turn would carry (`.nextRequest`, the early `open-app`'s note,
-  the quick requests the actor never saw), after the early `open-app` if one runs, and while a
-  session waits, a picture taken then (`waitForPicture`). Its reply is read as it streams
+  the quick requests the actor never saw), after the early `open-app` if one runs: then with a
+  picture taken after that open ended and the screen settled (`settleAfterTurn`, not counted in
+  the request's `settleMs`); otherwise, while a session waits, a picture taken then
+  (`waitForPicture`). Its reply is read as it streams
   (`sendTurn`, `SentTurn`) but nothing of it is taken: no command runs, no `say`, question,
   confirmation or `done` shows, no receipt, audit line, thought or `turnStarted`, no state
   change. When the request starts (`takeEarlyStart`) and its words equal the draft's
-  (`EarlyStart.normalized`: case, spaces and punctuation, except a mark between two letters or
-  digits), that turn is the request's first: its held commands run at once and it goes on as a
+  (`EarlyStart.normalized`: case and spaces, and only `. , ! ? ; :` and quotation marks outside a
+  word; every other mark counts, so "by 50" is not "by 50%" and "to 5" is not "to -5"), that turn
+  is the request's first: its held commands run at once and it goes on as a
   normal turn, numbered 1 when the request starts, its settle wait the request's. It is still
   checked when the turn begins: the same text, receipts and notes as the turn would send, and
   the same app and window in front (`TargetIdentifying`); otherwise it is taken back and the

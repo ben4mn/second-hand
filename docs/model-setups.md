@@ -29,7 +29,11 @@ nothing sent since the last retraction it does nothing, so a second call is safe
 provider already reported stay counted. The three HTTP sessions conform (Anthropic, OpenAI
 Responses, and the OpenAI-compatible one that Gemini and local servers use); a session that
 does not, or a wrapper around one (`canRetract` false), gets no model call before the user
-has finished speaking (docs/agent-loop.md, "Starting while the user talks").
+has finished speaking (docs/agent-loop.md, "Starting while the user talks"). The screen line
+("Screen is sent to ... while a task runs and while you talk", `ScreenDestination`) says "and
+while you talk" exactly when "Start while I'm still talking" is on and either a planner is set,
+or the actor's session can take a turn back and a request can start while spoken ("Run when I
+stop talking" for the first, "Keep the session open after a task" for the next).
 
 ## Catalog
 

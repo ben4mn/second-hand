@@ -11,11 +11,14 @@ On-device speech needs macOS 26. On macOS 15 the source reports "Needs macOS 26"
 app disables its voice controls with that reason, and the microphone never turns on.
 
 ```
-microphone (AVAudioEngine input tap, 1024-frame buffers, hardware format)
+microphone (AVAudioEngine input tap, 1024-frame buffers, hardware format) ─► AudioInputPath
   ├─ AudioLevel (RMS, -55...-10 dBFS) ─────────────────────────► .level, 15 a second
   ├─ AVAudioConverter ─► SpeechAnalyzer.bestAvailableAudioFormat (16 kHz Int16 mono here)
-  │     └─ SpeechAnalyzer + SpeechTranscriber ─► volatile and final results
-  │           └─ UtteranceTracker ─► .speechStarted, .draft, .stableDraft, .utteranceEnded
+  │     └─ SpeechAnalyzer + SpeechTranscriber ─► volatile and final results ─┐
+  ├─ VoiceActivityDetector ─► VoiceActivity (speech ended at, audio heard through) ─┤
+  │                                                                                 ▼
+  │     UtteranceTracker ─► .speechStarted, .draft, .stableDraft, .utteranceEnded
+  │                     └─► finalize request ─► SpeechAnalyzer.finalize(through: nil)
   └─ rawAudio on: AVAudioConverter ─► 16 kHz Float32 mono ─► PCM Int16 ─► .audio(AudioChunk)
 ```
 
@@ -34,7 +37,7 @@ One single-consumer `events` stream of `VoiceEvent`:
 | `speechStarted` | The first words of an utterance were recognized. |
 | `draft(VoiceDraft)` | The utterance so far: `finalized` text plus the `volatile` tail. |
 | `stableDraft(String)` | The words have not changed for a while: a good moment to plan ahead. |
-| `utteranceEnded(Utterance)` | The user paused: `text` (empty for noise) and `isStopCommand`; for the timing log, `lastWordsAt` (when its last new words were recognised) and `endPauseMs` (the end pause in force), nil when a source does not say. Two utterances are equal when `text` and `isStopCommand` are. |
+| `utteranceEnded(Utterance)` | The user paused: `text` (empty for noise) and `isStopCommand`; for the timing log, `lastWordsAt` (when its last new words were recognised), `endPauseMs` (the end pause in force), `silenceMs` (the silence measured) and `endedBy` (`UtteranceEndRule`, a number), nil when a source does not say. Two utterances are equal when `text` and `isStopCommand` are. |
 | `audio(AudioChunk)` | Raw 16-bit mono PCM, only while `rawAudio` is on. |
 | `error(String)` | Safe to show; never contains audio or recognized text. |
 
@@ -53,8 +56,12 @@ One single-consumer `events` stream of `VoiceEvent`:
   `SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith:)` and fed as
   `AnalyzerInput`; a format the analyzer does not expect gives no error and no text.
   `stopListening` calls `finalizeAndFinishThroughEndOfInput()` (at most 2 s) so the last
-  volatile words are finalized. File: `analyzeSequence(from:)` then
-  `finalizeAndFinish(through:)`.
+  volatile words are finalized. While listening, `LiveTranscription.finalize()` calls
+  `finalize(through: nil)` when the tracker asks (the end pause is over). File:
+  `analyzeSequence(from:)` then `finalizeAndFinish(through:)`.
+- Final results carry a time range per word (`audioTimeRange` on each run); the tracker
+  reads the start of the last word (`TranscriptResult.lastWordStart`). Volatile results give
+  every run the whole range, and the last word's range runs on to the end of the result.
 - Only macOS 26.0 symbols are used (checked against the 26.5 SDK interface, which
   annotates nothing newer). `AnalyzerInputConverter` and `CaptureInputSequenceProvider`
   are macOS 27 and are not used.
@@ -71,6 +78,25 @@ Measured on macOS 26.7 (Apple silicon), speech made with `say` and fed at real s
 - When the user stops, the next burst repeats the words over a longer range
   (`0.00-6.69` after `0.00-5.89`), then the final result follows within about 50 ms,
   with per-word time ranges and corrections ("endty Hello" became "end type hello.").
+- The recognizer sends nothing while the words do not change. After the last new words,
+  a further result comes only if the next burst changes something (often just a full
+  stop); otherwise nothing comes and only the backstop ends the utterance (3.3 s and 3.8 s
+  after the speech in the measurements below).
+- `finalize(through: nil)` gives the final text 30 to 120 ms after the call (median about
+  60 ms on the ten test sentences). It splits the recognizer's segment: words said after
+  the split are recognized without the words before them, and worse. Measured on "Open
+  the notes app [700 ms] and type hello world" finalized in the pause: "And Taipello
+  World", and in two of six runs a final of "...." in place of the words; "Open Safari
+  and [1 s] ..." finalized after "and" gave "Open Safari in." The next segment also tends
+  to start with punctuation for the silence before it (`..`, `, ..`).
+- Other options, on the ten test sentences (`say`, fed at real speed): smaller buffers
+  (256 frames) and the `progressiveTranscription` preset change nothing (bursts 920 to
+  1030 ms apart); without `.fastResults` there are no volatile results until the end.
+  `DictationTranscriber` with `progressiveShortDictation` sends results 240 to 480 ms
+  apart (median), the full text 70 to 350 ms after the speech, with the same words on all
+  ten but no punctuation and other formatting ("58×37", "Press command, K"); its own
+  final comes about 2 s after the speech. Not used yet: it is a different model with its
+  own asset, and the change needs its own live check.
 - After a final result, the next volatile range starts where that final ended (1.32 s),
   before the new speech (about 2.9 s).
 - The default system voice transcribes well; the compact `Samantha` voice did not
@@ -80,29 +106,114 @@ Measured on macOS 26.7 (Apple silicon), speech made with `say` and fed at real s
 
 Pure and clock-driven: the caller passes the time in and calls `advance(to:)` at
 `nextDeadline`, so the rules are unit-tested on explicit instants (including replays of
-the measured bursts above).
+the measured bursts above). Two inputs: recognizer results (`receive(_: TranscriptResult, at:)`)
+and the voice-activity detector's view of the raw audio (`receive(_: VoiceActivity, at:)`).
+One output besides events: `takeFinalizeRequest()`, true once when the source should ask
+the recognizer for its final text now (`LiveTranscription.finalize()`).
 
 | Rule | Default |
 |---|---|
 | Speech starts with the first result that has letters or digits. | |
-| The draft is every final result of the utterance plus the newest volatile one. | |
-| Stable draft: the recognizer has processed `stableMs` of audio past the last change of words (case and punctuation ignored), with at least `minStableWords`; confirmed `stableGraceMs` later (new words in that time cancel it); once per set of words, so a pause that goes on does not send it again. | 400 ms, 3 words, 100 ms |
-| End: the recognizer has processed `endSilenceMs` of audio past the last change of words, and the final text is in. | 800 ms |
-| After that pause, wait up to `finalGraceMs` for the final result; new words in that time keep the utterance going. | 300 ms |
+| The draft is every final result of the utterance plus the newest volatile one. Punctuation a segment starts with (`..`, `, ..`, for the silence before it) is dropped. | |
+| The end pause depends on the words so far (`shape`, see below): `shortPauseMs` (at most `endSilenceMs`) when they look finished, `endSilenceMs` (the user's setting) when it cannot tell, `endSilenceMs + unfinishedExtraMs` (the extra at most `resultGapMs`) when they clearly go on. | 300 ms, the setting, + 700 ms |
+| Audio pause: the silence since speech last ended in the raw audio (`VoiceActivityDetector`). When it reaches the end pause less `finalizeLeadMs`, the recognizer is asked for its final text at once (once per pause). The utterance ends when the silence has reached the end pause and the final text covers the speech. | lead 0 ms |
+| Without that final text `finalGraceMs` after the pause, the utterance ends on a volatile result that covers the speech by 0.25 s or more, never on an older one; failing that, the recognizer is asked once more and the rules below decide. | 300 ms |
+| The audio pause counts only for speech the detector heard after the last utterance ended, and not for an utterance whose final text has a word that starts more than 0.2 s after the detected end of speech (the detector missed quiet speech). `audioPause` turns it off. | on |
+| Recognizer pause: the recognizer has processed the end pause of audio past the last change of words, and the final text is in (or `finalGraceMs` has passed). It does not end an utterance while the audio shows a pause that is still shorter than the end pause, and speech in the audio cancels it. | |
 | A final result that only corrects words already heard (no new audio) is not new speech. | |
+| Stable draft, once per set of words, with at least `minStableWords`: the audio has been silent for `stableMs` and the text covers the speech (a final, or a volatile result past it); or, on the recognizer's clock, `stableMs` of audio past the last change of words, confirmed `stableGraceMs` later (new words in that time cancel it). An end due at the same time sends only the end. | 400 ms, 3 words, 100 ms |
 | Backstop: no result at all for `endSilenceMs + resultGapMs` of wall time. | 2.3 s |
 | Results inside the audio of the last ended utterance are late corrections and are ignored; a result that repeats it from its start loses those words. | |
 | An utterance of only "stop" or "cancel" (up to three times, any case and punctuation) is a stop command. | |
-| The utterance carries when the result that last changed its words arrived (`lastWordsAt`) and `endSilenceMs` (`endPauseMs`). A spoken request writes them to the timing log as `lastSpeechToRequestMs` and `speechEndPauseMs` (docs/agent-loop.md): a next request in a session that stays open through `userFinishedSpeaking`, the first one through `VoiceHooks.commitSpoken` (the app passes the utterance to `Session.run(task:spoken:)`). Numbers only, never the words. | |
+| The utterance carries when the result that last changed its words arrived (`lastWordsAt`), the end pause in force (`endPauseMs`, shape included), the silence measured when it ended (`silenceMs`, in the audio for the audio pause) and the rule that ended it (`endedBy`: 1 audio pause, 2 recognizer pause, 3 backstop, 4 stopped). A spoken request writes `lastWordsAt` and `endPauseMs` to the timing log as `lastSpeechToRequestMs` and `speechEndPauseMs` (docs/agent-loop.md): a next request in a session that stays open through `userFinishedSpeaking`, the first one through `VoiceHooks.commitSpoken` (the app passes the utterance to `Session.run(task:spoken:)`). Numbers only, never the words. | |
 
-Both pauses are measured on the recognizer's audio clock because of the bursts: a
-wall-clock "no result for 800 ms" rule ended utterances between two bursts, in the
-middle of a sentence (seen in the live test), and a wall-clock stable rule fired on
-almost every burst, each time a new planner call with a screenshot. Now a 10-second
-request spoken without a pause makes no stable draft, and a stable draft comes only
-from a real pause of 0.4 s or more. An utterance ends about one burst (roughly a second)
-after the last word; when the pause and the final text arrive together it ends without
-a stable draft. The user setting "End-of-speech pause" is `endSilenceMs`.
+`shape` is a hook, `@Sendable (String) -> SpeechShape` (`.complete`, `.unfinished`,
+`.unknown`), called with the draft's text and never logged. The default,
+`SpeechShape.trailingConnective`, says `.unfinished` when the last word is one of "and",
+"then", "to", "the", "a", "an", "in", "on", "for", "with", "of", "so", "but", "or", "um",
+"uh", "like", "that", and `.unknown` otherwise; it never says `.complete`. A grammar that
+knows when a request is finished plugs in here (`Settings.shape`); `Settings` equality
+ignores it.
+
+Neither pause is measured on the wall clock: the recognizer's results come in bursts
+about a second apart, so a wall-clock "no result for 800 ms" rule ended utterances between
+two bursts, in the middle of a sentence, and a wall-clock stable rule fired on almost every
+burst (each time a planner call with a screenshot). A 10-second request spoken without a
+pause makes no stable draft. The user setting "End-of-speech pause" is `endSilenceMs`.
+
+## Voice activity (`VoiceActivityDetector`)
+
+A small detector on the raw samples of each microphone buffer (channel 0, hardware rate),
+in `AudioInputPath` next to the level meter, after the buffer is fed to the analyzer (so a
+finalize it leads to covers that buffer). Pure: samples in, `VoiceActivity` out
+(`through`, the audio processed; `speechEnd`, where the newest speech ended). The clock is
+samples counted, the same audio clock the recognizer's ranges use.
+
+| Rule | Default |
+|---|---|
+| Frames of `frameMs`; a frame is loud when its level is `thresholdDB` above the noise floor and above `minimumDB`. | 10 ms, 10 dB, -62 dBFS |
+| The floor falls to quieter frames at once (half the gap a frame) and rises slowly through frames that are not loud (2 % of the gap a frame). | |
+| Loud audio that stays within `steadyRangeDB` for `steadyMs` is noise (a fan, a hum): it becomes the floor, and the speech end goes back to where it was before it began. Speech always rises and falls between syllables. | 6 dB, 1 s |
+| After `onsetGapMs` of silence, speech starts again only with `onsetMs` of loud frames in a row, so a click does not restart the silence. Inside speech every loud frame counts. | 150 ms, 30 ms |
+| Updates: the first of each stretch of speech, then one per buffer of silence for up to 10 s. | |
+
+Tested on synthetic buffers: silence, tone bursts standing in for syllables, steady noise
+under them (-42 dBFS), a fan that starts after the speech, a 60 Hz hum, a 5 ms click,
+quiet speech (-45 dBFS over a -65 dBFS floor), and any buffer size. Not tested on a real
+microphone: its floor, its tap's real buffer size (the end is as late as one buffer) and
+non-steady noise (music, other voices, which count as speech, so the recognizer's own
+pause ends the utterance as before).
+
+## The end of speech, measured
+
+`SH_EARS_TIMING=1 swift test --filter EarsTimingTests` plays ten sentences made with `say`
+through the microphone's own path (`AudioInputPath`, 21 ms buffers), the on-device
+transcriber and `LiveVoiceSource` on its real timers, at real speed, then 4.5 s of silence,
+with no microphone and no sound. It prints one table per variant and end pause
+(`SH_EARS_VARIANTS`, `SH_EARS_PAUSES`; `SH_EARS_TRACE=1` prints every result and event).
+Times are ms after the true end of speech, measured from the samples (the last 10 ms frame
+above -50 dBFS); a negative end means the utterance ended inside the sentence. s08 has a 700 ms pause in the middle, s09 stops on "and" for 1 s, s10 is
+20 words with a 340 ms pause at its comma.
+
+| Sentence | Before, 800: full text / stable / end | Before, 500: end | After, 800: full text / stable / end | After, 500: end |
+|---|---|---|---|---|
+| s01 Open Slack. | +318 / - / +1311 | +1293 | +335 / - / +866 | +582 |
+| s02 Open Slack and search for Clay. | +102 / - / +1094 | +1091 | +101 / - / +903 | +577 |
+| s03 Scroll down. | +251 / - / +1241 | +1237 | +255 / - / +837 | +539 |
+| s04 Press command K. | +163 / - / +1143 | +1146 | +156 / - / +862 | +555 |
+| s05 Send Clay a message saying I am running late. | +708 / - / +1713 | +1713 | +713 / +713 / +881 | +577 |
+| s06 Now make it bold. | +122 / - / +1100 | +1107 | +115 / - / +889 | +558 |
+| s07 Work out fifty eight times thirty seven. | +920 / - / +3314 (backstop) | +2943 | +839 / - / +870 | +553 |
+| s08 ... notes app [700 ms] and type hello world. | +260 / - / +1261 | +1261 | +258 / +395 / +875 | split: -1275 |
+| s09 Open Safari and [1 s] go to the weather page. | split: -292 | split: -310 | +642 / +642 / +860 | +667 |
+| s10 (20 words) | +349 / - / +3763 (backstop) | +3435 | +345 / +413 / +904 | +587 |
+| Median end (worst) | +1261 (+3763) | +1261 (+3435) | +875 (+904) | +577 (+667) |
+
+Before: the rules of the previous release (variant `old`, the same numbers as the code
+before the change). After: the defaults. Full text is the first result whose words are
+the utterance's words; stable is the last stable draft before the end. Recognizer results
+came about 950 ms apart during speech (890 to 1060) in both. Before, a stable draft never
+fired on these sentences; after, it fires at +400 to +710 at 800 and rarely at 500, where
+the end comes first.
+
+- s08 at 800 is one utterance; at 500 the 700 ms pause ends it (the words give no reason
+  to wait), and the rest comes out as "And Taipello World." (the finalize split, above).
+- s09 is one utterance at both settings ("Open Safari in. Go to the weather page."):
+  the trailing connective gives 1500 / 1200 ms. Before, it was two utterances at both.
+- What gave the gain, measured the same way: the audio pause alone (variant `audio`, no
+  finalize) only ends when a burst covers the speech (median +1110 at 800, +936 at 500);
+  asking for the final text at the pause is what removes the wait for the next burst. An
+  early finalize after 200 ms of silence (`early200`) ends about 70 ms sooner but splits
+  the segment at every short pause: s08 lost its second half and s10 became "Open the
+  calendar. Find my meeting..."; dropped.
+- With a grammar that says when a request is complete (variant `grammar`, which knows each
+  full sentence), the five short commands end +402 to +435 ms after the speech at either
+  setting; longer ones only once the recognizer's text is complete (s05 +736 at 800), since
+  the grammar sees the words so far, which lag up to a burst. A grammar that calls any
+  finished-looking words complete (`naive`) ends everything at about +420 but cuts s08 at
+  its 700 ms pause ("Open the notes app" is a request on its own); with a 300 ms short
+  pause it also cut s10 at its 340 ms comma, with 350 ms it does not. Hence 350 ms, which a
+  real voice's pauses must confirm.
 
 ## Routing (`VoiceRouting`, `VoiceController`)
 
@@ -226,8 +337,9 @@ arguments. It downloads the speech model first if needed. It needs no microphone
 ## Tests
 
 ```sh
-swift test --filter SecondHandVoiceTests                        # tracker, audio helpers, LiveVoiceSource on a fake backend
+swift test --filter SecondHandVoiceTests                        # tracker, voice activity, audio helpers, LiveVoiceSource on a fake backend
 SH_LIVE_SPEECH=1 swift test --filter LiveSpeechTests            # the real transcriber (macOS 26)
+SH_EARS_TIMING=1 swift test --filter EarsTimingTests            # the end of speech, timed (about 2.5 min per variant)
 ```
 
 The live tests make their audio at test time with `/usr/bin/say` (no audio is stored in
@@ -239,7 +351,9 @@ and the speech model downloads once.
 ## Not covered yet
 
 - The real microphone path and the app's voice UI have been built and compiled but not
-  exercised by a person here.
+  exercised by a person here. The end-of-speech timings above are on synthetic speech
+  with digital silence between words; a real voice, room noise and the microphone's own
+  buffer size can only be judged live.
 - An AVAudioEngine tap may never fire with some Bluetooth microphones (one forum
   report); not worked around.
 - `DictationTranscriber`, Apple's fallback for languages `SpeechTranscriber` lacks, is

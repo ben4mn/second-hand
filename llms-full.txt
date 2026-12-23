@@ -3702,7 +3702,7 @@ One single-consumer `events` stream of `VoiceEvent`:
   `finalize(through: nil)` when the tracker asks (the end pause is over). File:
   `analyzeSequence(from:)` then `finalizeAndFinish(through:)`.
 - Final results carry a time range per word (`audioTimeRange` on each run); the tracker
-  reads the start of the last word (`TranscriptResult.lastWordStart`). Volatile results give
+  reads the start of the last word (`TranscriptResult.lastWordStart`) and of each piece (`TranscriptResult.words`). Volatile results give
   every run the whole range, and the last word's range runs on to the end of the result.
 - Only macOS 26.0 symbols are used (checked against the 26.5 SDK interface, which
   annotates nothing newer). `AnalyzerInputConverter` and `CaptureInputSequenceProvider`
@@ -3761,13 +3761,17 @@ the recognizer for its final text now (`LiveTranscription.finalize()`).
 | Audio pause: the silence since speech last ended in the raw audio (`VoiceActivityDetector`). When it reaches the end pause less `finalizeLeadMs`, the recognizer is asked for its final text at once (once per pause). The utterance ends when the silence has reached the end pause and the final text covers the speech. | lead 0 ms |
 | Without that final text `finalGraceMs` after the pause, the utterance ends on a volatile result that covers the speech by 0.25 s or more, never on an older one; failing that, the recognizer is asked once more and the rules below decide. | 300 ms |
 | The audio pause counts only for speech the detector heard after the last utterance ended, and not for an utterance whose final text has a word that starts more than 0.2 s after the detected end of speech (the detector missed quiet speech). `audioPause` turns it off. | on |
+| Detector speech that brings no words is noise (music, a voice from a video) and holds nothing: a stretch that starts, after 0.3 s of silence, later than the last change of words plus the end pause; and any detector speech more than the end pause plus 1.2 s (one recognizer burst with room to spare) past the last change of words, after which the pause counts from where the detector's speech was at that change. New words make all detector speech so far count again. Real speech brings new words every burst, so it is never noise (tested with a burst 1.3 s late); speech the rule takes for noise by mistake still shows in the final text, and a word there that starts after the detected end turns the audio pause off (the rule above). | 0.3 s, 1.2 s |
 | Recognizer pause: the recognizer has processed the end pause of audio past the last change of words, and the final text is in (or `finalGraceMs` has passed). It does not end an utterance while the audio shows a pause that is still shorter than the end pause, and speech in the audio cancels it. | |
 | A final result that only corrects words already heard (no new audio) is not new speech. | |
 | Stable draft, once per set of words, with at least `minStableWords`: the audio has been silent for `stableMs` and the text covers the speech (a final, or a volatile result past it); or, on the recognizer's clock, `stableMs` of audio past the last change of words, confirmed `stableGraceMs` later (new words in that time cancel it). An end due at the same time sends only the end. | 400 ms, 3 words, 100 ms |
 | Backstop: no result at all for `endSilenceMs + resultGapMs` of wall time. | 2.3 s |
-| Results inside the audio of the last ended utterance are late corrections and are ignored; a result that repeats it from its start loses those words. | |
+| Words of audio before the end of an utterance never start or join a later one. The ended utterance's audio runs to the newest audio heard when it ended, by the recognizer or the detector; results inside it are late corrections and are ignored. A result that transcribes it again from its start: a volatile one is ignored (its new words come again in the final); a final one keeps only its words that start after that audio (word times), and without word times it is ignored after an end on a volatile result, or loses as many leading words as the utterance had after an end on a final one. An utterance that ends on a volatile result asks the recognizer to finalize at once, so that late final comes now and not with the next speech. | |
 | An utterance of only "stop" or "cancel" (up to three times, any case and punctuation) is a stop command. | |
 | The utterance carries when the result that last changed its words arrived (`lastWordsAt`), the end pause in force (`endPauseMs`, shape included), the silence measured when it ended (`silenceMs`, in the audio for the audio pause) and the rule that ended it (`endedBy`: 1 audio pause, 2 recognizer pause, 3 backstop, 4 stopped). A spoken request writes them to the timing log as `lastSpeechToRequestMs`, `speechEndPauseMs`, `speechSilenceMs` and `speechEndedBy` (docs/agent-loop.md): a next request in a session that stays open through `userFinishedSpeaking`, the first one through `VoiceHooks.commitSpoken` (the app passes the utterance to `Session.run(task:spoken:)`). Numbers only, never the words. | |
+
+New settings (`LiveVoiceSource.setTrackerSettings`) apply to the utterance in progress at
+once: its next decision uses them, and the source moves its timer to the new deadlines.
 
 `shape` is a hook, `@Sendable (String) -> SpeechShape` (`.complete`, `.unfinished`,
 `.unknown`), called with the draft's text and never logged. The default,
@@ -3812,7 +3816,7 @@ samples counted, the same audio clock the recognizer's ranges use.
 | The floor falls to quieter frames at once (half the gap a frame) and rises slowly through frames that are not loud (2 % of the gap a frame). | |
 | Loud audio that stays within `steadyRangeDB` for `steadyMs` is noise (a fan, a hum): it becomes the floor, and the speech end goes back to where it was before it began. Speech always rises and falls between syllables. | 6 dB, 1 s |
 | After `onsetGapMs` of silence, speech starts again only with `onsetMs` of loud frames in a row, so a click does not restart the silence. Inside speech every loud frame counts. | 150 ms, 30 ms |
-| Updates: the first of each stretch of speech, then one per buffer of silence for up to 10 s. | |
+| Updates: the first of each stretch of speech, one every 200 ms of audio while it goes on (so the tracker can tell sound that brings no words), then one per buffer of silence for up to 10 s. | |
 
 Tested on synthetic buffers: silence, tone bursts standing in for syllables, steady noise
 under them (-42 dBFS), a fan that starts after the speech, a 60 Hz hum, a 5 ms click,

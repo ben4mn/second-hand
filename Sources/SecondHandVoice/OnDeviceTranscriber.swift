@@ -177,7 +177,20 @@ extension TranscriptResult {
     init(_ r: SpeechTranscriber.Result) {
         self.init(text: String(r.text.characters), isFinal: r.isFinal,
                   start: Self.seconds(r.range.start), end: Self.seconds(CMTimeRangeGetEnd(r.range)),
-                  lastWordStart: r.isFinal ? Self.lastWordStart(r.text) : nil)
+                  lastWordStart: r.isFinal ? Self.lastWordStart(r.text) : nil,
+                  words: r.isFinal ? Self.timedWords(r.text) : nil)
+    }
+
+    /// Each run of a final result with where it starts (a run without a time takes the one
+    /// before it); nil when no run has a time.
+    private static func timedWords(_ text: AttributedString) -> [TimedWord]? {
+        var out: [TimedWord] = []
+        var last: Double?
+        for run in text.runs {
+            if let range = run.audioTimeRange { last = seconds(range.start) }
+            out.append(TimedWord(text: String(text[run.range].characters), start: last ?? 0))
+        }
+        return last == nil ? nil : out
     }
 
     /// Where the last run with letters or digits starts (final results time each word;

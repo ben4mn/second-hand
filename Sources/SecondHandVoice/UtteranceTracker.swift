@@ -12,13 +12,30 @@ public struct TranscriptResult: Hashable, Sendable {
     public var end: Double
     /// Where the last word starts, in seconds, when the recognizer says (final results).
     public var lastWordStart: Double?
+    /// The text in pieces (a word with its spacing and punctuation) with where each starts,
+    /// when the recognizer says (final results). Joined, they are `text`.
+    public var words: [TimedWord]?
 
-    public init(text: String, isFinal: Bool, start: Double = 0, end: Double = 0, lastWordStart: Double? = nil) {
+    public init(text: String, isFinal: Bool, start: Double = 0, end: Double = 0, lastWordStart: Double? = nil,
+                words: [TimedWord]? = nil) {
         self.text = text
         self.isFinal = isFinal
         self.start = start
         self.end = end
         self.lastWordStart = lastWordStart
+        self.words = words
+    }
+}
+
+/// A piece of a final result's text (a word with its spacing and punctuation) and where it
+/// starts, in seconds from the start of the stream.
+public struct TimedWord: Hashable, Sendable {
+    public var text: String
+    public var start: Double
+
+    public init(text: String, start: Double) {
+        self.text = text
+        self.start = start
     }
 }
 
@@ -188,13 +205,24 @@ public struct UtteranceTracker: Sendable {
     private var audioEndingSince: MonotonicInstant?
     /// The grace for the final text ran out in this pause without text that covers the speech.
     private var audioGraceOver = false
-    /// The last ended utterance: where its audio began and ended, and how many words it had.
+    /// The last ended utterance: where its audio began and ended (the audio heard when it
+    /// ended, by the recognizer or the detector), how many words it had, and whether it ended
+    /// on a volatile result (its recognizer segment still open, its final text still to come).
     private var committedStart = 0.0
     private var committedThrough = 0.0
     private var committedWords = 0
-    /// The detector's newest view (kept across utterances: the audio goes on).
+    private var committedOnVolatile = false
+    /// The detector's newest view (kept across utterances: the audio goes on): the audio
+    /// heard, where its speech last ended, and where that speech counts as ended for the
+    /// rules (`audioSpeechEnd`: detector speech that brought no words is left out).
     private var audioThrough = 0.0
+    private var audioRawEnd: Double?
     private var audioSpeechEnd: Double?
+    /// The detector's raw speech end when the words last changed.
+    private var audioRawEndAtChange: Double?
+    /// The detector's current stretch of speech (after a silence of `Self.stretchGap`)
+    /// began later than the last change of words plus the pause: noise.
+    private var audioNoiseStretch = false
     /// The recognizer was asked for its final text in this pause; the request not yet taken.
     private var finalizeAsked = false
     private var finalizeWanted = false
@@ -208,8 +236,19 @@ public struct UtteranceTracker: Sendable {
     public mutating func receive(_ result: TranscriptResult, at now: MonotonicInstant) -> [VoiceEvent] {
         var text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
         if committedThrough > 0 {
+            // Words of audio before the end of the last utterance never start or join a later one.
             if result.end <= committedThrough + 0.001 { return [] } // a late correction of an ended utterance
-            if result.start <= committedStart + 0.001 { text = Self.dropLeadingWords(text, committedWords) }
+            if result.start <= committedStart + 0.001 {
+                // It transcribes the ended utterance's audio again, from its start.
+                if !result.isFinal { return [] } // its new words, if any, come again in the final
+                if let words = result.words {
+                    text = Self.text(of: words, from: committedThrough)
+                } else if committedOnVolatile {
+                    return [] // the late final of an utterance that ended on a volatile result
+                } else {
+                    text = Self.dropLeadingWords(text, committedWords)
+                }
+            }
         }
         // After a finalize the recognizer sometimes sends a final of punctuation alone ("...")
         // for words its volatile result had (seen four times on the test sentences): keep those words.
@@ -259,6 +298,7 @@ public struct UtteranceTracker: Sendable {
                 wordsChangedAt = now
                 stableSince = nil
                 endingSince = nil
+                wordsArrived()
             }
         }
         let pause = heardThrough - heardAtChange + 0.001
@@ -284,16 +324,49 @@ public struct UtteranceTracker: Sendable {
     /// Feeds the voice-activity detector's newest view of the audio, arrived at `now`.
     public mutating func receive(_ activity: VoiceActivity, at now: MonotonicInstant) -> [VoiceEvent] {
         guard settings.audioPause else { return [] }
-        if let end = activity.speechEnd, end > (audioSpeechEnd ?? -1) + 0.0005 {
-            // Speech in the audio again: a new pause starts when it stops.
-            audioSpeechEnd = end
-            finalizeAsked = false
-            audioEndingSince = nil
-            audioGraceOver = false
-            if audioSpeechSinceCommit != nil { endingSince = nil }
+        if let end = activity.speechEnd, end > (audioRawEnd ?? -1) + 0.0005 {
+            let silenceBefore = audioRawEnd.map { audioThrough - $0 } ?? .infinity
+            audioRawEnd = end
+            // Detector speech counts only while it may bring words. A stretch that starts
+            // after a silence later than the last change of words plus the pause, or speech
+            // that goes on a burst past them with no new words, brought none: noise (music,
+            // a voice from a video). It must not hold the end until the backstop.
+            let pause = Double(settings.endPause(for: draft.text)) / 1000
+            if silenceBefore >= Self.stretchGap {
+                audioNoiseStretch = isSpeaking && audioThrough > heardAtChange + pause
+            }
+            let pastTheWords = isSpeaking && end > heardAtChange + pause + Self.burstGap
+            if pastTheWords, let atChange = audioRawEndAtChange, let counted = audioSpeechEnd, counted > atChange {
+                audioSpeechEnd = atChange // the speech since the words was noise: the pause counts from them
+            }
+            if !audioNoiseStretch, !pastTheWords { speechCounts(end) }
         }
         audioThrough = max(audioThrough, activity.through)
         return checkAudioPause(at: now)
+    }
+
+    /// The silence after which detector speech is a new stretch (shorter gaps are within speech).
+    static let stretchGap = 0.3
+    /// Audio past the last change of words, beyond the pause, after which detector speech
+    /// with no new words is noise: one burst of the recognizer (bursts came 890 to 1080 ms
+    /// apart) with room to spare.
+    static let burstGap = 1.2
+
+    /// Detector speech that counts: a new pause starts when it stops.
+    private mutating func speechCounts(_ end: Double) {
+        guard end > (audioSpeechEnd ?? -1) + 0.0005 else { return }
+        audioSpeechEnd = end
+        finalizeAsked = false
+        audioEndingSince = nil
+        audioGraceOver = false
+        if audioSpeechSinceCommit != nil { endingSince = nil }
+    }
+
+    /// New words: the detector's speech so far may be them, so it all counts again.
+    private mutating func wordsArrived() {
+        audioNoiseStretch = false
+        audioRawEndAtChange = audioRawEnd
+        if let raw = audioRawEnd { speechCounts(raw) }
     }
 
     /// True once (per pause in the audio) when the recognizer should finalize what it has heard now.
@@ -363,6 +436,12 @@ public struct UtteranceTracker: Sendable {
 
     static func hasWords(_ text: String) -> Bool {
         text.contains { $0.isLetter || $0.isNumber }
+    }
+
+    /// The pieces that start at `cut` (seconds) or later, joined, from their first word on.
+    static func text(of words: [TimedWord], from cut: Double) -> String {
+        let kept = words.filter { $0.start >= cut - 0.001 }.map(\.text).joined()
+        return dropLeadingNonWords(kept.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     /// `text` from its first word on.
@@ -468,16 +547,27 @@ public struct UtteranceTracker: Sendable {
         let utterance = Utterance(text: text, isStopCommand: Self.isStopCommand(text), lastWordsAt: wordsChangedAt, endPauseMs: pauseMs,
                                   silenceMs: silenceMs, endedBy: rule)
         let start = utteranceStart
-        let through = max(committedThrough, heardThrough)
+        // All audio heard so far belongs to this utterance: by the recognizer, and by the
+        // detector (a late final can reach past the recognizer's newest result).
+        let through = max(committedThrough, heardThrough, audioThrough)
         let count = Self.words(text).count
-        let (audioThrough, audioSpeechEnd, finalizeAsked) = (self.audioThrough, self.audioSpeechEnd, self.finalizeAsked)
+        let onVolatile = !draft.volatile.isEmpty
+        // Ending on a volatile result: ask the recognizer to close its segment now, so its
+        // final for these words comes at once and not with the next speech.
+        let canFinalize = settings.finalizeLeadMs != nil || settings.finalizeAfterMs != nil
+        let wanted = onVolatile && canFinalize && (finalizeWanted || !finalizeAsked)
+        let (audioThrough, audioRawEnd, audioSpeechEnd) = (self.audioThrough, self.audioRawEnd, self.audioSpeechEnd)
+        let finalizeAsked = self.finalizeAsked || wanted
         self = UtteranceTracker(settings: settings)
         committedStart = start
         committedThrough = through
         committedWords = count
+        committedOnVolatile = onVolatile
         self.audioThrough = audioThrough
+        self.audioRawEnd = audioRawEnd
         self.audioSpeechEnd = audioSpeechEnd
         self.finalizeAsked = finalizeAsked
+        finalizeWanted = wanted
         return [.utteranceEnded(utterance)]
     }
 }

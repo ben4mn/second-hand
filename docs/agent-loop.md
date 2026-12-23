@@ -817,7 +817,7 @@ step starts.
   model would write, `click "Save…"` (`click e2 "Send"` when another listed element has the
   same label and the role word ruled it out), so the pick, the find at click time, the review
   and the click are those of a model's click by label.
-- **Type.** `(type|write) <text>`: `type "<text>"` where the keyboard focus is, only when the
+- **Type.** `type <text>` (only "type": "write Clay a message" goes to the model): `type "<text>"` where the keyboard focus is, only when the
   focus is read to take typing (`TargetIdentity.takesText`; checked right before the text is
   posted, after a click in the chain too; without element identities it never runs). The text
   is the user's own words after the verb, as said, from the original request (capitals and
@@ -833,7 +833,7 @@ step starts.
   instruction ("the", "a", "an", "my", "your", "his", "her", "our", "their", "its", "this",
   "that", "these", "those", "some", "any", "it", "them", "him", "me", "us", "something",
   "anything", "everything", "what", "whatever", "and", "then", "in", "into", "out", "up",
-  "down", "back", "to", "on": "type the date", "write a reply", "type it again").
+  "down", "back", "to", "on": "type the date", "type a reply", "type it again").
 - **Scroll.** `scroll (up|down|left|right)` with an optional amount, and `page up` / `page
   down`: `scroll`'s own default of 3 notches with no amount or "more", 1 for "a bit" or "a
   little", 12 for "a page" or "one page" (and `page up` / `page down`), 20 for "a lot". It

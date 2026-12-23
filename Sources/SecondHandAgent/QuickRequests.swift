@@ -395,7 +395,8 @@ public enum QuickRequests {
     /// A chord after these is a key; anything else after them is a label to click.
     static let keyVerbs = ["press", "hit", "tap"]
     static let clickVerbs = ["click", "select", "choose"]
-    static let typeVerbs: Set<String> = ["type", "write"]
+    /// Only "type" types: "write Clay a message" asks for writing, not for those words.
+    static let typeVerbs: Set<String> = ["type"]
 
     /// One normalized part (`normalize`), read on its own words: for a `type`, the text is
     /// these words as said.
@@ -550,7 +551,7 @@ public enum QuickRequests {
     /// `placeDeterminers`, then one to four more words.
     static let placePrepositions: Set<String> = ["in", "into", "to", "on", "at"]
     static let placeDeterminers: Set<String> = ["the", "my", "this", "that", "a"]
-    /// Text that starts with one of these reads as an instruction ("type the date", "write a
+    /// Text that starts with one of these reads as an instruction ("type the date", "type a
     /// reply", "type it again"), not as the words to type: the model takes it.
     static let instructionOpeners: Set<String> = [
         "the", "a", "an", "my", "your", "his", "her", "our", "their", "its", "this", "that", "these", "those", "some", "any", "it",

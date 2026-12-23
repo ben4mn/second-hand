@@ -133,7 +133,6 @@ struct QuickTypeGrammarTests {
         let table: [(String, String)] = [
             ("type hello", "hello"),
             ("Type Hello, World.", "Hello, World"),
-            ("write Thanks!", "Thanks!"),
             ("type are you free at 5?", "are you free at 5?"),
             ("Please type I'll be there in 10 minutes.", "I'll be there in 10 minutes"),
             ("type 3.5", "3.5"),
@@ -152,6 +151,13 @@ struct QuickTypeGrammarTests {
         for (text, typed) in table {
             #expect(parse(text) == [.type(typed)], "\(text)")
         }
+    }
+
+    @Test func onlyTypeTypes() {
+        for text in ["write Clay a message", "write Thanks!", "write hello", "Write hello world."] {
+            #expect(parse(text) == nil, "\(text): the model takes it")
+        }
+        #expect(parse("type Thanks!") == [.type("Thanks!")])
     }
 
     @Test func aTrailingPlaceSendsTheRequestToTheModel() {

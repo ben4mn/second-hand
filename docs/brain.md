@@ -400,7 +400,10 @@ asks. A quick click is the model's `click "Label"` and a quick `type` is the mod
 "click send" on a Send button is approved by "send" as it would be for the model's click, and
 "click the send button" by the named-control rule above; with `requestCanApprove` off both
 ask. "type hello and press return" in a composer asks before the Return, as any Return
-there does. Only the request that runs counts: the record of finished requests that the roles and
+there does. Quick typing is for plain dictation only: text with a place in it ("in the message
+box") or an instruction after "and" or "then" ("and send it") goes to the model, so the words
+"hello in the message box and send it" are never typed as they are, and a send it asks for is
+the model's to do and the policy's to review. Only the request that runs counts: the record of finished requests that the roles and
 the actor are given (`Earlier request (finished): ...`, a quick request's finished note) is
 never read as request words.
 

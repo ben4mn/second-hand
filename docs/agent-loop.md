@@ -385,8 +385,16 @@ Second Hand's own UI is never the expected focus (focus there is waited out for 
 - A click: right before it, the loop reads the element under the click point. The next
   keyboard command then waits, up to `clickFocusWaitMs` (500 ms) from the click, until the
   focused element is that element or an ancestor or descendant of it (where ancestry cannot
-  be read: an element whose frame holds the click point), in the same app and window. Then
-  that is the expected focus; otherwise there is none. A click on something that takes no
+  be read: an element whose frame holds the click point), in the same app and window, and
+  stays so for two reads in a row. When that command types, a focus that takes no typing does
+  not end the wait: right after a click on a web page's text area the page, an ancestor of it,
+  still has the focus, and the text area gets it 100 to 400 ms later. So it waits, up to
+  `clickTypingFocusWaitMs` (800 ms) from the click, for a focus that takes typing and is the
+  same for two reads; only then is a quick `type` refused for want of one, and a model's
+  `type` begins only then (before, the first read that found the page counted as arrived, so a
+  quick `type` was refused and a model's `type` lost its first letters to the late move). At
+  the cap it is the newest arrived focus, judged as before. Then that is the expected focus;
+  otherwise there is none. A click on something that takes no
   focus (a Dock icon) leaves none. Pointer commands may go on meanwhile; they have their own
   stale check.
 - A drag: none. A scroll, a wait or a pointer move: unchanged.
@@ -833,10 +841,16 @@ step starts.
   in pieces of one or two ("e.g.", "5 p.m.", "i.e." keep theirs; "example.com." does not), and, when the request asks ("can you type hello?"), its question mark
   dropped. Not quick, so the model takes it, unless the text is in quotes: text that ends in a
   joiner, a preposition ("in", "into", "to", "on", "at", "for", "with", "from", "of", "by",
-  "onto", "about") or "the", "a", "an", "my", "your", "this", "that"; text that ends with a
-  place ("in", "into", "to", "on" or "at", then "the", "my", "this", "that" or "a", then one to
-  four words: "type hello in the message box"); and text whose first word makes it read as an
-  instruction ("the", "a", "an", "my", "your", "his", "her", "our", "their", "its", "this",
+  "onto", "about") or "the", "a", "an", "my", "your", "this", "that"; text with a place
+  anywhere in it ("in", "into", "to", "on", "at" or "inside", then "the", "my", "this", "that",
+  "a" or "an": "type hello in the message box", "type hello in the message box and send it",
+  "type my address into the form and submit"); text where a joiner ("and", "then", "and then")
+  is followed by an instruction word (send, post, submit, reply, respond, forward, save, delete,
+  remove, close, open, press, hit, tap, click, select, choose, search, find, go, enter, return,
+  tab, copy, paste, cut, undo, redo, type, write, scroll, run, start, launch, switch, share,
+  publish, attach, add) that did not split off as a whole quick part: "type cut and paste",
+  "type hello then delete", "type ready and enter"; and text whose first word makes it read as
+  an instruction ("the", "a", "an", "my", "your", "his", "her", "our", "their", "its", "this",
   "that", "these", "those", "some", "any", "it", "them", "him", "me", "us", "something",
   "anything", "everything", "what", "whatever", "and", "then", "in", "into", "out", "up",
   "down", "back", "to", "on": "type the date", "type a reply", "type it again").
@@ -856,9 +870,11 @@ step starts.
   on their own that starts with a verb (press, hit, tap, click, select, choose, type, an
   `open-app` verb, scroll), and again for the words before that joiner: "type salt and pepper"
   types "salt and pepper", "type hello and press return" types "hello" and then presses Return.
-  A named shortcut or a key named alone never splits off, so dictated words are never lost to a
-  shortcut: "type cut and paste", "type search and save", "type hello then delete" and "type
-  ready and enter" type all of their words. A joiner inside quotes never splits. Every
+  A named shortcut or a key named alone never splits off, and then the instruction word after
+  the joiner sends the request to the model (above): "type cut and paste", "type search and
+  save", "type hello then delete" and "type ready and enter" are for the model to decide,
+  never typed whole nor cut short. Quick typing is for plain dictation only. A joiner inside
+  quotes never splits, and quoted text skips the place and instruction rules. Every
   other part ends at the next joiner, so a label with "and" in it ("Save and Close") sends the
   request to the model.
 - **Running it.** The parts become the commands a model would write (`open-app "Slack"`, `key
@@ -900,7 +916,7 @@ step starts.
   held reply is used. "click send" and "click the send button" both approve a click on Send
   (the named-control rule, docs/brain.md "The request can approve"). "write Clay a message"
   goes to the model; "type hello please" types "hello please". The instruction openers
-  send some dictation to the model ("type this is a test"), and a trailing place sends "type
+  send some dictation to the model ("type this is a test"), and a place anywhere sends "type
   I'll see you at the station" to it; both are slower, not wrong.
 - **A session that stays open** stays open after a quick request, and the next request, quick
   or not, works. Quick requests are in the roles' record of finished requests like any other
@@ -1281,7 +1297,9 @@ from the last input or the last change after it, up to `turnChangeTimeoutMs` (30
 last input for a screen that has not changed, and `turnSettleTimeoutMs` (800 ms) in all. After an answer in the app the next command, prompt or re-pressed key
 waits `answerHoldMs` (400 ms) from the answer; the last-moment check of a keyboard command
 waits up to `ownFocusWaitMs` (500 ms) for focus to leave Second Hand's own UI. After a click
-the next keyboard command waits up to `clickFocusWaitMs` (500 ms) for the focus to arrive;
+the next keyboard command waits up to `clickFocusWaitMs` (500 ms) for the focus to arrive and
+hold for two reads, and up to `clickTypingFocusWaitMs` (800 ms) when it types, for a focus that
+takes typing;
 after Tab the loop reads the focus again within `keyFocusWaitMs` (150 ms), and after Return,
 Enter, Space or Escape the next keyboard command reads it `keyFocusWaitMs` after the key.
 After a shortcut with Command, and after `open-app`, the next keyboard command waits up to

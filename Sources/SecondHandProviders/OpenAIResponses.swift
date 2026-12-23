@@ -29,7 +29,7 @@ public struct OpenAIResponsesOptions: Hashable, Sendable {
 
 /// OpenAI models over the Responses API with streaming, image input and prompt caching.
 /// Requests are sent with `store: false`; history travels with every request.
-public final class OpenAIResponsesSession: ModelSession {
+public final class OpenAIResponsesSession: TurnRetracting {
     public let capabilities: ProviderCapabilities
     let core: SessionCore
 
@@ -47,6 +47,7 @@ public final class OpenAIResponsesSession: ModelSession {
     public func start(_ config: SessionConfig) async throws { try await core.start(config) }
     public func send(_ input: TurnInput) async throws { try await core.send(input) }
     public func interrupt() async { await core.interrupt() }
+    public func retractTurn() async { await core.retractTurn() }
     public func close() async { await core.close() }
 }
 

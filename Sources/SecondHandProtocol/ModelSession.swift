@@ -283,6 +283,28 @@ public protocol ModelSession: AnyObject, Sendable {
     func close() async
 }
 
+/// A session that can take back its newest turn, so the agent may send a request before the
+/// user has finished speaking and withdraw it when the words change (docs/agent-loop.md,
+/// "Starting while the user talks"). Every HTTP session conforms; a session that does not gets
+/// no early request.
+public protocol TurnRetracting: ModelSession {
+    /// Takes back the turn of the newest `send`. If that turn is still open it ends as fast as
+    /// possible, as `interrupt()` does (`.turnFinished(_, .interrupted)` still comes once), and
+    /// every copy of its request is cancelled, so nothing of it arrives later. Open or finished,
+    /// the turn is forgotten: the next request carries the history exactly as it was before that
+    /// `send`. Nothing happens when no turn was sent since the last retraction (or ever), so a
+    /// second call does nothing. Tokens the provider already reported stay counted.
+    func retractTurn() async
+
+    /// False for a wrapper around a session that cannot take a turn back: its `retractTurn`
+    /// does nothing, so nothing may be sent early on it. True unless a session says otherwise.
+    var canRetract: Bool { get }
+}
+
+extension TurnRetracting {
+    public var canRetract: Bool { true }
+}
+
 /// A session that also takes continuous input (realtime providers, Phase 5).
 public protocol LiveModelSession: ModelSession {
     /// Pushes a frame outside a turn, at most `capabilities.liveVideo.maxFps`.

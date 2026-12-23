@@ -20,6 +20,17 @@ Code: `SecondHandProtocol` (`ModelRole`, `ModelChoice`, `ModelSetup`,
 back to the actor (`setup.choice(for:)`). `SessionConfig.role` tells a session
 which job it does. Where each role runs and what it costs: docs/agent-loop.md.
 
+A model session may also take back its newest turn (`TurnRetracting`, additive to
+`ModelSession`): `retractTurn()` ends that turn if it is still open, as `interrupt()` does,
+cancels every copy of its request (hedged copies included, so no late reply arrives), and
+restores the session's history exactly as it was before that turn's `send`, so the next
+request repeats it byte for byte. Open or finished, only the newest `send`'s turn: with
+nothing sent since the last retraction it does nothing, so a second call is safe. Tokens the
+provider already reported stay counted. The three HTTP sessions conform (Anthropic, OpenAI
+Responses, and the OpenAI-compatible one that Gemini and local servers use); a session that
+does not, or a wrapper around one (`canRetract` false), gets no model call before the user
+has finished speaking (docs/agent-loop.md, "Starting while the user talks").
+
 ## Catalog
 
 `ModelCatalog` = `models` + `presets`, JSON. Model entry fields: `provider`,

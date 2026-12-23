@@ -39,8 +39,9 @@ public final class UsageMeter: Sendable {
 }
 
 /// Wraps a session and adds the usage of every finished turn to a `UsageMeter`.
-/// Events pass through unchanged and in order.
-public final class MeteredModelSession: ModelSession, Sendable {
+/// Events pass through unchanged and in order. It takes a turn back (`TurnRetracting`) when the
+/// session it wraps can (`canRetract`); a retracted turn's reported tokens stay counted.
+public final class MeteredModelSession: TurnRetracting, Sendable {
     public let inner: any ModelSession
     public let role: ModelRole
     public let meter: UsageMeter
@@ -74,6 +75,12 @@ public final class MeteredModelSession: ModelSession, Sendable {
     public func send(_ input: TurnInput) async throws { try await inner.send(input) }
     public func interrupt() async { await inner.interrupt() }
     public func close() async { await inner.close() }
+
+    /// True when the wrapped session can take a turn back.
+    public var canRetract: Bool { inner is any TurnRetracting }
+
+    /// Takes the newest turn back in the wrapped session; nothing when it cannot (`canRetract`).
+    public func retractTurn() async { await (inner as? any TurnRetracting)?.retractTurn() }
 }
 
 private final class ModelBox: Sendable {

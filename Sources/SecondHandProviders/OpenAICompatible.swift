@@ -42,7 +42,7 @@ public struct OpenAICompatibleOptions: Hashable, Sendable {
 
 /// Any OpenAI-compatible `/chat/completions` server with `stream: true` and images as
 /// `image_url` data URIs. Caching is whatever the server does with a byte-stable prefix.
-public final class OpenAICompatibleSession: ModelSession {
+public final class OpenAICompatibleSession: TurnRetracting {
     public let capabilities: ProviderCapabilities
     let core: SessionCore
 
@@ -60,6 +60,7 @@ public final class OpenAICompatibleSession: ModelSession {
     public func start(_ config: SessionConfig) async throws { try await core.start(config) }
     public func send(_ input: TurnInput) async throws { try await core.send(input) }
     public func interrupt() async { await core.interrupt() }
+    public func retractTurn() async { await core.retractTurn() }
     public func close() async { await core.close() }
 }
 

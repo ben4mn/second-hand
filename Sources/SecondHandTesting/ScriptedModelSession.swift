@@ -33,8 +33,9 @@ public struct ScriptStep: Sendable {
 }
 
 /// A `ModelSession` that replays canned turns. Each `send` plays the next turn's
-/// steps, then emits `.turnFinished`. Records everything it was sent.
-public actor ScriptedModelSession: LiveModelSession {
+/// steps, then emits `.turnFinished`. Records everything it was sent, and what its history
+/// holds after turns taken back (`TurnRetracting`).
+public actor ScriptedModelSession: LiveModelSession, TurnRetracting {
     public nonisolated let capabilities: ProviderCapabilities
     public nonisolated let events: AsyncStream<ModelEvent>
     private let continuation: AsyncStream<ModelEvent>.Continuation
@@ -49,6 +50,12 @@ public actor ScriptedModelSession: LiveModelSession {
     public private(set) var turnFinishedAt: [MonotonicInstant] = []
     public private(set) var interruptCount = 0
     public private(set) var isClosed = false
+    /// The inputs of the turns the session remembers: every `send` but those taken back.
+    public private(set) var history: [TurnInput] = []
+    /// Turns taken back (`retractTurn` with a turn to take back).
+    public private(set) var retractCount = 0
+    private var retractable = false
+    private var turnOpen = false
 
     public enum ScriptError: Error, Hashable, Sendable { case notStarted, closed }
 
@@ -67,6 +74,9 @@ public actor ScriptedModelSession: LiveModelSession {
         guard !isClosed else { throw ScriptError.closed }
         guard config != nil else { throw ScriptError.notStarted }
         sentInputs.append(input)
+        history.append(input)
+        retractable = true
+        turnOpen = true
         let steps = turns.isEmpty ? [] : turns.removeFirst()
         playback = Task { await self.play(steps) }
     }
@@ -83,6 +93,7 @@ public actor ScriptedModelSession: LiveModelSession {
     }
 
     private func finishTurn(_ reason: StopReason, outputTokens: Int) {
+        turnOpen = false
         turnFinishedAt.append(.now())
         continuation.yield(.turnFinished(TokenUsage(inputTokens: 0, outputTokens: outputTokens), reason))
     }
@@ -96,6 +107,20 @@ public actor ScriptedModelSession: LiveModelSession {
         playback = nil
         p.cancel()
         finishTurn(.interrupted, outputTokens: 0)
+    }
+
+    /// Takes back the newest turn: an open one ends as interrupted, and its input leaves
+    /// `history`. Nothing to take back: nothing happens.
+    public func retractTurn() async {
+        guard retractable else { return }
+        retractable = false
+        retractCount += 1
+        history.removeLast()
+        if turnOpen, let p = playback {
+            playback = nil
+            p.cancel()
+            finishTurn(.interrupted, outputTokens: 0)
+        }
     }
 
     public func close() async {

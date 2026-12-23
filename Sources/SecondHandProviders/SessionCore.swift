@@ -159,6 +159,9 @@ actor SessionCore {
     private var hedgingStopped = false
     /// The first failure of a copy, kept while other copies are still out.
     private var firstError: ModelError?
+    /// The history as it was before the newest `send`, until that turn is retracted
+    /// (`retractTurn`) or the next `send`. Nil: nothing to take back.
+    private var historyBeforeTurn: [HistoryEntry]?
 
     /// One copy of the turn's request.
     private struct Copy {
@@ -220,6 +223,7 @@ actor SessionCore {
         do { request = try wire.makeRequest(ctx) } catch let e as ModelError { throw e } catch {
             throw ModelError(kind: .invalidRequest, message: Redactor.redact("Could not build the request: \(error)", secrets: secrets))
         }
+        historyBeforeTurn = history
         turnID += 1
         turnOpen = true
         output = ""
@@ -243,6 +247,17 @@ actor SessionCore {
             if let stalled = c.trace.stalledSession(after: options.staleConnectionSeconds) { http.replace(stalled) }
         }
         finish(id: turnID, reason: .interrupted) // cancels every copy and the hedge timer
+    }
+
+    /// Takes back the newest turn (`TurnRetracting`): an open one ends as an interrupt does
+    /// (every copy and the hedge timer cancelled, so a late reply is dropped by its turn id), and
+    /// the history goes back to what it was before that turn's `send`, trimming and picture
+    /// flags included. Nothing to take back: nothing happens.
+    func retractTurn() {
+        guard let before = historyBeforeTurn else { return }
+        historyBeforeTurn = nil
+        interrupt()
+        history = before
     }
 
     func close() {

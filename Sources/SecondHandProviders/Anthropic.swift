@@ -37,7 +37,7 @@ public struct AnthropicOptions: Hashable, Sendable {
 /// block before its element list, if it has one: the list is gone next turn). Either way
 /// each turn reads the earlier turns from the cache. Requests are serialized with sorted
 /// keys so the prefix stays byte-stable.
-public final class AnthropicSession: ModelSession {
+public final class AnthropicSession: TurnRetracting {
     public let capabilities: ProviderCapabilities
     let core: SessionCore
 
@@ -59,6 +59,7 @@ public final class AnthropicSession: ModelSession {
     public func start(_ config: SessionConfig) async throws { try await core.start(config) }
     public func send(_ input: TurnInput) async throws { try await core.send(input) }
     public func interrupt() async { await core.interrupt() }
+    public func retractTurn() async { await core.retractTurn() }
     public func close() async { await core.close() }
 }
 
